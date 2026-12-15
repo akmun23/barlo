@@ -1,0 +1,3282 @@
+{
+ "model": "barlo-general",
+ "episodes_per_cell": 30,
+ "seed_base": 50000000,
+ "seed_mode": "numeric",
+ "cells": [
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 30,
+   "win_rate": 1.0,
+   "win_ci95": [
+    0.8864866068260312,
+    0.9999999999999999
+   ],
+   "mean_ante": 9.0,
+   "ante_hist": {
+    "9": 30
+   },
+   "seconds": 18.5,
+   "deck_name": "abandoned",
+   "stake_name": "white",
+   "artifact": "b_abandoned_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.5,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "9": 28
+   },
+   "seconds": 18.3,
+   "deck_name": "abandoned",
+   "stake_name": "red",
+   "artifact": "b_abandoned_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 18,
+   "win_rate": 0.6,
+   "win_ci95": [
+    0.42320360253322475,
+    0.7540937188319815
+   ],
+   "mean_ante": 7.6,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "6": 6,
+    "7": 1,
+    "8": 2,
+    "9": 18
+   },
+   "seconds": 15.8,
+   "deck_name": "abandoned",
+   "stake_name": "green",
+   "artifact": "b_abandoned_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.9,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "5": 1,
+    "6": 4,
+    "8": 3,
+    "9": 20
+   },
+   "seconds": 16.5,
+   "deck_name": "abandoned",
+   "stake_name": "black",
+   "artifact": "b_abandoned_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 6.7,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 3,
+    "4": 1,
+    "5": 4,
+    "6": 2,
+    "8": 2,
+    "9": 15
+   },
+   "seconds": 14.7,
+   "deck_name": "abandoned",
+   "stake_name": "blue",
+   "artifact": "b_abandoned_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 7.066666666666666,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 1,
+    "5": 4,
+    "6": 4,
+    "7": 3,
+    "8": 3,
+    "9": 13
+   },
+   "seconds": 15.1,
+   "deck_name": "abandoned",
+   "stake_name": "purple",
+   "artifact": "b_abandoned_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 5.833333333333333,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 4,
+    "4": 2,
+    "5": 6,
+    "6": 3,
+    "7": 2,
+    "8": 2,
+    "9": 8
+   },
+   "seconds": 14.2,
+   "deck_name": "abandoned",
+   "stake_name": "orange",
+   "artifact": "b_abandoned_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_abandoned",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 7,
+   "win_rate": 0.23333333333333334,
+   "win_ci95": [
+    0.11792388144489496,
+    0.40928326158122164
+   ],
+   "mean_ante": 6.166666666666667,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "4": 3,
+    "5": 7,
+    "6": 3,
+    "7": 6,
+    "8": 1,
+    "9": 7
+   },
+   "seconds": 15.0,
+   "deck_name": "abandoned",
+   "stake_name": "gold",
+   "artifact": "b_abandoned_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.766666666666667,
+   "ante_hist": {
+    "2": 1,
+    "9": 29
+   },
+   "seconds": 18.1,
+   "deck_name": "anaglyph",
+   "stake_name": "white",
+   "artifact": "b_anaglyph_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.3,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "6": 2,
+    "8": 1,
+    "9": 25
+   },
+   "seconds": 17.6,
+   "deck_name": "anaglyph",
+   "stake_name": "red",
+   "artifact": "b_anaglyph_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.533333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "4": 1,
+    "5": 1,
+    "6": 5,
+    "9": 20
+   },
+   "seconds": 17.8,
+   "deck_name": "anaglyph",
+   "stake_name": "green",
+   "artifact": "b_anaglyph_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 19,
+   "win_rate": 0.6333333333333333,
+   "win_ci95": [
+    0.4551356365479487,
+    0.7812607919389929
+   ],
+   "mean_ante": 7.5,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "4": 1,
+    "5": 2,
+    "6": 5,
+    "7": 1,
+    "9": 19
+   },
+   "seconds": 16.0,
+   "deck_name": "anaglyph",
+   "stake_name": "black",
+   "artifact": "b_anaglyph_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 6.333333333333333,
+   "ante_hist": {
+    "0": 1,
+    "1": 1,
+    "2": 3,
+    "3": 1,
+    "4": 1,
+    "5": 3,
+    "6": 6,
+    "8": 1,
+    "9": 13
+   },
+   "seconds": 15.4,
+   "deck_name": "anaglyph",
+   "stake_name": "blue",
+   "artifact": "b_anaglyph_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 12,
+   "win_rate": 0.4,
+   "win_ci95": [
+    0.24590628116801852,
+    0.5767963974667752
+   ],
+   "mean_ante": 6.333333333333333,
+   "ante_hist": {
+    "0": 1,
+    "1": 1,
+    "2": 3,
+    "3": 2,
+    "5": 2,
+    "6": 6,
+    "7": 1,
+    "8": 2,
+    "9": 12
+   },
+   "seconds": 17.9,
+   "deck_name": "anaglyph",
+   "stake_name": "purple",
+   "artifact": "b_anaglyph_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 11,
+   "win_rate": 0.36666666666666664,
+   "win_ci95": [
+    0.21873920806100708,
+    0.5448643634520511
+   ],
+   "mean_ante": 5.966666666666667,
+   "ante_hist": {
+    "0": 1,
+    "1": 1,
+    "2": 3,
+    "3": 2,
+    "4": 1,
+    "5": 7,
+    "6": 2,
+    "8": 2,
+    "9": 11
+   },
+   "seconds": 16.8,
+   "deck_name": "anaglyph",
+   "stake_name": "orange",
+   "artifact": "b_anaglyph_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_anaglyph",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 10,
+   "win_rate": 0.3333333333333333,
+   "win_ci95": [
+    0.19230498083676134,
+    0.5121994835545616
+   ],
+   "mean_ante": 6.4,
+   "ante_hist": {
+    "0": 1,
+    "2": 2,
+    "3": 1,
+    "4": 1,
+    "5": 6,
+    "6": 5,
+    "7": 1,
+    "8": 3,
+    "9": 10
+   },
+   "seconds": 19.3,
+   "deck_name": "anaglyph",
+   "stake_name": "gold",
+   "artifact": "b_anaglyph_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 24,
+   "win_rate": 0.8,
+   "win_ci95": [
+    0.6269430358685175,
+    0.9049489282271013
+   ],
+   "mean_ante": 7.933333333333334,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "4": 1,
+    "6": 1,
+    "8": 1,
+    "9": 24
+   },
+   "seconds": 17.8,
+   "deck_name": "black",
+   "stake_name": "white",
+   "artifact": "b_black_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 22,
+   "win_rate": 0.7333333333333333,
+   "win_ci95": [
+    0.555520383048111,
+    0.8581733668040368
+   ],
+   "mean_ante": 7.633333333333334,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 2,
+    "6": 2,
+    "8": 1,
+    "9": 22
+   },
+   "seconds": 15.7,
+   "deck_name": "black",
+   "stake_name": "red",
+   "artifact": "b_black_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 12,
+   "win_rate": 0.4,
+   "win_ci95": [
+    0.24590628116801852,
+    0.5767963974667752
+   ],
+   "mean_ante": 6.033333333333333,
+   "ante_hist": {
+    "1": 2,
+    "2": 6,
+    "4": 1,
+    "5": 3,
+    "6": 4,
+    "8": 2,
+    "9": 12
+   },
+   "seconds": 13.7,
+   "deck_name": "black",
+   "stake_name": "green",
+   "artifact": "b_black_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 10,
+   "win_rate": 0.3333333333333333,
+   "win_ci95": [
+    0.19230498083676134,
+    0.5121994835545616
+   ],
+   "mean_ante": 5.866666666666666,
+   "ante_hist": {
+    "1": 1,
+    "2": 5,
+    "3": 1,
+    "4": 5,
+    "5": 2,
+    "6": 2,
+    "7": 2,
+    "8": 2,
+    "9": 10
+   },
+   "seconds": 15.7,
+   "deck_name": "black",
+   "stake_name": "black",
+   "artifact": "b_black_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 5,
+   "win_rate": 0.16666666666666666,
+   "win_ci95": [
+    0.0733654237184855,
+    0.3356435050641603
+   ],
+   "mean_ante": 4.5,
+   "ante_hist": {
+    "1": 5,
+    "2": 6,
+    "3": 2,
+    "4": 3,
+    "5": 4,
+    "6": 2,
+    "7": 1,
+    "8": 2,
+    "9": 5
+   },
+   "seconds": 10.7,
+   "deck_name": "black",
+   "stake_name": "blue",
+   "artifact": "b_black_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 4,
+   "win_rate": 0.13333333333333333,
+   "win_ci95": [
+    0.053096554840547455,
+    0.296813266820363
+   ],
+   "mean_ante": 4.1,
+   "ante_hist": {
+    "1": 6,
+    "2": 4,
+    "3": 3,
+    "4": 6,
+    "5": 3,
+    "6": 3,
+    "7": 1,
+    "9": 4
+   },
+   "seconds": 11.6,
+   "deck_name": "black",
+   "stake_name": "purple",
+   "artifact": "b_black_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 0,
+   "win_rate": 0.0,
+   "win_ci95": [
+    0.0,
+    0.11351339317396876
+   ],
+   "mean_ante": 3.533333333333333,
+   "ante_hist": {
+    "1": 7,
+    "2": 6,
+    "3": 1,
+    "4": 5,
+    "5": 6,
+    "6": 2,
+    "7": 2,
+    "8": 1
+   },
+   "seconds": 9.3,
+   "deck_name": "black",
+   "stake_name": "orange",
+   "artifact": "b_black_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_black",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 4,
+   "win_rate": 0.13333333333333333,
+   "win_ci95": [
+    0.053096554840547455,
+    0.296813266820363
+   ],
+   "mean_ante": 4.0,
+   "ante_hist": {
+    "1": 8,
+    "2": 1,
+    "3": 5,
+    "4": 6,
+    "5": 2,
+    "6": 3,
+    "7": 1,
+    "9": 4
+   },
+   "seconds": 11.5,
+   "deck_name": "black",
+   "stake_name": "gold",
+   "artifact": "b_black_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 27,
+   "win_rate": 0.9,
+   "win_ci95": [
+    0.7437891742081593,
+    0.9654001112526658
+   ],
+   "mean_ante": 8.266666666666667,
+   "ante_hist": {
+    "1": 2,
+    "3": 1,
+    "9": 27
+   },
+   "seconds": 17.4,
+   "deck_name": "blue",
+   "stake_name": "white",
+   "artifact": "b_blue_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.533333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "9": 28
+   },
+   "seconds": 17.0,
+   "deck_name": "blue",
+   "stake_name": "red",
+   "artifact": "b_blue_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.166666666666666,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 1,
+    "6": 2,
+    "9": 25
+   },
+   "seconds": 17.2,
+   "deck_name": "blue",
+   "stake_name": "green",
+   "artifact": "b_blue_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.066666666666666,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 2,
+    "5": 1,
+    "9": 25
+   },
+   "seconds": 16.0,
+   "deck_name": "blue",
+   "stake_name": "black",
+   "artifact": "b_blue_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 21,
+   "win_rate": 0.7,
+   "win_ci95": [
+    0.5212421254128503,
+    0.833352517317562
+   ],
+   "mean_ante": 7.533333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "4": 2,
+    "5": 3,
+    "7": 1,
+    "9": 21
+   },
+   "seconds": 15.3,
+   "deck_name": "blue",
+   "stake_name": "blue",
+   "artifact": "b_blue_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 6.566666666666666,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "3": 2,
+    "4": 2,
+    "5": 4,
+    "6": 4,
+    "9": 15
+   },
+   "seconds": 15.2,
+   "deck_name": "blue",
+   "stake_name": "purple",
+   "artifact": "b_blue_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 6.633333333333334,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "3": 2,
+    "4": 2,
+    "5": 2,
+    "6": 6,
+    "9": 15
+   },
+   "seconds": 15.1,
+   "deck_name": "blue",
+   "stake_name": "orange",
+   "artifact": "b_blue_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_blue",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 6.766666666666667,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 2,
+    "4": 1,
+    "5": 4,
+    "6": 5,
+    "7": 1,
+    "8": 2,
+    "9": 13
+   },
+   "seconds": 15.5,
+   "deck_name": "blue",
+   "stake_name": "gold",
+   "artifact": "b_blue_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.833333333333334,
+   "ante_hist": {
+    "4": 1,
+    "9": 29
+   },
+   "seconds": 20.3,
+   "deck_name": "checkered",
+   "stake_name": "white",
+   "artifact": "b_checkered_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.9,
+   "ante_hist": {
+    "6": 1,
+    "9": 29
+   },
+   "seconds": 19.3,
+   "deck_name": "checkered",
+   "stake_name": "red",
+   "artifact": "b_checkered_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 26,
+   "win_rate": 0.8666666666666667,
+   "win_ci95": [
+    0.7031867331796371,
+    0.9469034451594525
+   ],
+   "mean_ante": 8.466666666666667,
+   "ante_hist": {
+    "3": 1,
+    "4": 1,
+    "6": 1,
+    "7": 1,
+    "9": 26
+   },
+   "seconds": 17.1,
+   "deck_name": "checkered",
+   "stake_name": "green",
+   "artifact": "b_checkered_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 22,
+   "win_rate": 0.7333333333333333,
+   "win_ci95": [
+    0.555520383048111,
+    0.8581733668040368
+   ],
+   "mean_ante": 8.1,
+   "ante_hist": {
+    "4": 2,
+    "5": 1,
+    "6": 4,
+    "8": 1,
+    "9": 22
+   },
+   "seconds": 17.3,
+   "deck_name": "checkered",
+   "stake_name": "black",
+   "artifact": "b_checkered_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.833333333333333,
+   "ante_hist": {
+    "3": 1,
+    "4": 2,
+    "5": 2,
+    "6": 3,
+    "8": 2,
+    "9": 20
+   },
+   "seconds": 16.0,
+   "deck_name": "checkered",
+   "stake_name": "blue",
+   "artifact": "b_checkered_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 7.7,
+   "ante_hist": {
+    "3": 1,
+    "4": 1,
+    "5": 2,
+    "6": 3,
+    "7": 3,
+    "8": 5,
+    "9": 15
+   },
+   "seconds": 16.5,
+   "deck_name": "checkered",
+   "stake_name": "purple",
+   "artifact": "b_checkered_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 14,
+   "win_rate": 0.4666666666666667,
+   "win_ci95": [
+    0.3023238890769976,
+    0.638577003801267
+   ],
+   "mean_ante": 7.333333333333333,
+   "ante_hist": {
+    "3": 1,
+    "4": 2,
+    "5": 3,
+    "6": 4,
+    "7": 4,
+    "8": 2,
+    "9": 14
+   },
+   "seconds": 15.6,
+   "deck_name": "checkered",
+   "stake_name": "orange",
+   "artifact": "b_checkered_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_checkered",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 6.7,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 3,
+    "5": 2,
+    "6": 8,
+    "7": 1,
+    "8": 6,
+    "9": 8
+   },
+   "seconds": 13.8,
+   "deck_name": "checkered",
+   "stake_name": "gold",
+   "artifact": "b_checkered_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.7,
+   "ante_hist": {
+    "1": 1,
+    "8": 1,
+    "9": 28
+   },
+   "seconds": 17.9,
+   "deck_name": "erratic",
+   "stake_name": "white",
+   "artifact": "b_erratic_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 27,
+   "win_rate": 0.9,
+   "win_ci95": [
+    0.7437891742081593,
+    0.9654001112526658
+   ],
+   "mean_ante": 8.2,
+   "ante_hist": {
+    "1": 3,
+    "9": 27
+   },
+   "seconds": 17.6,
+   "deck_name": "erratic",
+   "stake_name": "red",
+   "artifact": "b_erratic_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.166666666666667,
+   "ante_hist": {
+    "1": 1,
+    "2": 3,
+    "3": 2,
+    "5": 2,
+    "6": 2,
+    "9": 20
+   },
+   "seconds": 16.4,
+   "deck_name": "erratic",
+   "stake_name": "green",
+   "artifact": "b_erratic_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 21,
+   "win_rate": 0.7,
+   "win_ci95": [
+    0.5212421254128503,
+    0.833352517317562
+   ],
+   "mean_ante": 7.833333333333333,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "5": 3,
+    "6": 2,
+    "8": 2,
+    "9": 21
+   },
+   "seconds": 16.2,
+   "deck_name": "erratic",
+   "stake_name": "black",
+   "artifact": "b_erratic_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 12,
+   "win_rate": 0.4,
+   "win_ci95": [
+    0.24590628116801852,
+    0.5767963974667752
+   ],
+   "mean_ante": 6.566666666666666,
+   "ante_hist": {
+    "1": 3,
+    "3": 2,
+    "4": 2,
+    "5": 4,
+    "6": 1,
+    "7": 2,
+    "8": 4,
+    "9": 12
+   },
+   "seconds": 13.6,
+   "deck_name": "erratic",
+   "stake_name": "blue",
+   "artifact": "b_erratic_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 5.633333333333334,
+   "ante_hist": {
+    "1": 3,
+    "2": 3,
+    "3": 2,
+    "4": 2,
+    "5": 2,
+    "6": 7,
+    "7": 2,
+    "8": 1,
+    "9": 8
+   },
+   "seconds": 14.4,
+   "deck_name": "erratic",
+   "stake_name": "purple",
+   "artifact": "b_erratic_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 5.5,
+   "ante_hist": {
+    "1": 3,
+    "2": 2,
+    "3": 3,
+    "4": 5,
+    "5": 2,
+    "6": 4,
+    "7": 1,
+    "8": 2,
+    "9": 8
+   },
+   "seconds": 15.7,
+   "deck_name": "erratic",
+   "stake_name": "orange",
+   "artifact": "b_erratic_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_erratic",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 5,
+   "win_rate": 0.16666666666666666,
+   "win_ci95": [
+    0.0733654237184855,
+    0.3356435050641603
+   ],
+   "mean_ante": 5.4,
+   "ante_hist": {
+    "1": 2,
+    "2": 4,
+    "3": 3,
+    "4": 3,
+    "5": 3,
+    "6": 1,
+    "7": 7,
+    "8": 2,
+    "9": 5
+   },
+   "seconds": 14.4,
+   "deck_name": "erratic",
+   "stake_name": "gold",
+   "artifact": "b_erratic_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.533333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "9": 28
+   },
+   "seconds": 20.8,
+   "deck_name": "ghost",
+   "stake_name": "white",
+   "artifact": "b_ghost_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 27,
+   "win_rate": 0.9,
+   "win_ci95": [
+    0.7437891742081593,
+    0.9654001112526658
+   ],
+   "mean_ante": 8.6,
+   "ante_hist": {
+    "2": 1,
+    "6": 1,
+    "7": 1,
+    "9": 27
+   },
+   "seconds": 17.6,
+   "deck_name": "ghost",
+   "stake_name": "red",
+   "artifact": "b_ghost_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.466666666666667,
+   "ante_hist": {
+    "3": 1,
+    "6": 3,
+    "8": 1,
+    "9": 25
+   },
+   "seconds": 18.2,
+   "deck_name": "ghost",
+   "stake_name": "green",
+   "artifact": "b_ghost_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 24,
+   "win_rate": 0.8,
+   "win_ci95": [
+    0.6269430358685175,
+    0.9049489282271013
+   ],
+   "mean_ante": 8.3,
+   "ante_hist": {
+    "3": 1,
+    "5": 2,
+    "6": 2,
+    "8": 1,
+    "9": 24
+   },
+   "seconds": 16.6,
+   "deck_name": "ghost",
+   "stake_name": "black",
+   "artifact": "b_ghost_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 23,
+   "win_rate": 0.7666666666666667,
+   "win_ci95": [
+    0.5907167384187784,
+    0.8820761185551049
+   ],
+   "mean_ante": 7.966666666666667,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "5": 1,
+    "6": 2,
+    "8": 1,
+    "9": 23
+   },
+   "seconds": 15.6,
+   "deck_name": "ghost",
+   "stake_name": "blue",
+   "artifact": "b_ghost_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 7.1,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 1,
+    "5": 1,
+    "6": 9,
+    "7": 1,
+    "8": 3,
+    "9": 13
+   },
+   "seconds": 16.0,
+   "deck_name": "ghost",
+   "stake_name": "purple",
+   "artifact": "b_ghost_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 14,
+   "win_rate": 0.4666666666666667,
+   "win_ci95": [
+    0.3023238890769976,
+    0.638577003801267
+   ],
+   "mean_ante": 6.866666666666666,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 2,
+    "4": 2,
+    "5": 2,
+    "6": 4,
+    "7": 3,
+    "8": 1,
+    "9": 14
+   },
+   "seconds": 16.0,
+   "deck_name": "ghost",
+   "stake_name": "orange",
+   "artifact": "b_ghost_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_ghost",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 11,
+   "win_rate": 0.36666666666666664,
+   "win_ci95": [
+    0.21873920806100708,
+    0.5448643634520511
+   ],
+   "mean_ante": 6.7,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "3": 1,
+    "4": 2,
+    "5": 3,
+    "6": 4,
+    "8": 6,
+    "9": 11
+   },
+   "seconds": 15.2,
+   "deck_name": "ghost",
+   "stake_name": "gold",
+   "artifact": "b_ghost_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.766666666666667,
+   "ante_hist": {
+    "2": 1,
+    "9": 29
+   },
+   "seconds": 17.6,
+   "deck_name": "green",
+   "stake_name": "white",
+   "artifact": "b_green_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 27,
+   "win_rate": 0.9,
+   "win_ci95": [
+    0.7437891742081593,
+    0.9654001112526658
+   ],
+   "mean_ante": 8.533333333333333,
+   "ante_hist": {
+    "2": 1,
+    "5": 1,
+    "6": 1,
+    "9": 27
+   },
+   "seconds": 17.8,
+   "deck_name": "green",
+   "stake_name": "red",
+   "artifact": "b_green_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 24,
+   "win_rate": 0.8,
+   "win_ci95": [
+    0.6269430358685175,
+    0.9049489282271013
+   ],
+   "mean_ante": 8.3,
+   "ante_hist": {
+    "2": 1,
+    "5": 1,
+    "6": 3,
+    "8": 1,
+    "9": 24
+   },
+   "seconds": 18.0,
+   "deck_name": "green",
+   "stake_name": "green",
+   "artifact": "b_green_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 22,
+   "win_rate": 0.7333333333333333,
+   "win_ci95": [
+    0.555520383048111,
+    0.8581733668040368
+   ],
+   "mean_ante": 8.066666666666666,
+   "ante_hist": {
+    "4": 4,
+    "6": 1,
+    "7": 2,
+    "8": 1,
+    "9": 22
+   },
+   "seconds": 17.3,
+   "deck_name": "green",
+   "stake_name": "black",
+   "artifact": "b_green_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.666666666666667,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 2,
+    "5": 2,
+    "6": 2,
+    "8": 2,
+    "9": 20
+   },
+   "seconds": 15.4,
+   "deck_name": "green",
+   "stake_name": "blue",
+   "artifact": "b_green_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 6,
+   "win_rate": 0.2,
+   "win_ci95": [
+    0.0950510717728987,
+    0.3730569641314825
+   ],
+   "mean_ante": 6.133333333333334,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 3,
+    "4": 3,
+    "5": 3,
+    "6": 5,
+    "7": 3,
+    "8": 5,
+    "9": 6
+   },
+   "seconds": 15.8,
+   "deck_name": "green",
+   "stake_name": "purple",
+   "artifact": "b_green_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 6,
+   "win_rate": 0.2,
+   "win_ci95": [
+    0.0950510717728987,
+    0.3730569641314825
+   ],
+   "mean_ante": 6.0,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "4": 6,
+    "5": 5,
+    "6": 4,
+    "7": 2,
+    "8": 4,
+    "9": 6
+   },
+   "seconds": 13.8,
+   "deck_name": "green",
+   "stake_name": "orange",
+   "artifact": "b_green_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_green",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 6.266666666666667,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 5,
+    "5": 5,
+    "6": 5,
+    "7": 3,
+    "8": 2,
+    "9": 8
+   },
+   "seconds": 14.0,
+   "deck_name": "green",
+   "stake_name": "gold",
+   "artifact": "b_green_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.866666666666667,
+   "ante_hist": {
+    "6": 1,
+    "8": 1,
+    "9": 28
+   },
+   "seconds": 18.3,
+   "deck_name": "magic",
+   "stake_name": "white",
+   "artifact": "b_magic_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.333333333333334,
+   "ante_hist": {
+    "1": 1,
+    "5": 1,
+    "6": 2,
+    "7": 1,
+    "9": 25
+   },
+   "seconds": 17.1,
+   "deck_name": "magic",
+   "stake_name": "red",
+   "artifact": "b_magic_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 21,
+   "win_rate": 0.7,
+   "win_ci95": [
+    0.5212421254128503,
+    0.833352517317562
+   ],
+   "mean_ante": 7.666666666666667,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 1,
+    "4": 1,
+    "5": 2,
+    "6": 1,
+    "7": 1,
+    "8": 1,
+    "9": 21
+   },
+   "seconds": 17.9,
+   "deck_name": "magic",
+   "stake_name": "green",
+   "artifact": "b_magic_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 22,
+   "win_rate": 0.7333333333333333,
+   "win_ci95": [
+    0.555520383048111,
+    0.8581733668040368
+   ],
+   "mean_ante": 7.833333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 2,
+    "5": 1,
+    "6": 2,
+    "8": 1,
+    "9": 22
+   },
+   "seconds": 17.6,
+   "deck_name": "magic",
+   "stake_name": "black",
+   "artifact": "b_magic_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 19,
+   "win_rate": 0.6333333333333333,
+   "win_ci95": [
+    0.4551356365479487,
+    0.7812607919389929
+   ],
+   "mean_ante": 7.433333333333334,
+   "ante_hist": {
+    "1": 1,
+    "3": 2,
+    "4": 1,
+    "5": 3,
+    "6": 2,
+    "7": 2,
+    "9": 19
+   },
+   "seconds": 15.4,
+   "deck_name": "magic",
+   "stake_name": "blue",
+   "artifact": "b_magic_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 6.333333333333333,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 4,
+    "4": 4,
+    "5": 2,
+    "6": 3,
+    "7": 2,
+    "9": 13
+   },
+   "seconds": 16.0,
+   "deck_name": "magic",
+   "stake_name": "purple",
+   "artifact": "b_magic_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 11,
+   "win_rate": 0.36666666666666664,
+   "win_ci95": [
+    0.21873920806100708,
+    0.5448643634520511
+   ],
+   "mean_ante": 6.433333333333334,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 2,
+    "4": 2,
+    "5": 7,
+    "6": 2,
+    "7": 2,
+    "8": 2,
+    "9": 11
+   },
+   "seconds": 15.2,
+   "deck_name": "magic",
+   "stake_name": "orange",
+   "artifact": "b_magic_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_magic",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 11,
+   "win_rate": 0.36666666666666664,
+   "win_ci95": [
+    0.21873920806100708,
+    0.5448643634520511
+   ],
+   "mean_ante": 6.366666666666666,
+   "ante_hist": {
+    "1": 3,
+    "2": 1,
+    "3": 3,
+    "4": 1,
+    "5": 2,
+    "6": 3,
+    "7": 2,
+    "8": 4,
+    "9": 11
+   },
+   "seconds": 17.0,
+   "deck_name": "magic",
+   "stake_name": "gold",
+   "artifact": "b_magic_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 7.833333333333333,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "3": 2,
+    "9": 25
+   },
+   "seconds": 16.6,
+   "deck_name": "nebula",
+   "stake_name": "white",
+   "artifact": "b_nebula_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 24,
+   "win_rate": 0.8,
+   "win_ci95": [
+    0.6269430358685175,
+    0.9049489282271013
+   ],
+   "mean_ante": 8.066666666666666,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 2,
+    "7": 2,
+    "9": 24
+   },
+   "seconds": 18.9,
+   "deck_name": "nebula",
+   "stake_name": "red",
+   "artifact": "b_nebula_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 16,
+   "win_rate": 0.5333333333333333,
+   "win_ci95": [
+    0.36142299619873297,
+    0.6976761109230025
+   ],
+   "mean_ante": 6.933333333333334,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 3,
+    "5": 2,
+    "6": 4,
+    "8": 2,
+    "9": 16
+   },
+   "seconds": 17.6,
+   "deck_name": "nebula",
+   "stake_name": "green",
+   "artifact": "b_nebula_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 6.766666666666667,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 2,
+    "4": 3,
+    "5": 3,
+    "6": 4,
+    "8": 1,
+    "9": 15
+   },
+   "seconds": 16.4,
+   "deck_name": "nebula",
+   "stake_name": "black",
+   "artifact": "b_nebula_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 6.7,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 1,
+    "4": 2,
+    "5": 5,
+    "6": 1,
+    "7": 3,
+    "8": 2,
+    "9": 13
+   },
+   "seconds": 14.9,
+   "deck_name": "nebula",
+   "stake_name": "blue",
+   "artifact": "b_nebula_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 7,
+   "win_rate": 0.23333333333333334,
+   "win_ci95": [
+    0.11792388144489496,
+    0.40928326158122164
+   ],
+   "mean_ante": 6.0,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 3,
+    "4": 4,
+    "5": 4,
+    "6": 4,
+    "7": 3,
+    "8": 3,
+    "9": 7
+   },
+   "seconds": 14.3,
+   "deck_name": "nebula",
+   "stake_name": "purple",
+   "artifact": "b_nebula_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 5.9,
+   "ante_hist": {
+    "1": 1,
+    "2": 3,
+    "3": 2,
+    "4": 2,
+    "5": 6,
+    "6": 4,
+    "7": 2,
+    "8": 2,
+    "9": 8
+   },
+   "seconds": 16.0,
+   "deck_name": "nebula",
+   "stake_name": "orange",
+   "artifact": "b_nebula_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_nebula",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 7,
+   "win_rate": 0.23333333333333334,
+   "win_ci95": [
+    0.11792388144489496,
+    0.40928326158122164
+   ],
+   "mean_ante": 5.666666666666667,
+   "ante_hist": {
+    "1": 1,
+    "2": 2,
+    "3": 4,
+    "4": 6,
+    "5": 2,
+    "6": 2,
+    "7": 4,
+    "8": 2,
+    "9": 7
+   },
+   "seconds": 14.3,
+   "deck_name": "nebula",
+   "stake_name": "gold",
+   "artifact": "b_nebula_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.8,
+   "ante_hist": {
+    "3": 1,
+    "9": 29
+   },
+   "seconds": 19.0,
+   "deck_name": "painted",
+   "stake_name": "white",
+   "artifact": "b_painted_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 26,
+   "win_rate": 0.8666666666666667,
+   "win_ci95": [
+    0.7031867331796371,
+    0.9469034451594525
+   ],
+   "mean_ante": 8.666666666666666,
+   "ante_hist": {
+    "3": 1,
+    "7": 1,
+    "8": 2,
+    "9": 26
+   },
+   "seconds": 18.8,
+   "deck_name": "painted",
+   "stake_name": "red",
+   "artifact": "b_painted_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 23,
+   "win_rate": 0.7666666666666667,
+   "win_ci95": [
+    0.5907167384187784,
+    0.8820761185551049
+   ],
+   "mean_ante": 8.4,
+   "ante_hist": {
+    "4": 1,
+    "5": 1,
+    "6": 1,
+    "7": 2,
+    "8": 2,
+    "9": 23
+   },
+   "seconds": 18.1,
+   "deck_name": "painted",
+   "stake_name": "green",
+   "artifact": "b_painted_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 21,
+   "win_rate": 0.7,
+   "win_ci95": [
+    0.5212421254128503,
+    0.833352517317562
+   ],
+   "mean_ante": 7.966666666666667,
+   "ante_hist": {
+    "2": 1,
+    "4": 1,
+    "5": 3,
+    "6": 1,
+    "7": 1,
+    "8": 2,
+    "9": 21
+   },
+   "seconds": 18.3,
+   "deck_name": "painted",
+   "stake_name": "black",
+   "artifact": "b_painted_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 18,
+   "win_rate": 0.6,
+   "win_ci95": [
+    0.42320360253322475,
+    0.7540937188319815
+   ],
+   "mean_ante": 7.6,
+   "ante_hist": {
+    "2": 1,
+    "3": 1,
+    "4": 1,
+    "5": 3,
+    "6": 2,
+    "7": 2,
+    "8": 2,
+    "9": 18
+   },
+   "seconds": 16.2,
+   "deck_name": "painted",
+   "stake_name": "blue",
+   "artifact": "b_painted_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 13,
+   "win_rate": 0.43333333333333335,
+   "win_ci95": [
+    0.2737748557646652,
+    0.6080269299918639
+   ],
+   "mean_ante": 7.133333333333334,
+   "ante_hist": {
+    "4": 3,
+    "5": 6,
+    "6": 3,
+    "7": 3,
+    "8": 2,
+    "9": 13
+   },
+   "seconds": 17.1,
+   "deck_name": "painted",
+   "stake_name": "purple",
+   "artifact": "b_painted_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 7,
+   "win_rate": 0.23333333333333334,
+   "win_ci95": [
+    0.11792388144489496,
+    0.40928326158122164
+   ],
+   "mean_ante": 6.433333333333334,
+   "ante_hist": {
+    "3": 1,
+    "4": 4,
+    "5": 8,
+    "6": 3,
+    "7": 3,
+    "8": 4,
+    "9": 7
+   },
+   "seconds": 14.5,
+   "deck_name": "painted",
+   "stake_name": "orange",
+   "artifact": "b_painted_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_painted",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 6,
+   "win_rate": 0.2,
+   "win_ci95": [
+    0.0950510717728987,
+    0.3730569641314825
+   ],
+   "mean_ante": 5.966666666666667,
+   "ante_hist": {
+    "2": 1,
+    "3": 2,
+    "4": 4,
+    "5": 9,
+    "6": 2,
+    "7": 4,
+    "8": 2,
+    "9": 6
+   },
+   "seconds": 14.0,
+   "deck_name": "painted",
+   "stake_name": "gold",
+   "artifact": "b_painted_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.9,
+   "ante_hist": {
+    "6": 1,
+    "9": 29
+   },
+   "seconds": 19.1,
+   "deck_name": "plasma",
+   "stake_name": "white",
+   "artifact": "b_plasma_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.933333333333334,
+   "ante_hist": {
+    "7": 1,
+    "9": 29
+   },
+   "seconds": 18.9,
+   "deck_name": "plasma",
+   "stake_name": "red",
+   "artifact": "b_plasma_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 8.166666666666666,
+   "ante_hist": {
+    "2": 1,
+    "5": 1,
+    "6": 2,
+    "7": 2,
+    "8": 4,
+    "9": 20
+   },
+   "seconds": 19.3,
+   "deck_name": "plasma",
+   "stake_name": "green",
+   "artifact": "b_plasma_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 18,
+   "win_rate": 0.6,
+   "win_ci95": [
+    0.42320360253322475,
+    0.7540937188319815
+   ],
+   "mean_ante": 7.966666666666667,
+   "ante_hist": {
+    "4": 1,
+    "5": 3,
+    "6": 2,
+    "7": 2,
+    "8": 4,
+    "9": 18
+   },
+   "seconds": 18.8,
+   "deck_name": "plasma",
+   "stake_name": "black",
+   "artifact": "b_plasma_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 18,
+   "win_rate": 0.6,
+   "win_ci95": [
+    0.42320360253322475,
+    0.7540937188319815
+   ],
+   "mean_ante": 7.633333333333334,
+   "ante_hist": {
+    "3": 1,
+    "4": 1,
+    "5": 5,
+    "6": 2,
+    "7": 1,
+    "8": 2,
+    "9": 18
+   },
+   "seconds": 17.4,
+   "deck_name": "plasma",
+   "stake_name": "blue",
+   "artifact": "b_plasma_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 8,
+   "win_rate": 0.26666666666666666,
+   "win_ci95": [
+    0.1418266331959632,
+    0.44447961695188876
+   ],
+   "mean_ante": 6.466666666666667,
+   "ante_hist": {
+    "2": 1,
+    "3": 2,
+    "4": 3,
+    "5": 2,
+    "6": 9,
+    "7": 2,
+    "8": 3,
+    "9": 8
+   },
+   "seconds": 16.7,
+   "deck_name": "plasma",
+   "stake_name": "purple",
+   "artifact": "b_plasma_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 6,
+   "win_rate": 0.2,
+   "win_ci95": [
+    0.0950510717728987,
+    0.3730569641314825
+   ],
+   "mean_ante": 6.433333333333334,
+   "ante_hist": {
+    "3": 3,
+    "4": 3,
+    "5": 2,
+    "6": 9,
+    "7": 2,
+    "8": 5,
+    "9": 6
+   },
+   "seconds": 18.5,
+   "deck_name": "plasma",
+   "stake_name": "orange",
+   "artifact": "b_plasma_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_plasma",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 3,
+   "win_rate": 0.1,
+   "win_ci95": [
+    0.03459988874733419,
+    0.25621082579184085
+   ],
+   "mean_ante": 5.533333333333333,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 3,
+    "4": 4,
+    "5": 5,
+    "6": 7,
+    "7": 4,
+    "8": 2,
+    "9": 3
+   },
+   "seconds": 15.5,
+   "deck_name": "plasma",
+   "stake_name": "gold",
+   "artifact": "b_plasma_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.833333333333334,
+   "ante_hist": {
+    "4": 1,
+    "9": 29
+   },
+   "seconds": 18.8,
+   "deck_name": "red",
+   "stake_name": "white",
+   "artifact": "b_red_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 27,
+   "win_rate": 0.9,
+   "win_ci95": [
+    0.7437891742081593,
+    0.9654001112526658
+   ],
+   "mean_ante": 8.5,
+   "ante_hist": {
+    "2": 1,
+    "4": 1,
+    "6": 1,
+    "9": 27
+   },
+   "seconds": 17.8,
+   "deck_name": "red",
+   "stake_name": "red",
+   "artifact": "b_red_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 23,
+   "win_rate": 0.7666666666666667,
+   "win_ci95": [
+    0.5907167384187784,
+    0.8820761185551049
+   ],
+   "mean_ante": 8.133333333333333,
+   "ante_hist": {
+    "2": 1,
+    "3": 1,
+    "4": 1,
+    "6": 1,
+    "7": 2,
+    "8": 1,
+    "9": 23
+   },
+   "seconds": 16.2,
+   "deck_name": "red",
+   "stake_name": "green",
+   "artifact": "b_red_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 19,
+   "win_rate": 0.6333333333333333,
+   "win_ci95": [
+    0.4551356365479487,
+    0.7812607919389929
+   ],
+   "mean_ante": 7.5,
+   "ante_hist": {
+    "2": 1,
+    "3": 2,
+    "4": 1,
+    "5": 3,
+    "6": 2,
+    "7": 1,
+    "8": 1,
+    "9": 19
+   },
+   "seconds": 16.1,
+   "deck_name": "red",
+   "stake_name": "black",
+   "artifact": "b_red_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 20,
+   "win_rate": 0.6666666666666666,
+   "win_ci95": [
+    0.4878005164454384,
+    0.8076950191632386
+   ],
+   "mean_ante": 7.333333333333333,
+   "ante_hist": {
+    "1": 2,
+    "2": 2,
+    "3": 1,
+    "5": 2,
+    "6": 1,
+    "7": 1,
+    "8": 1,
+    "9": 20
+   },
+   "seconds": 14.7,
+   "deck_name": "red",
+   "stake_name": "blue",
+   "artifact": "b_red_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 9,
+   "win_rate": 0.3,
+   "win_ci95": [
+    0.1666474826824379,
+    0.47875787458714947
+   ],
+   "mean_ante": 5.666666666666667,
+   "ante_hist": {
+    "1": 3,
+    "2": 3,
+    "3": 1,
+    "4": 2,
+    "5": 6,
+    "6": 4,
+    "7": 1,
+    "8": 1,
+    "9": 9
+   },
+   "seconds": 16.1,
+   "deck_name": "red",
+   "stake_name": "purple",
+   "artifact": "b_red_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 11,
+   "win_rate": 0.36666666666666664,
+   "win_ci95": [
+    0.21873920806100708,
+    0.5448643634520511
+   ],
+   "mean_ante": 6.233333333333333,
+   "ante_hist": {
+    "1": 2,
+    "2": 1,
+    "3": 3,
+    "4": 2,
+    "5": 3,
+    "6": 6,
+    "8": 2,
+    "9": 11
+   },
+   "seconds": 14.7,
+   "deck_name": "red",
+   "stake_name": "orange",
+   "artifact": "b_red_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_red",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 6,
+   "win_rate": 0.2,
+   "win_ci95": [
+    0.0950510717728987,
+    0.3730569641314825
+   ],
+   "mean_ante": 5.6,
+   "ante_hist": {
+    "1": 3,
+    "2": 1,
+    "3": 2,
+    "4": 3,
+    "5": 6,
+    "6": 4,
+    "7": 3,
+    "8": 2,
+    "9": 6
+   },
+   "seconds": 14.8,
+   "deck_name": "red",
+   "stake_name": "gold",
+   "artifact": "b_red_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 29,
+   "win_rate": 0.9666666666666667,
+   "win_ci95": [
+    0.8332960900859082,
+    0.9940914096183874
+   ],
+   "mean_ante": 8.733333333333333,
+   "ante_hist": {
+    "1": 1,
+    "9": 29
+   },
+   "seconds": 19.8,
+   "deck_name": "yellow",
+   "stake_name": "white",
+   "artifact": "b_yellow_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 28,
+   "win_rate": 0.9333333333333333,
+   "win_ci95": [
+    0.7867654163738308,
+    0.9815229762087295
+   ],
+   "mean_ante": 8.6,
+   "ante_hist": {
+    "1": 1,
+    "5": 1,
+    "9": 28
+   },
+   "seconds": 18.8,
+   "deck_name": "yellow",
+   "stake_name": "red",
+   "artifact": "b_yellow_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 26,
+   "win_rate": 0.8666666666666667,
+   "win_ci95": [
+    0.7031867331796371,
+    0.9469034451594525
+   ],
+   "mean_ante": 8.433333333333334,
+   "ante_hist": {
+    "1": 1,
+    "5": 2,
+    "8": 1,
+    "9": 26
+   },
+   "seconds": 19.5,
+   "deck_name": "yellow",
+   "stake_name": "green",
+   "artifact": "b_yellow_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 24,
+   "win_rate": 0.8,
+   "win_ci95": [
+    0.6269430358685175,
+    0.9049489282271013
+   ],
+   "mean_ante": 8.266666666666667,
+   "ante_hist": {
+    "4": 2,
+    "5": 2,
+    "6": 1,
+    "8": 1,
+    "9": 24
+   },
+   "seconds": 18.1,
+   "deck_name": "yellow",
+   "stake_name": "black",
+   "artifact": "b_yellow_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.266666666666667,
+   "ante_hist": {
+    "1": 1,
+    "4": 1,
+    "5": 1,
+    "6": 1,
+    "7": 1,
+    "9": 25
+   },
+   "seconds": 17.4,
+   "deck_name": "yellow",
+   "stake_name": "blue",
+   "artifact": "b_yellow_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 7.266666666666667,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 2,
+    "5": 1,
+    "6": 6,
+    "7": 2,
+    "8": 2,
+    "9": 15
+   },
+   "seconds": 16.9,
+   "deck_name": "yellow",
+   "stake_name": "purple",
+   "artifact": "b_yellow_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 18,
+   "win_rate": 0.6,
+   "win_ci95": [
+    0.42320360253322475,
+    0.7540937188319815
+   ],
+   "mean_ante": 7.333333333333333,
+   "ante_hist": {
+    "1": 1,
+    "4": 2,
+    "5": 6,
+    "6": 2,
+    "7": 1,
+    "9": 18
+   },
+   "seconds": 17.3,
+   "deck_name": "yellow",
+   "stake_name": "orange",
+   "artifact": "b_yellow_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_yellow",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 14,
+   "win_rate": 0.4666666666666667,
+   "win_ci95": [
+    0.3023238890769976,
+    0.638577003801267
+   ],
+   "mean_ante": 7.033333333333333,
+   "ante_hist": {
+    "1": 1,
+    "3": 1,
+    "4": 1,
+    "5": 5,
+    "6": 6,
+    "8": 2,
+    "9": 14
+   },
+   "seconds": 15.8,
+   "deck_name": "yellow",
+   "stake_name": "gold",
+   "artifact": "b_yellow_s8.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 1,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 30,
+   "win_rate": 1.0,
+   "win_ci95": [
+    0.8864866068260312,
+    0.9999999999999999
+   ],
+   "mean_ante": 9.0,
+   "ante_hist": {
+    "9": 30
+   },
+   "seconds": 22.4,
+   "deck_name": "zodiac",
+   "stake_name": "white",
+   "artifact": "b_zodiac_s1.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 2,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 30,
+   "win_rate": 1.0,
+   "win_ci95": [
+    0.8864866068260312,
+    0.9999999999999999
+   ],
+   "mean_ante": 9.0,
+   "ante_hist": {
+    "9": 30
+   },
+   "seconds": 22.4,
+   "deck_name": "zodiac",
+   "stake_name": "red",
+   "artifact": "b_zodiac_s2.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 3,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 25,
+   "win_rate": 0.8333333333333334,
+   "win_ci95": [
+    0.6643564949358398,
+    0.9266345762815145
+   ],
+   "mean_ante": 8.366666666666667,
+   "ante_hist": {
+    "4": 3,
+    "6": 1,
+    "8": 1,
+    "9": 25
+   },
+   "seconds": 19.8,
+   "deck_name": "zodiac",
+   "stake_name": "green",
+   "artifact": "b_zodiac_s3.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 4,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 22,
+   "win_rate": 0.7333333333333333,
+   "win_ci95": [
+    0.555520383048111,
+    0.8581733668040368
+   ],
+   "mean_ante": 7.8,
+   "ante_hist": {
+    "2": 1,
+    "4": 4,
+    "5": 1,
+    "6": 1,
+    "7": 1,
+    "9": 22
+   },
+   "seconds": 18.8,
+   "deck_name": "zodiac",
+   "stake_name": "black",
+   "artifact": "b_zodiac_s4.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 5,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 16,
+   "win_rate": 0.5333333333333333,
+   "win_ci95": [
+    0.36142299619873297,
+    0.6976761109230025
+   ],
+   "mean_ante": 6.833333333333333,
+   "ante_hist": {
+    "0": 1,
+    "2": 3,
+    "4": 4,
+    "5": 1,
+    "6": 2,
+    "7": 2,
+    "8": 1,
+    "9": 16
+   },
+   "seconds": 17.8,
+   "deck_name": "zodiac",
+   "stake_name": "blue",
+   "artifact": "b_zodiac_s5.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 6,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 15,
+   "win_rate": 0.5,
+   "win_ci95": [
+    0.33154125640533766,
+    0.6684587435946623
+   ],
+   "mean_ante": 6.6,
+   "ante_hist": {
+    "1": 1,
+    "2": 3,
+    "3": 1,
+    "4": 1,
+    "5": 6,
+    "6": 2,
+    "7": 1,
+    "9": 15
+   },
+   "seconds": 17.8,
+   "deck_name": "zodiac",
+   "stake_name": "purple",
+   "artifact": "b_zodiac_s6.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 7,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 12,
+   "win_rate": 0.4,
+   "win_ci95": [
+    0.24590628116801852,
+    0.5767963974667752
+   ],
+   "mean_ante": 6.566666666666666,
+   "ante_hist": {
+    "2": 2,
+    "3": 3,
+    "4": 2,
+    "5": 5,
+    "6": 2,
+    "7": 1,
+    "8": 3,
+    "9": 12
+   },
+   "seconds": 15.9,
+   "deck_name": "zodiac",
+   "stake_name": "orange",
+   "artifact": "b_zodiac_s7.json"
+  },
+  {
+   "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+   "deck": "b_zodiac",
+   "stake": 8,
+   "seed_base": 50000000,
+   "seed_mode": "numeric",
+   "episodes": 30,
+   "wins": 10,
+   "win_rate": 0.3333333333333333,
+   "win_ci95": [
+    0.19230498083676134,
+    0.5121994835545616
+   ],
+   "mean_ante": 6.133333333333334,
+   "ante_hist": {
+    "1": 1,
+    "2": 1,
+    "3": 2,
+    "4": 6,
+    "5": 4,
+    "6": 3,
+    "7": 1,
+    "8": 2,
+    "9": 10
+   },
+   "seconds": 16.7,
+   "deck_name": "zodiac",
+   "stake_name": "gold",
+   "artifact": "b_zodiac_s8.json"
+  }
+ ],
+ "errors": []
+}

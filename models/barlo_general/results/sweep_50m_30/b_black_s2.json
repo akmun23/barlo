@@ -1,0 +1,266 @@
+{
+ "model": "/home/nickzltk/.cache/barlo/models/barlo-general.pt",
+ "deck": "b_black",
+ "stake": 2,
+ "seed_base": 50000000,
+ "seed_mode": "numeric",
+ "episodes": 30,
+ "wins": 22,
+ "win_rate": 0.7333333333333333,
+ "win_ci95": [
+  0.555520383048111,
+  0.8581733668040368
+ ],
+ "mean_ante": 7.633333333333334,
+ "ante_hist": {
+  "1": 1,
+  "2": 2,
+  "3": 2,
+  "6": 2,
+  "8": 1,
+  "9": 22
+ },
+ "seconds": 15.7,
+ "rows": [
+  {
+   "seed": "50000003",
+   "won": false,
+   "ante": 1,
+   "steps": 694,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000021",
+   "won": false,
+   "ante": 2,
+   "steps": 1234,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000024",
+   "won": false,
+   "ante": 2,
+   "steps": 1629,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000005",
+   "won": false,
+   "ante": 3,
+   "steps": 1990,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000000",
+   "won": false,
+   "ante": 3,
+   "steps": 2117,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000009",
+   "won": true,
+   "ante": 9,
+   "steps": 6549,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000007",
+   "won": false,
+   "ante": 6,
+   "steps": 6668,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000020",
+   "won": true,
+   "ante": 9,
+   "steps": 7025,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000015",
+   "won": true,
+   "ante": 9,
+   "steps": 7065,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000023",
+   "won": true,
+   "ante": 9,
+   "steps": 7365,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000001",
+   "won": true,
+   "ante": 9,
+   "steps": 7631,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000022",
+   "won": true,
+   "ante": 9,
+   "steps": 7949,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000008",
+   "won": true,
+   "ante": 9,
+   "steps": 8192,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000002",
+   "won": true,
+   "ante": 9,
+   "steps": 8479,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000013",
+   "won": true,
+   "ante": 9,
+   "steps": 8597,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000011",
+   "won": true,
+   "ante": 9,
+   "steps": 8626,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000016",
+   "won": false,
+   "ante": 6,
+   "steps": 8741,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000026",
+   "won": true,
+   "ante": 9,
+   "steps": 8772,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000014",
+   "won": true,
+   "ante": 9,
+   "steps": 8912,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000018",
+   "won": true,
+   "ante": 9,
+   "steps": 8947,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000028",
+   "won": false,
+   "ante": 8,
+   "steps": 8951,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000004",
+   "won": true,
+   "ante": 9,
+   "steps": 8998,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000027",
+   "won": true,
+   "ante": 9,
+   "steps": 9029,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000010",
+   "won": true,
+   "ante": 9,
+   "steps": 9186,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000012",
+   "won": true,
+   "ante": 9,
+   "steps": 9211,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000019",
+   "won": true,
+   "ante": 9,
+   "steps": 9253,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000006",
+   "won": true,
+   "ante": 9,
+   "steps": 9296,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000029",
+   "won": true,
+   "ante": 9,
+   "steps": 9338,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000025",
+   "won": true,
+   "ante": 9,
+   "steps": 9344,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "50000017",
+   "won": true,
+   "ante": 9,
+   "steps": 9367,
+   "trunc": false,
+   "illegal": false
+  }
+ ]
+}

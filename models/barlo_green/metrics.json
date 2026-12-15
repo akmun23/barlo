@@ -1,0 +1,226 @@
+{
+  "name": "barlo_green",
+  "description": "Best Green-Deck Gold-stake model: average (soup) of the last five Green/Gold fine-tune checkpoints u600..u1000.",
+  "model_file": "models/barlo_green/model.pt",
+  "model_sha256": "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71",
+  "model_bytes": 65704913,
+  "model_config": {
+    "arch": "policy",
+    "d_model": 384,
+    "layers": 8,
+    "heads": 12,
+    "deck_emb": true,
+    "value_bins": 0,
+    "value_range": [
+      -2.0,
+      78.0
+    ]
+  },
+  "soup_components": [
+    "ckpt_u00600.pt",
+    "ckpt_u00700.pt",
+    "ckpt_u00800.pt",
+    "ckpt_u00900.pt",
+    "ckpt_u01000.pt"
+  ],
+  "training": {
+    "run_name": "green_run95_ft",
+    "init_from": "upstream Run95 generalist (models/barlo_general/model.pt)",
+    "steps": 33062912,
+    "updates_stopped": 1009,
+    "lr": 1e-05,
+    "lr_schedule": "constant (exp floor=1e-5)",
+    "target_kl": 0.0,
+    "combo": "b_green / stake 8 only",
+    "env": {
+      "num_envs": 512,
+      "num_steps": 64
+    },
+    "value_bins": 0,
+    "vf_coef": 0.5,
+    "optimizer": "muon",
+    "gamma": 1.0,
+    "gae_lambda": 0.95,
+    "reward": "blinds + win_log"
+  },
+  "evaluation_protocol": "Greedy policy and greedy card picks; no search; hidden info hidden; endless_ante=8; max_steps=3000; exact AnteZero master simulator.",
+  "panels": {
+    "literal_32m_500": {
+      "wins": 181,
+      "episodes": 500,
+      "win_rate": 0.362,
+      "mean_ante": 6.75,
+      "artifact": "models/barlo_green/results/barlo_green_32m_500.json",
+      "wilson95": [
+        0.3210760441781858,
+        0.4050282737892027
+      ]
+    },
+    "unseen_6b_1000": {
+      "wins": 373,
+      "episodes": 1000,
+      "win_rate": 0.373,
+      "mean_ante": 6.797,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_6b_1000.json",
+      "wilson95": [
+        0.3435660379642266,
+        0.4034059586911044
+      ]
+    },
+    "unseen_7b_500": {
+      "wins": 183,
+      "episodes": 500,
+      "win_rate": 0.366,
+      "mean_ante": 6.644,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_7b_500.json",
+      "wilson95": [
+        0.32494760488221347,
+        0.40909571836148256
+      ]
+    },
+    "unseen_8b_1000": {
+      "wins": 366,
+      "episodes": 1000,
+      "win_rate": 0.366,
+      "mean_ante": 6.644,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_8b_1000.json",
+      "wilson95": [
+        0.3367094419466035,
+        0.3963161293275252
+      ]
+    },
+    "unseen_9b_1000": {
+      "wins": 345,
+      "episodes": 1000,
+      "win_rate": 0.345,
+      "mean_ante": 6.673,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_9b_1000.json",
+      "wilson95": [
+        0.3161805044877085,
+        0.3750057906428135
+      ]
+    },
+    "unseen_10b_1000": {
+      "wins": 373,
+      "episodes": 1000,
+      "win_rate": 0.373,
+      "mean_ante": 6.772,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_10000000000_1000.json",
+      "wilson95": [
+        0.3435660379642266,
+        0.4034059586911044
+      ]
+    },
+    "unseen_11b_1000": {
+      "wins": 376,
+      "episodes": 1000,
+      "win_rate": 0.376,
+      "mean_ante": 6.743,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_11000000000_1000.json",
+      "wilson95": [
+        0.34650662606266847,
+        0.4064424100417492
+      ]
+    },
+    "unseen_12b_1000": {
+      "wins": 378,
+      "episodes": 1000,
+      "win_rate": 0.378,
+      "mean_ante": 6.773,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_12000000000_1000.json",
+      "wilson95": [
+        0.34846769603702693,
+        0.4084660330334485
+      ]
+    },
+    "unseen_13b_1000": {
+      "wins": 390,
+      "episodes": 1000,
+      "win_rate": 0.39,
+      "mean_ante": 6.836,
+      "artifact": "models/barlo_green/results/barlo_green_unseen_13000000000_1000.json",
+      "wilson95": [
+        0.3602454063696288,
+        0.4205964804971933
+      ]
+    }
+  },
+  "pooled_all_9_panels": {
+    "wins": 2965,
+    "episodes": 8000,
+    "win_rate": 0.370625,
+    "wilson95": [
+      0.36010605198052426,
+      0.38126813557053696
+    ]
+  },
+  "pooled_excluding_7b_soup_selection_panel": {
+    "wins": 2782,
+    "episodes": 7500,
+    "win_rate": 0.37093333333333334,
+    "wilson95": [
+      0.3601,
+      0.3819
+    ]
+  },
+  "base_run95_reference": {
+    "literal_32m_500_green": {
+      "wins": 167,
+      "episodes": 500,
+      "win_rate": 0.334,
+      "mean_ante": 6.652,
+      "wilson95": [
+        0.2941,
+        0.3765
+      ]
+    },
+    "unseen_2b_500_green": {
+      "wins": 162,
+      "episodes": 500,
+      "win_rate": 0.324,
+      "mean_ante": 6.45,
+      "wilson95": [
+        0.2845,
+        0.3662
+      ]
+    },
+    "unseen_3b_500_green": {
+      "wins": 171,
+      "episodes": 500,
+      "win_rate": 0.342,
+      "mean_ante": 6.586
+    },
+    "unseen_4b_500_green": {
+      "wins": 147,
+      "episodes": 500,
+      "win_rate": 0.294,
+      "mean_ante": 6.304
+    }
+  },
+  "soup_selection": {
+    "panel": "unseen canonical 7B/500",
+    "u500_u1000": "179/500 = 35.8%",
+    "u600_u1000": "183/500 = 36.6% (chosen)",
+    "u700_u1000": "167/500 = 33.4%",
+    "u800_u1000": "170/500 = 34.0%",
+    "note": "Equal-weight soups including the original checkpoint or pre-u400 checkpoints were worse; weight extrapolation also hurt."
+  },
+  "alternate_soup": {
+    "evidence": "364/1000 on unseen 6B (36.4%) and 1506/4000 on unseen 7B (37.65%); last-5 u600..u1000 was chosen after 7B/500 comparison and validated on 8000 total games."
+  },
+  "seed_hygiene": {
+    "run95_training_integer_seed_indices": "0..779,881,983",
+    "green_ft_training_integer_seed_indices": "0..~33,000,000",
+    "unseen_canonical_seed_bases_used": [
+      6000000000,
+      7000000000,
+      8000000000,
+      9000000000,
+      10000000000,
+      11000000000,
+      12000000000,
+      13000000000
+    ],
+    "literal_32m_panel": "seeds \"32000000\"+\"32000499\" strings, distinct space from integer seed indices; repo primary canonical held-out panel."
+  }
+}

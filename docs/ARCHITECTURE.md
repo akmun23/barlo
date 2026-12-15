@@ -1,0 +1,97 @@
+# Architecture
+
+Barlo is a policy network over a structured game-state observation produced by
+the pinned upstream AnteZero simulator. Nothing in the environment is hidden
+from the player-facing rules: face-down cards are masked (`obs_hide_face_down:
+true`) and the policy plays greedily with no search.
+
+## Simulator
+
+- Upstream: <https://github.com/namecallfilter/antezero> at commit
+  `4475dadcdebca50653143f1a6d8185f82c69ddc3` (MIT). It is not vendored; see
+  `docs/REPRODUCING.md` for the setup script.
+- Simulator matching Balatro v1.0.1o: all 15 regular decks, stakes
+  1–8, endless play past ante 8. Challenges are not supported.
+- Python API: `antezero_sim.BalatroCoreEnv` (single game) and
+  `BalatroCoreVecEnv` (batched). `antezero_agent.env.BalatroEnv` wraps the
+  single env with the exact observation/action layout and selection specs.
+
+## Observation (8,282 floats)
+
+Split into 18 named groups (`antezero_sim.balatro_obs_layout()`):
+
+| group | shape | contents |
+|---|---|---|
+| `scalars` | 48 | phase one-hot (10), ante, round, dollars, hands/discards left, round chips, blind chips, blind id, is_boss, disabled, hand/joker/consumable limits, reroll cost, interest cap, deck sizes, skips, hands played, etc. |
+| `hand_levels` | 12 × 5 | level, chips, mult, times played, visible, for the 12 poker hands |
+| `hand` | 24 × 39 | cards in hand |
+| `jokers` | 20 × 39 | owned jokers |
+| `consumables` | 10 × 39 | owned consumables |
+| `shop` | 8 × 39 | shop cards |
+| `vouchers` | 4 × 39 | shop vouchers |
+| `boosters` | 4 × 39 | shop booster packs |
+| `pack` | 8 × 39 | cards offered by an open pack |
+| `deck` | 120 × 39 | sorted remaining deck (histograms also in `scalars` tail) |
+| `counts` | 10 | counts of hand/jokers/consumables/shop/pack/deck/... |
+| `round_ctx` | 79 | last hand score as log, hands played/forbidden, blind sizes, owned voucher bits |
+
+Each entity row has 39 features: `present, center_id, rank, suit, edition,
+seal, debuff, face_down, selected, cost, sell_cost, eternal, perishable,
+rental, mult, x_mult, chips, ..., joker_value, joker_count, is_face, suit_*,
+has_rank, ...`. `center_id` follows the game's center vocabulary and maps to a
+card key via `src/barlo/play/ids.json` (copied from upstream). The selection
+vector adds 44 features describing the currently chosen hand cards.
+
+`src/barlo/play/decoder.py` contains a readable decoder for the entity rows
+and all groups; the CLI and HTML viewer use it.
+
+## Actions (152 discrete + card picks)
+
+The 152 action ids are (`ACTIONS` in `antezero_agent.env`):
+
+- `0` PLAY, `1` DISCARD, `2` SELECT_BLIND, `3` SKIP_BLIND, `4` REROLL_BOSS,
+  `5` CASH_OUT, `6` END_SHOP, `7` REROLL
+- `8–15` BUY_0..7, `16–23` BUY_USE_0..7, `24–27` REDEEM_0..3, `28–31`
+  OPEN_0..3, `32–39` PICK_0..7, `40` SKIP_PACK
+- `41–60` SELL_JOKER_0..19, `61–70` SELL_CONS_0..9, `71–80` USE_CONS_0..9
+- `81–139`: legacy ids, never legal in this layout
+- `140` REORDER_JOKERS, `141–151` PLAY_<POKER HAND> (Flush Five … Pair)
+
+32 of these are *selection verbs* that take hand cards (`PLAY`, `DISCARD`,
+`USE_CONS_i`, `PICK_i`, `REORDER_JOKERS`, `PLAY_<HAND>`). For each verb, the
+environment supplies `(min picks, max picks, eligible first-card mask)` plus a
+hand-context vector; the learned card picker chooses up to five cards
+autoregressively and emits a stop token. `PLAY_<HAND>` lets the policy declare
+the poker hand to play, which is how it plays declared-hand effects reliably.
+
+## Policy
+
+`antezero_agent.models.policy.Policy` — entity transformer:
+
+- `d_model=384`, 8 layers, 12 heads, deck + stake embedding rows
+  (`deck_emb=True`), scalar value head (`value_bins=0`,
+  `value_range=[-2.0, 78.0]`), **16.41M parameters**.
+- Factored action heads over the 152 actions and the card picker over hand
+  tokens plus selection context.
+- Checkpoint format: `torch.load(path, weights_only=True)` returns
+  `{"model": state_dict, "config": model_config}` where `model_config` is
+  `{"arch": "policy", "d_model": 384, "layers": 8, "heads": 12,
+  "deck_emb": true, "value_bins": 0, "value_range": [-2.0, 78.0]}`.
+- The upstream Run95 checkpoint has a 78-column `glob_ctx` weight; loading it
+  with the master `Policy` zero-pads to 79 columns (the extra feature is 0
+  outside `reward_mode=best_score`). Published Barlo weights are already
+  padded.
+
+## Training summary
+
+- PPO on `BalatroCoreVecEnv` with the upstream master trainer: 512 envs ×
+  64–128 steps, Muon+Adam, reward = blind-clear rewards + `win_log`, gamma 1.0,
+  GAE lambda 0.95.
+- Barlo General = upstream Run95 checkpoint: 779,878,400 env steps over all
+  15 decks at Gold stake.
+- Barlo Green = Green/Gold fine-tune of Barlo General: 33M steps, fixed LR
+  `1e-5`, Green-only games, then equal-weight soup of the last five checkpoints
+  (`u600`–`u1000`).
+- Architecture constraint for any continuation: keep `value_bins: 0` and
+  `all_stakes: true` (which keeps `deck_emb=True`), otherwise the checkpoint
+  config or tensor shapes will not match.

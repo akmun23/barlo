@@ -1,0 +1,71 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from barlo.models import registry as reg
+
+
+def test_registry_entries_valid():
+    raw = reg.load_registry()
+    assert raw["version"] == 1
+    assert raw["hf_repo"] == "nickzltk/barlo"
+    assert {"barlo-green", "barlo-blue", "barlo-general"} <= set(raw["models"])
+    for name, entry in raw["models"].items():
+        e = reg.get_entry(name)
+        assert e.id == name
+        assert len(e.sha256) == 64 and all(c in "0123456789abcdef" for c in e.sha256)
+        assert e.bytes > 60_000_000
+        assert e.file.endswith(".pt")
+        assert "nickzltk/barlo" in e.url and e.revision in e.url
+
+
+def test_resolve_alias():
+    assert reg.resolve_name("barlo-green") == "barlo-green"
+    assert reg.resolve_name("green") == "barlo-green"
+    assert reg.resolve_name("GENERAL") == "barlo-general"
+    with pytest.raises(SystemExit):
+        reg.resolve_name("does-not-exist")
+
+
+def test_verify_file(tmp_path: Path):
+    entry = reg.get_entry("barlo-green")
+    data = b"hello"
+    p = tmp_path / "x.pt"
+    p.write_bytes(data)
+    # Size check rejects it
+    with pytest.raises(ValueError):
+        reg.verify_file(p, entry)
+    # Build a matching entry for this tiny file
+    good = reg.ModelEntry(
+        id="tiny",
+        hf_repo=entry.hf_repo,
+        file="tiny.pt",
+        revision=entry.revision,
+        sha256=hashlib.sha256(data).hexdigest(),
+        bytes=len(data),
+    )
+    reg.verify_file(p, good)
+    p.write_bytes(b"tampered")
+    with pytest.raises(ValueError):
+        reg.verify_file(p, good)
+
+
+def test_cache_dir_env(monkeypatch, tmp_path: Path):
+    monkeypatch.setenv("BARLO_CACHE", str(tmp_path / "c"))
+    assert reg.cache_dir() == tmp_path / "c"
+    entry = reg.get_entry("barlo-green")
+    assert reg.resolve_cache_path(entry) == tmp_path / "c" / "models" / "barlo-green.pt"
+
+
+def test_registry_files_exist():
+    root = reg.find_repo_root()
+    assert root is not None
+    raw = json.loads((root / "models" / "registry.json").read_text())
+    for name, item in raw["models"].items():
+        assert (root / item["card"]).is_file(), name
+        assert (root / item["metrics"]).is_file(), name
+        assert (root / item["config"]).is_file(), name

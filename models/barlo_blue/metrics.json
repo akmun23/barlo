@@ -1,0 +1,110 @@
+{
+  "name": "barlo_blue",
+  "description": "Best Blue-Deck Gold-stake model. No Blue-specific specialist has been trained yet; this is the upstream Run95 generalist checkpoint, byte-identical to models/barlo_general/model.pt (Git stores one blob).",
+  "model_file": "models/barlo_blue/model.pt",
+  "model_sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+  "model_bytes": 65694003,
+  "model_config": {
+    "arch": "policy",
+    "d_model": 384,
+    "layers": 8,
+    "heads": 12,
+    "deck_emb": true,
+    "value_bins": 0,
+    "value_range": [
+      -2.0,
+      78.0
+    ]
+  },
+  "provenance": {
+    "upstream_repo": "https://github.com/namecallfilter/antezero",
+    "branch": "run95-gcp",
+    "commit": "31184da",
+    "checkpoint_path": "checkpoints/barlo_d384_l8_u11900/",
+    "original_full_checkpoint_sha256": "06e896f762abe94dcbf8bad85b7185d5c6fdf93925c8b97548a7b44f7dd269a8",
+    "state": {
+      "update": 11900,
+      "steps": 779878400,
+      "games": 3708855,
+      "next_seed": 779881984
+    },
+    "export_notes": [
+      "Original full trainer ckpt (~133 MB, includes optimizer state) reassembled from two xz parts.",
+      "This published model.pt contains only the model state_dict (~65.7 MB) and a normalized model config.",
+      "glob_ctx.weight was zero-padded from 78 to 79 input columns to match current AnteZero master Policy; extra input is 0 outside reward_mode=best_score.",
+      "Export verified on Green literal 32M first 100 seeds: 34/100, identical to the original checkpoint."
+    ]
+  },
+  "verified_evaluations": {
+    "note": "Greedy play, no search, endless_ante=8. Blue/Gold focus; Green references are included to show this is the shared generalist base.",
+    "unseen_2b_500_blue": {
+      "wins": 246,
+      "episodes": 500,
+      "win_rate": 0.492,
+      "wilson95": [
+        0.44840780608924286,
+        0.535714183358142
+      ],
+      "mean_ante": 7.07,
+      "deck": "b_blue",
+      "stake": 8,
+      "seed_base": 2000000000,
+      "seed_mode": "canonical",
+      "artifact": "models/barlo_blue/results/barlo_blue_unseen_500.json"
+    },
+    "unseen_3b_1000_blue": {
+      "wins": 519,
+      "episodes": 1000,
+      "win_rate": 0.519,
+      "wilson95": [
+        0.48801914625314236,
+        0.5498354369244066
+      ],
+      "mean_ante": 7.153,
+      "deck": "b_blue",
+      "stake": 8,
+      "seed_base": 3000000000,
+      "seed_mode": "canonical",
+      "artifact": "models/barlo_blue/results/barlo_blue_unseen_1000.json"
+    },
+    "unseen_2b_500_plus_3b_1000_blue": {
+      "wins": 765,
+      "episodes": 1500,
+      "win_rate": 0.51,
+      "wilson95": [
+        0.4847,
+        0.5352
+      ]
+    },
+    "literal_32m_500_green_reference": {
+      "wins": 167,
+      "episodes": 500,
+      "win_rate": 0.334,
+      "wilson95": [
+        0.29406381245587715,
+        0.3764674685773583
+      ],
+      "mean_ante": 6.652,
+      "deck": "b_green",
+      "stake": 8,
+      "seed_base": 32000000,
+      "seed_mode": "numeric",
+      "artifact": "models/barlo_blue/results/barlo_green_gold_32m_500.json"
+    },
+    "unseen_2b_500_green_reference": {
+      "wins": 162,
+      "episodes": 500,
+      "win_rate": 0.324,
+      "wilson95": [
+        0.2844552822318157,
+        0.3662284856106508
+      ],
+      "mean_ante": 6.45,
+      "deck": "b_green",
+      "stake": 8,
+      "seed_base": 2000000000,
+      "seed_mode": "canonical",
+      "artifact": "models/barlo_blue/results/barlo_green_unseen_500.json"
+    }
+  }
+}

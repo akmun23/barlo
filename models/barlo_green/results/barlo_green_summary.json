@@ -1,0 +1,82 @@
+{
+ "model": "models/barlo_green/model.pt",
+ "sha256": "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71",
+ "deck": "b_green",
+ "stake": 8,
+ "policy": "greedy, no search, endless_ante=8",
+ "panels": {
+  "literal_32m_500": {
+   "wins": 181,
+   "episodes": 500,
+   "win_rate": 0.362,
+   "mean_ante": 6.75,
+   "artifact": "models/barlo_green/results/barlo_green_32m_500.json"
+  },
+  "unseen_6b_1000": {
+   "wins": 373,
+   "episodes": 1000,
+   "win_rate": 0.373,
+   "mean_ante": 6.797,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_6b_1000.json"
+  },
+  "unseen_7b_500": {
+   "wins": 183,
+   "episodes": 500,
+   "win_rate": 0.366,
+   "mean_ante": 6.644,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_7b_500.json"
+  },
+  "unseen_8b_1000": {
+   "wins": 366,
+   "episodes": 1000,
+   "win_rate": 0.366,
+   "mean_ante": 6.644,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_8b_1000.json"
+  },
+  "unseen_9b_1000": {
+   "wins": 345,
+   "episodes": 1000,
+   "win_rate": 0.345,
+   "mean_ante": 6.673,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_9b_1000.json"
+  },
+  "unseen_10b_1000": {
+   "wins": 373,
+   "episodes": 1000,
+   "win_rate": 0.373,
+   "mean_ante": 6.772,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_10000000000_1000.json"
+  },
+  "unseen_11b_1000": {
+   "wins": 376,
+   "episodes": 1000,
+   "win_rate": 0.376,
+   "mean_ante": 6.743,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_11000000000_1000.json"
+  },
+  "unseen_12b_1000": {
+   "wins": 378,
+   "episodes": 1000,
+   "win_rate": 0.378,
+   "mean_ante": 6.773,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_12000000000_1000.json"
+  },
+  "unseen_13b_1000": {
+   "wins": 390,
+   "episodes": 1000,
+   "win_rate": 0.39,
+   "mean_ante": 6.836,
+   "artifact": "models/barlo_green/results/barlo_green_unseen_13000000000_1000.json"
+  }
+ },
+ "pooled": {
+  "wins": 2965,
+  "episodes": 8000,
+  "win_rate": 0.370625,
+  "wilson95": [
+   0.36010605198052426,
+   0.38126813557053696
+  ]
+ },
+ "train_run": "barlo_green_ft"
+}

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+.venv-azm/
+*.egg-info/
+
+# Model weights (live on Hugging Face; see models/registry.json)
+*.pt
+*.pth
+*.onnx
+models/cache/
+barlo_replay.html
+barlo_replay.json
+
+# Local simulator/upstream build
+.third_party/
+artifacts/
+runs/
+checkpoints/
+
+# Local/environment
+.env
+.env.*
+*.log
+
+# OS/editor
+.DS_Store
+Thumbs.db

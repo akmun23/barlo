@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "hf_repo": "nickzltk/barlo",
+  "models": {
+    "barlo-green": {
+      "display_name": "Barlo Green \u2014 Green Deck / Gold Stake",
+      "description": "Green/Gold specialist: equal-weight soup of fine-tune checkpoints u600-u1000.",
+      "file": "barlo_green/model.pt",
+      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "sha256": "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71",
+      "bytes": 65704913,
+      "decks": [
+        "b_green"
+      ],
+      "stakes": [
+        8
+      ],
+      "role": "specialist",
+      "card": "models/barlo_green/CARD.md",
+      "config": "models/barlo_green/config.json",
+      "metrics": "models/barlo_green/metrics.json",
+      "headline": "36.2% (181/500) on canonical 32M/500; 37.1% (2965/8000, 95% CI 36.0-38.1%) pooled unseen"
+    },
+    "barlo-blue": {
+      "display_name": "Barlo Blue \u2014 Blue Deck / Gold Stake",
+      "description": "Blue/Gold model (same weights as barlo-general; no Blue specialist trained yet).",
+      "file": "barlo_blue/model.pt",
+      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+      "bytes": 65694003,
+      "decks": [
+        "b_blue"
+      ],
+      "stakes": [
+        8
+      ],
+      "role": "specialist",
+      "card": "models/barlo_blue/CARD.md",
+      "config": "models/barlo_blue/config.json",
+      "metrics": "models/barlo_blue/metrics.json",
+      "headline": "51.0% (765/1500, 95% CI 48.5-53.5%) on fresh unseen Blue seeds"
+    },
+    "barlo-general": {
+      "display_name": "Barlo General \u2014 all 15 decks / Gold Stake",
+      "description": "Generalist policy for all 15 decks at Gold stake; base for the per-deck fine-tunes.",
+      "file": "barlo_general/model.pt",
+      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+      "bytes": 65694003,
+      "decks": "all",
+      "stakes": [
+        8
+      ],
+      "role": "generalist",
+      "card": "models/barlo_general/CARD.md",
+      "config": "models/barlo_general/config.json",
+      "metrics": "models/barlo_general/metrics.json",
+      "headline": "~32% average Gold across 15 decks (upstream 8,010-game panel); Blue 51.0% verified"
+    }
+  }
+}

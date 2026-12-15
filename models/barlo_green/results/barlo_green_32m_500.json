@@ -1,0 +1,4029 @@
+{
+ "model": "models/barlo_green/model.pt",
+ "deck": "b_green",
+ "stake": 8,
+ "seed_base": 32000000,
+ "seed_mode": "numeric",
+ "episodes": 500,
+ "wins": 181,
+ "win_rate": 0.362,
+ "win_ci95": [
+  0.3210760441781858,
+  0.4050282737892027
+ ],
+ "mean_ante": 6.75,
+ "ante_hist": {
+  "1": 16,
+  "2": 7,
+  "3": 15,
+  "4": 28,
+  "5": 83,
+  "6": 85,
+  "7": 46,
+  "8": 39,
+  "9": 181
+ },
+ "seconds": 95.4,
+ "rows": [
+  {
+   "seed": "32000108",
+   "won": false,
+   "ante": 1,
+   "steps": 1609,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000153",
+   "won": false,
+   "ante": 1,
+   "steps": 1654,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000160",
+   "won": false,
+   "ante": 1,
+   "steps": 1661,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000249",
+   "won": false,
+   "ante": 1,
+   "steps": 3479,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000042",
+   "won": false,
+   "ante": 1,
+   "steps": 3768,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000122",
+   "won": false,
+   "ante": 1,
+   "steps": 5317,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000028",
+   "won": false,
+   "ante": 1,
+   "steps": 5714,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000113",
+   "won": false,
+   "ante": 1,
+   "steps": 6283,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000025",
+   "won": false,
+   "ante": 2,
+   "steps": 11281,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000231",
+   "won": false,
+   "ante": 2,
+   "steps": 12685,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000245",
+   "won": false,
+   "ante": 2,
+   "steps": 12699,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000212",
+   "won": false,
+   "ante": 2,
+   "steps": 13624,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000165",
+   "won": false,
+   "ante": 2,
+   "steps": 14530,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000128",
+   "won": false,
+   "ante": 3,
+   "steps": 17577,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000151",
+   "won": false,
+   "ante": 3,
+   "steps": 20668,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000068",
+   "won": false,
+   "ante": 3,
+   "steps": 20825,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000067",
+   "won": false,
+   "ante": 4,
+   "steps": 23165,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000180",
+   "won": false,
+   "ante": 3,
+   "steps": 23735,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000015",
+   "won": false,
+   "ante": 3,
+   "steps": 27296,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000238",
+   "won": false,
+   "ante": 5,
+   "steps": 28889,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000154",
+   "won": false,
+   "ante": 4,
+   "steps": 31341,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000126",
+   "won": false,
+   "ante": 5,
+   "steps": 32462,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000202",
+   "won": false,
+   "ante": 4,
+   "steps": 32531,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000004",
+   "won": false,
+   "ante": 4,
+   "steps": 32805,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000166",
+   "won": false,
+   "ante": 4,
+   "steps": 33855,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000059",
+   "won": false,
+   "ante": 3,
+   "steps": 34661,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000061",
+   "won": false,
+   "ante": 4,
+   "steps": 34663,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000248",
+   "won": false,
+   "ante": 6,
+   "steps": 35500,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000017",
+   "won": false,
+   "ante": 4,
+   "steps": 35516,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000058",
+   "won": false,
+   "ante": 5,
+   "steps": 35996,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000214",
+   "won": false,
+   "ante": 4,
+   "steps": 36134,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000084",
+   "won": false,
+   "ante": 5,
+   "steps": 36457,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000020",
+   "won": false,
+   "ante": 5,
+   "steps": 36838,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000030",
+   "won": false,
+   "ante": 6,
+   "steps": 36846,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000044",
+   "won": false,
+   "ante": 4,
+   "steps": 37507,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000104",
+   "won": false,
+   "ante": 4,
+   "steps": 37991,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000033",
+   "won": false,
+   "ante": 5,
+   "steps": 38357,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000048",
+   "won": false,
+   "ante": 4,
+   "steps": 38370,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000223",
+   "won": false,
+   "ante": 6,
+   "steps": 40219,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000029",
+   "won": false,
+   "ante": 5,
+   "steps": 40264,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000090",
+   "won": false,
+   "ante": 5,
+   "steps": 41154,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000198",
+   "won": false,
+   "ante": 5,
+   "steps": 41249,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000087",
+   "won": false,
+   "ante": 5,
+   "steps": 41361,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000014",
+   "won": false,
+   "ante": 5,
+   "steps": 41927,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000201",
+   "won": false,
+   "ante": 5,
+   "steps": 42493,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000142",
+   "won": false,
+   "ante": 5,
+   "steps": 42853,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000227",
+   "won": false,
+   "ante": 5,
+   "steps": 43129,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000182",
+   "won": false,
+   "ante": 5,
+   "steps": 43700,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000237",
+   "won": false,
+   "ante": 5,
+   "steps": 44353,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000057",
+   "won": false,
+   "ante": 5,
+   "steps": 45210,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000010",
+   "won": false,
+   "ante": 6,
+   "steps": 45776,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000174",
+   "won": false,
+   "ante": 5,
+   "steps": 46304,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000038",
+   "won": false,
+   "ante": 6,
+   "steps": 46392,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000093",
+   "won": false,
+   "ante": 5,
+   "steps": 46435,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000187",
+   "won": false,
+   "ante": 6,
+   "steps": 46513,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000127",
+   "won": false,
+   "ante": 5,
+   "steps": 47245,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000208",
+   "won": false,
+   "ante": 5,
+   "steps": 47893,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000008",
+   "won": false,
+   "ante": 4,
+   "steps": 47932,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000115",
+   "won": false,
+   "ante": 5,
+   "steps": 48012,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000123",
+   "won": false,
+   "ante": 5,
+   "steps": 48401,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000168",
+   "won": false,
+   "ante": 5,
+   "steps": 48626,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000213",
+   "won": false,
+   "ante": 5,
+   "steps": 48662,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000052",
+   "won": false,
+   "ante": 6,
+   "steps": 48726,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000236",
+   "won": false,
+   "ante": 6,
+   "steps": 48869,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000019",
+   "won": false,
+   "ante": 6,
+   "steps": 49263,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000024",
+   "won": false,
+   "ante": 5,
+   "steps": 49637,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000021",
+   "won": false,
+   "ante": 4,
+   "steps": 49819,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000143",
+   "won": false,
+   "ante": 5,
+   "steps": 49910,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000009",
+   "won": false,
+   "ante": 5,
+   "steps": 50179,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000133",
+   "won": false,
+   "ante": 5,
+   "steps": 50266,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000184",
+   "won": false,
+   "ante": 5,
+   "steps": 50305,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000077",
+   "won": false,
+   "ante": 5,
+   "steps": 50404,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000031",
+   "won": false,
+   "ante": 6,
+   "steps": 50727,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000110",
+   "won": false,
+   "ante": 5,
+   "steps": 51141,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000076",
+   "won": false,
+   "ante": 6,
+   "steps": 51291,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000069",
+   "won": false,
+   "ante": 6,
+   "steps": 51460,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000053",
+   "won": false,
+   "ante": 7,
+   "steps": 51625,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000111",
+   "won": false,
+   "ante": 7,
+   "steps": 52013,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000106",
+   "won": false,
+   "ante": 5,
+   "steps": 52355,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000107",
+   "won": false,
+   "ante": 6,
+   "steps": 52356,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000210",
+   "won": false,
+   "ante": 6,
+   "steps": 52430,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000235",
+   "won": false,
+   "ante": 6,
+   "steps": 52787,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000036",
+   "won": false,
+   "ante": 6,
+   "steps": 52815,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000215",
+   "won": false,
+   "ante": 6,
+   "steps": 52939,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000162",
+   "won": false,
+   "ante": 6,
+   "steps": 53401,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000130",
+   "won": false,
+   "ante": 6,
+   "steps": 53542,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000150",
+   "won": false,
+   "ante": 7,
+   "steps": 53559,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000178",
+   "won": false,
+   "ante": 8,
+   "steps": 53741,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000094",
+   "won": false,
+   "ante": 5,
+   "steps": 54495,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000135",
+   "won": false,
+   "ante": 5,
+   "steps": 54682,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000026",
+   "won": false,
+   "ante": 7,
+   "steps": 54775,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000086",
+   "won": false,
+   "ante": 7,
+   "steps": 55131,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000206",
+   "won": false,
+   "ante": 7,
+   "steps": 55211,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000177",
+   "won": false,
+   "ante": 5,
+   "steps": 55662,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000181",
+   "won": false,
+   "ante": 5,
+   "steps": 55664,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000098",
+   "won": false,
+   "ante": 6,
+   "steps": 55768,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000117",
+   "won": false,
+   "ante": 6,
+   "steps": 55779,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000158",
+   "won": false,
+   "ante": 6,
+   "steps": 55806,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000040",
+   "won": false,
+   "ante": 6,
+   "steps": 55885,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000175",
+   "won": false,
+   "ante": 6,
+   "steps": 55969,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000114",
+   "won": false,
+   "ante": 6,
+   "steps": 56982,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000016",
+   "won": false,
+   "ante": 6,
+   "steps": 58418,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000073",
+   "won": false,
+   "ante": 7,
+   "steps": 58892,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000147",
+   "won": true,
+   "ante": 9,
+   "steps": 59231,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000218",
+   "won": false,
+   "ante": 6,
+   "steps": 59273,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000037",
+   "won": false,
+   "ante": 6,
+   "steps": 59457,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000129",
+   "won": false,
+   "ante": 8,
+   "steps": 59654,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000226",
+   "won": false,
+   "ante": 6,
+   "steps": 59714,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000116",
+   "won": false,
+   "ante": 8,
+   "steps": 60217,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000193",
+   "won": true,
+   "ante": 9,
+   "steps": 60403,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000131",
+   "won": false,
+   "ante": 6,
+   "steps": 60646,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000034",
+   "won": false,
+   "ante": 6,
+   "steps": 60872,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000149",
+   "won": false,
+   "ante": 8,
+   "steps": 60937,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000190",
+   "won": false,
+   "ante": 5,
+   "steps": 60959,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000200",
+   "won": false,
+   "ante": 6,
+   "steps": 61103,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000003",
+   "won": false,
+   "ante": 6,
+   "steps": 61270,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000139",
+   "won": true,
+   "ante": 9,
+   "steps": 61339,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000146",
+   "won": false,
+   "ante": 7,
+   "steps": 61344,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000209",
+   "won": false,
+   "ante": 6,
+   "steps": 61510,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000173",
+   "won": false,
+   "ante": 7,
+   "steps": 61623,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000060",
+   "won": false,
+   "ante": 6,
+   "steps": 61822,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000217",
+   "won": false,
+   "ante": 8,
+   "steps": 61904,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000176",
+   "won": false,
+   "ante": 6,
+   "steps": 62141,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000118",
+   "won": false,
+   "ante": 6,
+   "steps": 62240,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000224",
+   "won": true,
+   "ante": 9,
+   "steps": 62292,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000035",
+   "won": false,
+   "ante": 5,
+   "steps": 62447,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000188",
+   "won": false,
+   "ante": 8,
+   "steps": 62648,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000103",
+   "won": false,
+   "ante": 7,
+   "steps": 62859,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000027",
+   "won": false,
+   "ante": 6,
+   "steps": 63062,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000065",
+   "won": false,
+   "ante": 8,
+   "steps": 63200,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000055",
+   "won": true,
+   "ante": 9,
+   "steps": 63556,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000132",
+   "won": true,
+   "ante": 9,
+   "steps": 63950,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000228",
+   "won": true,
+   "ante": 9,
+   "steps": 63996,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000112",
+   "won": true,
+   "ante": 9,
+   "steps": 64180,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000088",
+   "won": true,
+   "ante": 9,
+   "steps": 64284,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000141",
+   "won": false,
+   "ante": 8,
+   "steps": 64422,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000140",
+   "won": true,
+   "ante": 9,
+   "steps": 64650,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000050",
+   "won": true,
+   "ante": 9,
+   "steps": 65175,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000243",
+   "won": false,
+   "ante": 7,
+   "steps": 65488,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000148",
+   "won": true,
+   "ante": 9,
+   "steps": 65554,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000079",
+   "won": true,
+   "ante": 9,
+   "steps": 65856,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000124",
+   "won": true,
+   "ante": 9,
+   "steps": 65877,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000070",
+   "won": false,
+   "ante": 7,
+   "steps": 65960,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000018",
+   "won": true,
+   "ante": 9,
+   "steps": 66050,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000064",
+   "won": false,
+   "ante": 7,
+   "steps": 66066,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000100",
+   "won": false,
+   "ante": 8,
+   "steps": 66190,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000099",
+   "won": false,
+   "ante": 7,
+   "steps": 66710,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000156",
+   "won": true,
+   "ante": 9,
+   "steps": 66727,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000137",
+   "won": false,
+   "ante": 6,
+   "steps": 66824,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000001",
+   "won": true,
+   "ante": 9,
+   "steps": 66876,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000179",
+   "won": true,
+   "ante": 9,
+   "steps": 66941,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000192",
+   "won": true,
+   "ante": 9,
+   "steps": 66947,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000134",
+   "won": true,
+   "ante": 9,
+   "steps": 67024,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000233",
+   "won": true,
+   "ante": 9,
+   "steps": 67162,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000125",
+   "won": true,
+   "ante": 9,
+   "steps": 67218,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000074",
+   "won": true,
+   "ante": 9,
+   "steps": 67293,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000085",
+   "won": false,
+   "ante": 8,
+   "steps": 67394,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000199",
+   "won": false,
+   "ante": 7,
+   "steps": 67526,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000220",
+   "won": true,
+   "ante": 9,
+   "steps": 67534,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000222",
+   "won": false,
+   "ante": 6,
+   "steps": 67536,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000089",
+   "won": false,
+   "ante": 6,
+   "steps": 67851,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000072",
+   "won": true,
+   "ante": 9,
+   "steps": 67934,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000183",
+   "won": false,
+   "ante": 7,
+   "steps": 67969,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000161",
+   "won": false,
+   "ante": 6,
+   "steps": 68049,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000071",
+   "won": false,
+   "ante": 7,
+   "steps": 68109,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000185",
+   "won": false,
+   "ante": 7,
+   "steps": 68143,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000062",
+   "won": false,
+   "ante": 7,
+   "steps": 68276,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000119",
+   "won": true,
+   "ante": 9,
+   "steps": 68294,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000204",
+   "won": true,
+   "ante": 9,
+   "steps": 68320,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000080",
+   "won": false,
+   "ante": 7,
+   "steps": 68445,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000006",
+   "won": true,
+   "ante": 9,
+   "steps": 68504,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000047",
+   "won": true,
+   "ante": 9,
+   "steps": 68596,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000167",
+   "won": true,
+   "ante": 9,
+   "steps": 68707,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000041",
+   "won": false,
+   "ante": 7,
+   "steps": 68749,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000138",
+   "won": true,
+   "ante": 9,
+   "steps": 69080,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000164",
+   "won": false,
+   "ante": 8,
+   "steps": 69088,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000054",
+   "won": true,
+   "ante": 9,
+   "steps": 69135,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000172",
+   "won": true,
+   "ante": 9,
+   "steps": 69385,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000109",
+   "won": true,
+   "ante": 9,
+   "steps": 69444,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000095",
+   "won": true,
+   "ante": 9,
+   "steps": 69723,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000081",
+   "won": true,
+   "ante": 9,
+   "steps": 69859,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000229",
+   "won": false,
+   "ante": 6,
+   "steps": 69897,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000230",
+   "won": false,
+   "ante": 7,
+   "steps": 69898,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000121",
+   "won": false,
+   "ante": 8,
+   "steps": 69939,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000022",
+   "won": true,
+   "ante": 9,
+   "steps": 69982,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000075",
+   "won": true,
+   "ante": 9,
+   "steps": 69994,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000092",
+   "won": true,
+   "ante": 9,
+   "steps": 70063,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000155",
+   "won": true,
+   "ante": 9,
+   "steps": 70074,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000066",
+   "won": true,
+   "ante": 9,
+   "steps": 70184,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000152",
+   "won": true,
+   "ante": 9,
+   "steps": 70198,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000232",
+   "won": false,
+   "ante": 8,
+   "steps": 70220,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000082",
+   "won": true,
+   "ante": 9,
+   "steps": 70247,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000097",
+   "won": true,
+   "ante": 9,
+   "steps": 70309,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000216",
+   "won": true,
+   "ante": 9,
+   "steps": 70391,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000007",
+   "won": true,
+   "ante": 9,
+   "steps": 70406,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000239",
+   "won": false,
+   "ante": 6,
+   "steps": 70452,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000000",
+   "won": false,
+   "ante": 7,
+   "steps": 70459,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000002",
+   "won": true,
+   "ante": 9,
+   "steps": 70460,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000078",
+   "won": true,
+   "ante": 9,
+   "steps": 70579,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000207",
+   "won": true,
+   "ante": 9,
+   "steps": 70605,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000186",
+   "won": true,
+   "ante": 9,
+   "steps": 70647,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000194",
+   "won": false,
+   "ante": 8,
+   "steps": 70650,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000225",
+   "won": false,
+   "ante": 7,
+   "steps": 70659,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000157",
+   "won": false,
+   "ante": 8,
+   "steps": 70785,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000056",
+   "won": true,
+   "ante": 9,
+   "steps": 70820,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000105",
+   "won": true,
+   "ante": 9,
+   "steps": 70827,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000120",
+   "won": true,
+   "ante": 9,
+   "steps": 70828,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000096",
+   "won": true,
+   "ante": 9,
+   "steps": 70869,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000234",
+   "won": false,
+   "ante": 7,
+   "steps": 70890,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000045",
+   "won": true,
+   "ante": 9,
+   "steps": 70946,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000083",
+   "won": true,
+   "ante": 9,
+   "steps": 71031,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000189",
+   "won": true,
+   "ante": 9,
+   "steps": 71082,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000011",
+   "won": true,
+   "ante": 9,
+   "steps": 71289,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000012",
+   "won": false,
+   "ante": 8,
+   "steps": 71327,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000013",
+   "won": true,
+   "ante": 9,
+   "steps": 71436,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000136",
+   "won": true,
+   "ante": 9,
+   "steps": 71623,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000196",
+   "won": false,
+   "ante": 7,
+   "steps": 71701,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000242",
+   "won": true,
+   "ante": 9,
+   "steps": 71776,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000170",
+   "won": true,
+   "ante": 9,
+   "steps": 71829,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000039",
+   "won": true,
+   "ante": 9,
+   "steps": 72002,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000247",
+   "won": true,
+   "ante": 9,
+   "steps": 72029,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000101",
+   "won": true,
+   "ante": 9,
+   "steps": 72039,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000063",
+   "won": true,
+   "ante": 9,
+   "steps": 72206,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000244",
+   "won": true,
+   "ante": 9,
+   "steps": 72360,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000211",
+   "won": true,
+   "ante": 9,
+   "steps": 72382,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000046",
+   "won": false,
+   "ante": 8,
+   "steps": 72517,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000197",
+   "won": true,
+   "ante": 9,
+   "steps": 72554,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000240",
+   "won": true,
+   "ante": 9,
+   "steps": 72674,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000005",
+   "won": true,
+   "ante": 9,
+   "steps": 72677,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000102",
+   "won": false,
+   "ante": 8,
+   "steps": 72726,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000049",
+   "won": true,
+   "ante": 9,
+   "steps": 72764,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000163",
+   "won": true,
+   "ante": 9,
+   "steps": 72846,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000203",
+   "won": true,
+   "ante": 9,
+   "steps": 72869,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000091",
+   "won": true,
+   "ante": 9,
+   "steps": 72913,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000191",
+   "won": true,
+   "ante": 9,
+   "steps": 72935,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000145",
+   "won": true,
+   "ante": 9,
+   "steps": 72992,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000246",
+   "won": true,
+   "ante": 9,
+   "steps": 73029,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000241",
+   "won": true,
+   "ante": 9,
+   "steps": 73042,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000219",
+   "won": true,
+   "ante": 9,
+   "steps": 73101,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000221",
+   "won": true,
+   "ante": 9,
+   "steps": 73102,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000043",
+   "won": true,
+   "ante": 9,
+   "steps": 73145,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000195",
+   "won": true,
+   "ante": 9,
+   "steps": 73178,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000169",
+   "won": true,
+   "ante": 9,
+   "steps": 73321,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000023",
+   "won": true,
+   "ante": 9,
+   "steps": 73324,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000051",
+   "won": true,
+   "ante": 9,
+   "steps": 73332,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000032",
+   "won": true,
+   "ante": 9,
+   "steps": 73352,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000171",
+   "won": false,
+   "ante": 8,
+   "steps": 73375,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000205",
+   "won": true,
+   "ante": 9,
+   "steps": 73382,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000159",
+   "won": true,
+   "ante": 9,
+   "steps": 73400,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000144",
+   "won": true,
+   "ante": 9,
+   "steps": 73512,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000269",
+   "won": false,
+   "ante": 1,
+   "steps": 1520,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000433",
+   "won": false,
+   "ante": 1,
+   "steps": 1684,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000438",
+   "won": false,
+   "ante": 1,
+   "steps": 1689,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000447",
+   "won": false,
+   "ante": 1,
+   "steps": 1698,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000437",
+   "won": false,
+   "ante": 1,
+   "steps": 4150,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000425",
+   "won": false,
+   "ante": 1,
+   "steps": 5120,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000339",
+   "won": false,
+   "ante": 1,
+   "steps": 6011,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000364",
+   "won": false,
+   "ante": 1,
+   "steps": 8709,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000250",
+   "won": false,
+   "ante": 2,
+   "steps": 11502,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000355",
+   "won": false,
+   "ante": 2,
+   "steps": 14015,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000329",
+   "won": false,
+   "ante": 3,
+   "steps": 18311,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000454",
+   "won": false,
+   "ante": 3,
+   "steps": 22491,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000323",
+   "won": false,
+   "ante": 3,
+   "steps": 23798,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000429",
+   "won": false,
+   "ante": 3,
+   "steps": 23899,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000290",
+   "won": false,
+   "ante": 3,
+   "steps": 26127,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000360",
+   "won": false,
+   "ante": 3,
+   "steps": 29013,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000436",
+   "won": false,
+   "ante": 3,
+   "steps": 29085,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000452",
+   "won": false,
+   "ante": 4,
+   "steps": 29098,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000399",
+   "won": false,
+   "ante": 3,
+   "steps": 29517,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000345",
+   "won": false,
+   "ante": 4,
+   "steps": 31315,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000337",
+   "won": false,
+   "ante": 5,
+   "steps": 32459,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000298",
+   "won": false,
+   "ante": 6,
+   "steps": 34484,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000325",
+   "won": false,
+   "ante": 4,
+   "steps": 36562,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000460",
+   "won": false,
+   "ante": 4,
+   "steps": 36680,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000296",
+   "won": false,
+   "ante": 5,
+   "steps": 36763,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000291",
+   "won": false,
+   "ante": 3,
+   "steps": 36984,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000464",
+   "won": false,
+   "ante": 4,
+   "steps": 37807,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000327",
+   "won": false,
+   "ante": 5,
+   "steps": 38135,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000418",
+   "won": false,
+   "ante": 4,
+   "steps": 38662,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000442",
+   "won": false,
+   "ante": 4,
+   "steps": 38680,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000352",
+   "won": false,
+   "ante": 4,
+   "steps": 38822,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000370",
+   "won": false,
+   "ante": 4,
+   "steps": 39494,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000271",
+   "won": false,
+   "ante": 4,
+   "steps": 40065,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000300",
+   "won": false,
+   "ante": 5,
+   "steps": 40307,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000301",
+   "won": false,
+   "ante": 6,
+   "steps": 40308,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000431",
+   "won": false,
+   "ante": 5,
+   "steps": 40422,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000411",
+   "won": false,
+   "ante": 4,
+   "steps": 41048,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000361",
+   "won": false,
+   "ante": 4,
+   "steps": 41215,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000358",
+   "won": false,
+   "ante": 5,
+   "steps": 42486,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000354",
+   "won": false,
+   "ante": 6,
+   "steps": 42906,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000332",
+   "won": false,
+   "ante": 4,
+   "steps": 43099,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000449",
+   "won": false,
+   "ante": 6,
+   "steps": 43193,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000273",
+   "won": false,
+   "ante": 5,
+   "steps": 44300,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000351",
+   "won": false,
+   "ante": 5,
+   "steps": 44364,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000458",
+   "won": false,
+   "ante": 5,
+   "steps": 44448,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000317",
+   "won": false,
+   "ante": 6,
+   "steps": 44955,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000378",
+   "won": false,
+   "ante": 5,
+   "steps": 44999,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000349",
+   "won": false,
+   "ante": 5,
+   "steps": 45183,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000330",
+   "won": false,
+   "ante": 5,
+   "steps": 45371,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000278",
+   "won": false,
+   "ante": 4,
+   "steps": 45532,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000492",
+   "won": false,
+   "ante": 5,
+   "steps": 45701,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000380",
+   "won": false,
+   "ante": 4,
+   "steps": 45807,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000309",
+   "won": false,
+   "ante": 5,
+   "steps": 45956,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000463",
+   "won": false,
+   "ante": 5,
+   "steps": 46071,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000441",
+   "won": false,
+   "ante": 5,
+   "steps": 46449,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000487",
+   "won": false,
+   "ante": 5,
+   "steps": 46876,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000335",
+   "won": false,
+   "ante": 5,
+   "steps": 46954,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000473",
+   "won": false,
+   "ante": 5,
+   "steps": 47057,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000255",
+   "won": false,
+   "ante": 6,
+   "steps": 47086,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000439",
+   "won": false,
+   "ante": 5,
+   "steps": 47226,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000344",
+   "won": false,
+   "ante": 5,
+   "steps": 47345,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000494",
+   "won": false,
+   "ante": 5,
+   "steps": 47458,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000334",
+   "won": false,
+   "ante": 5,
+   "steps": 47716,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000279",
+   "won": false,
+   "ante": 5,
+   "steps": 47863,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000362",
+   "won": false,
+   "ante": 7,
+   "steps": 48290,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000427",
+   "won": false,
+   "ante": 5,
+   "steps": 48717,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000338",
+   "won": false,
+   "ante": 5,
+   "steps": 48833,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000479",
+   "won": false,
+   "ante": 6,
+   "steps": 48935,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000384",
+   "won": false,
+   "ante": 5,
+   "steps": 49046,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000443",
+   "won": false,
+   "ante": 5,
+   "steps": 49091,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000305",
+   "won": false,
+   "ante": 6,
+   "steps": 49357,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000315",
+   "won": false,
+   "ante": 6,
+   "steps": 49366,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000404",
+   "won": false,
+   "ante": 6,
+   "steps": 49782,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000253",
+   "won": false,
+   "ante": 5,
+   "steps": 50030,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000488",
+   "won": false,
+   "ante": 6,
+   "steps": 50195,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000272",
+   "won": false,
+   "ante": 5,
+   "steps": 50222,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000465",
+   "won": false,
+   "ante": 5,
+   "steps": 50351,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000256",
+   "won": false,
+   "ante": 5,
+   "steps": 50383,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000495",
+   "won": false,
+   "ante": 5,
+   "steps": 50720,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000294",
+   "won": false,
+   "ante": 6,
+   "steps": 50757,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000450",
+   "won": false,
+   "ante": 7,
+   "steps": 51200,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000477",
+   "won": false,
+   "ante": 6,
+   "steps": 51388,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000483",
+   "won": false,
+   "ante": 6,
+   "steps": 52569,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000484",
+   "won": false,
+   "ante": 6,
+   "steps": 52737,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000286",
+   "won": false,
+   "ante": 5,
+   "steps": 53106,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000482",
+   "won": false,
+   "ante": 5,
+   "steps": 53895,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000469",
+   "won": false,
+   "ante": 5,
+   "steps": 54050,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000489",
+   "won": false,
+   "ante": 5,
+   "steps": 54225,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000260",
+   "won": true,
+   "ante": 9,
+   "steps": 54563,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000313",
+   "won": false,
+   "ante": 5,
+   "steps": 54600,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000333",
+   "won": true,
+   "ante": 9,
+   "steps": 54772,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000328",
+   "won": false,
+   "ante": 5,
+   "steps": 55089,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000419",
+   "won": true,
+   "ante": 9,
+   "steps": 56415,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000468",
+   "won": false,
+   "ante": 6,
+   "steps": 56599,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000310",
+   "won": false,
+   "ante": 5,
+   "steps": 56657,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000368",
+   "won": false,
+   "ante": 6,
+   "steps": 56687,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000316",
+   "won": false,
+   "ante": 6,
+   "steps": 56970,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000295",
+   "won": false,
+   "ante": 7,
+   "steps": 57112,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000304",
+   "won": false,
+   "ante": 5,
+   "steps": 57117,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000471",
+   "won": true,
+   "ante": 9,
+   "steps": 57369,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000267",
+   "won": false,
+   "ante": 7,
+   "steps": 57398,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000394",
+   "won": false,
+   "ante": 6,
+   "steps": 57472,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000491",
+   "won": false,
+   "ante": 6,
+   "steps": 57678,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000408",
+   "won": false,
+   "ante": 6,
+   "steps": 57780,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000307",
+   "won": false,
+   "ante": 6,
+   "steps": 57865,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000459",
+   "won": false,
+   "ante": 6,
+   "steps": 57956,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000475",
+   "won": false,
+   "ante": 6,
+   "steps": 57964,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000466",
+   "won": false,
+   "ante": 5,
+   "steps": 58103,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000406",
+   "won": false,
+   "ante": 6,
+   "steps": 58213,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000322",
+   "won": false,
+   "ante": 5,
+   "steps": 58304,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000341",
+   "won": false,
+   "ante": 7,
+   "steps": 58450,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000356",
+   "won": false,
+   "ante": 6,
+   "steps": 58458,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000257",
+   "won": false,
+   "ante": 6,
+   "steps": 58546,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000403",
+   "won": false,
+   "ante": 7,
+   "steps": 58631,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000461",
+   "won": false,
+   "ante": 6,
+   "steps": 58799,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000372",
+   "won": true,
+   "ante": 9,
+   "steps": 59013,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000445",
+   "won": false,
+   "ante": 6,
+   "steps": 59330,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000432",
+   "won": true,
+   "ante": 9,
+   "steps": 59725,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000343",
+   "won": false,
+   "ante": 6,
+   "steps": 59933,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000467",
+   "won": false,
+   "ante": 7,
+   "steps": 60133,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000400",
+   "won": true,
+   "ante": 9,
+   "steps": 60361,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000412",
+   "won": false,
+   "ante": 7,
+   "steps": 60497,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000413",
+   "won": true,
+   "ante": 9,
+   "steps": 60754,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000416",
+   "won": false,
+   "ante": 6,
+   "steps": 60757,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000382",
+   "won": false,
+   "ante": 6,
+   "steps": 60987,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000398",
+   "won": false,
+   "ante": 6,
+   "steps": 61001,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000319",
+   "won": false,
+   "ante": 6,
+   "steps": 61084,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000478",
+   "won": true,
+   "ante": 9,
+   "steps": 61159,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000417",
+   "won": true,
+   "ante": 9,
+   "steps": 62111,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000324",
+   "won": true,
+   "ante": 9,
+   "steps": 62549,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000302",
+   "won": false,
+   "ante": 7,
+   "steps": 62660,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000455",
+   "won": false,
+   "ante": 6,
+   "steps": 62851,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000336",
+   "won": true,
+   "ante": 9,
+   "steps": 62910,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000369",
+   "won": false,
+   "ante": 8,
+   "steps": 62924,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000320",
+   "won": true,
+   "ante": 9,
+   "steps": 63256,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000440",
+   "won": true,
+   "ante": 9,
+   "steps": 63427,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000379",
+   "won": true,
+   "ante": 9,
+   "steps": 63623,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000393",
+   "won": true,
+   "ante": 9,
+   "steps": 64199,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000457",
+   "won": false,
+   "ante": 6,
+   "steps": 64451,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000275",
+   "won": true,
+   "ante": 9,
+   "steps": 64481,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000276",
+   "won": false,
+   "ante": 8,
+   "steps": 64592,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000386",
+   "won": false,
+   "ante": 8,
+   "steps": 64966,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000346",
+   "won": true,
+   "ante": 9,
+   "steps": 65163,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000353",
+   "won": true,
+   "ante": 9,
+   "steps": 65381,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000381",
+   "won": false,
+   "ante": 7,
+   "steps": 65606,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000407",
+   "won": false,
+   "ante": 7,
+   "steps": 65726,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000396",
+   "won": false,
+   "ante": 5,
+   "steps": 65826,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000261",
+   "won": false,
+   "ante": 8,
+   "steps": 65974,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000428",
+   "won": true,
+   "ante": 9,
+   "steps": 66251,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000405",
+   "won": true,
+   "ante": 9,
+   "steps": 66443,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000456",
+   "won": true,
+   "ante": 9,
+   "steps": 66462,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000435",
+   "won": false,
+   "ante": 7,
+   "steps": 66556,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000274",
+   "won": true,
+   "ante": 9,
+   "steps": 66687,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000340",
+   "won": false,
+   "ante": 7,
+   "steps": 66712,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000297",
+   "won": false,
+   "ante": 6,
+   "steps": 66797,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000498",
+   "won": false,
+   "ante": 7,
+   "steps": 66867,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000499",
+   "won": false,
+   "ante": 6,
+   "steps": 67150,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000366",
+   "won": true,
+   "ante": 9,
+   "steps": 67194,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000493",
+   "won": true,
+   "ante": 9,
+   "steps": 67333,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000254",
+   "won": true,
+   "ante": 9,
+   "steps": 67338,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000288",
+   "won": false,
+   "ante": 7,
+   "steps": 67356,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000446",
+   "won": false,
+   "ante": 7,
+   "steps": 67411,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000373",
+   "won": false,
+   "ante": 8,
+   "steps": 67470,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000251",
+   "won": true,
+   "ante": 9,
+   "steps": 67515,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000444",
+   "won": true,
+   "ante": 9,
+   "steps": 67586,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000409",
+   "won": true,
+   "ante": 9,
+   "steps": 67745,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000265",
+   "won": false,
+   "ante": 7,
+   "steps": 67862,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000350",
+   "won": true,
+   "ante": 9,
+   "steps": 67891,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000281",
+   "won": true,
+   "ante": 9,
+   "steps": 68197,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000312",
+   "won": true,
+   "ante": 9,
+   "steps": 68211,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000448",
+   "won": true,
+   "ante": 9,
+   "steps": 68253,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000293",
+   "won": false,
+   "ante": 8,
+   "steps": 68286,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000348",
+   "won": true,
+   "ante": 9,
+   "steps": 68299,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000470",
+   "won": true,
+   "ante": 9,
+   "steps": 68336,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000347",
+   "won": false,
+   "ante": 7,
+   "steps": 68452,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000375",
+   "won": true,
+   "ante": 9,
+   "steps": 68460,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000262",
+   "won": true,
+   "ante": 9,
+   "steps": 68502,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000252",
+   "won": false,
+   "ante": 6,
+   "steps": 68573,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000371",
+   "won": true,
+   "ante": 9,
+   "steps": 68750,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000486",
+   "won": true,
+   "ante": 9,
+   "steps": 68857,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000401",
+   "won": true,
+   "ante": 9,
+   "steps": 69186,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000415",
+   "won": false,
+   "ante": 8,
+   "steps": 69190,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000318",
+   "won": true,
+   "ante": 9,
+   "steps": 69233,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000451",
+   "won": false,
+   "ante": 7,
+   "steps": 69334,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000264",
+   "won": true,
+   "ante": 9,
+   "steps": 69481,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000385",
+   "won": false,
+   "ante": 6,
+   "steps": 69643,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000263",
+   "won": true,
+   "ante": 9,
+   "steps": 69676,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000284",
+   "won": false,
+   "ante": 8,
+   "steps": 69747,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000311",
+   "won": true,
+   "ante": 9,
+   "steps": 70004,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000321",
+   "won": false,
+   "ante": 8,
+   "steps": 70006,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000480",
+   "won": true,
+   "ante": 9,
+   "steps": 70043,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000270",
+   "won": true,
+   "ante": 9,
+   "steps": 70053,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000342",
+   "won": true,
+   "ante": 9,
+   "steps": 70069,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000357",
+   "won": false,
+   "ante": 6,
+   "steps": 70070,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000268",
+   "won": true,
+   "ante": 9,
+   "steps": 70223,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000496",
+   "won": true,
+   "ante": 9,
+   "steps": 70274,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000383",
+   "won": false,
+   "ante": 8,
+   "steps": 70409,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000421",
+   "won": true,
+   "ante": 9,
+   "steps": 70528,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000490",
+   "won": false,
+   "ante": 8,
+   "steps": 70698,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000314",
+   "won": false,
+   "ante": 8,
+   "steps": 70715,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000365",
+   "won": false,
+   "ante": 8,
+   "steps": 70720,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000414",
+   "won": true,
+   "ante": 9,
+   "steps": 70735,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000481",
+   "won": true,
+   "ante": 9,
+   "steps": 70748,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000326",
+   "won": true,
+   "ante": 9,
+   "steps": 70813,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000374",
+   "won": true,
+   "ante": 9,
+   "steps": 70818,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000266",
+   "won": true,
+   "ante": 9,
+   "steps": 70982,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000359",
+   "won": true,
+   "ante": 9,
+   "steps": 71128,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000280",
+   "won": true,
+   "ante": 9,
+   "steps": 71160,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000476",
+   "won": true,
+   "ante": 9,
+   "steps": 71239,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000376",
+   "won": true,
+   "ante": 9,
+   "steps": 71340,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000387",
+   "won": true,
+   "ante": 9,
+   "steps": 71342,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000430",
+   "won": true,
+   "ante": 9,
+   "steps": 71357,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000402",
+   "won": true,
+   "ante": 9,
+   "steps": 71427,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000423",
+   "won": true,
+   "ante": 9,
+   "steps": 71431,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000474",
+   "won": false,
+   "ante": 7,
+   "steps": 71438,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000391",
+   "won": true,
+   "ante": 9,
+   "steps": 71461,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000410",
+   "won": false,
+   "ante": 8,
+   "steps": 71465,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000453",
+   "won": true,
+   "ante": 9,
+   "steps": 71471,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000306",
+   "won": false,
+   "ante": 8,
+   "steps": 71519,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000308",
+   "won": false,
+   "ante": 8,
+   "steps": 71768,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000422",
+   "won": true,
+   "ante": 9,
+   "steps": 71810,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000299",
+   "won": true,
+   "ante": 9,
+   "steps": 71827,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000287",
+   "won": false,
+   "ante": 8,
+   "steps": 71909,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000390",
+   "won": true,
+   "ante": 9,
+   "steps": 71946,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000434",
+   "won": true,
+   "ante": 9,
+   "steps": 72005,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000426",
+   "won": true,
+   "ante": 9,
+   "steps": 72080,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000277",
+   "won": false,
+   "ante": 8,
+   "steps": 72087,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000392",
+   "won": true,
+   "ante": 9,
+   "steps": 72100,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000388",
+   "won": true,
+   "ante": 9,
+   "steps": 72121,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000420",
+   "won": true,
+   "ante": 9,
+   "steps": 72125,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000462",
+   "won": true,
+   "ante": 9,
+   "steps": 72147,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000259",
+   "won": true,
+   "ante": 9,
+   "steps": 72266,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000377",
+   "won": true,
+   "ante": 9,
+   "steps": 72312,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000389",
+   "won": false,
+   "ante": 8,
+   "steps": 72381,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000397",
+   "won": true,
+   "ante": 9,
+   "steps": 72495,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000363",
+   "won": true,
+   "ante": 9,
+   "steps": 72583,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000367",
+   "won": false,
+   "ante": 8,
+   "steps": 72640,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000289",
+   "won": true,
+   "ante": 9,
+   "steps": 72650,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000331",
+   "won": true,
+   "ante": 9,
+   "steps": 72725,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000472",
+   "won": true,
+   "ante": 9,
+   "steps": 72783,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000285",
+   "won": true,
+   "ante": 9,
+   "steps": 72839,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000283",
+   "won": true,
+   "ante": 9,
+   "steps": 72857,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000258",
+   "won": true,
+   "ante": 9,
+   "steps": 72888,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000282",
+   "won": true,
+   "ante": 9,
+   "steps": 73001,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000497",
+   "won": true,
+   "ante": 9,
+   "steps": 73055,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000395",
+   "won": true,
+   "ante": 9,
+   "steps": 73103,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000303",
+   "won": true,
+   "ante": 9,
+   "steps": 73119,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000485",
+   "won": true,
+   "ante": 9,
+   "steps": 73274,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000424",
+   "won": true,
+   "ante": 9,
+   "steps": 73288,
+   "trunc": false,
+   "illegal": false
+  },
+  {
+   "seed": "32000292",
+   "won": true,
+   "ante": 9,
+   "steps": 73312,
+   "trunc": false,
+   "illegal": false
+  }
+ ]
+}

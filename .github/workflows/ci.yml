@@ -1,0 +1,30 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv venv --python 3.12 .venv
+        # CPU-only torch wheel for CI speed
+      - run: uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
+      - run: uv pip install --python .venv/bin/python -e ".[dev]"
+      - run: .venv/bin/ruff check src tests scripts
+      - run: .venv/bin/python -m pytest -q
+      - run: .venv/bin/barlo models && .venv/bin/barlo --version
+      - name: Verify registry entries match model cards
+        run: |
+          .venv/bin/python - <<'PY'
+          from barlo.models.registry import load_registry, get_entry
+          raw = load_registry()
+          for name in raw["models"]:
+              e = get_entry(name)
+              assert len(e.sha256) == 64 and e.bytes > 0
+          print("registry ok:", ", ".join(raw["models"]))
+          PY
