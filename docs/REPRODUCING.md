@@ -34,6 +34,11 @@ Requirements: `git` and network access; Rust + a C compiler only if no
 prebuilt simulator wheel matches your platform (see `docs/PLATFORMS.md`). A CUDA
 GPU is optional (CPU works); `torch` from PyPI is used.
 
+Prebuilt wheels are produced by `.github/workflows/wheels.yml` (Linux x86_64,
+macOS arm64 + x86_64, Windows x86_64) and uploaded to the `sim-wheels` GitHub
+release together with `SHA256SUMS.txt`. Run that workflow manually (or push a
+`sim-wheels-*` tag) after changing the pinned upstream simulator commit.
+
 Check: `./barlo doctor`.
 
 ## 2. Weights
