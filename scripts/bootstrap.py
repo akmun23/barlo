@@ -23,6 +23,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -211,6 +212,13 @@ def try_prebuilt_wheel(uv: str, py: Path) -> bool:
             candidates.append(asset)
     if not candidates:
         return False
+    # Prefer wheels with the oldest glibc requirement on Linux (e.g.
+    # manylinux_2_35 over manylinux_2_38), so the wheel works on more systems.
+    def sort_key(asset: dict) -> tuple:
+        m = re.search(r"manylinux_(\d+)_(\d+)_", asset.get("name", ""))
+        return (tuple(map(int, m.groups())) if m else (0, 0), asset.get("name", ""))
+
+    candidates.sort(key=sort_key)
     wheel_dir = cache_dir() / "wheels"
     wheel_dir.mkdir(parents=True, exist_ok=True)
     sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
