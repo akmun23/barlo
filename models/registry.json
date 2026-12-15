@@ -6,7 +6,7 @@
       "display_name": "Barlo Green \u2014 Green Deck / Gold Stake",
       "description": "Green/Gold specialist: equal-weight soup of fine-tune checkpoints u600-u1000.",
       "file": "barlo_green/model.pt",
-      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
       "sha256": "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71",
       "bytes": 65704913,
       "decks": [
@@ -25,7 +25,7 @@
       "display_name": "Barlo Blue \u2014 Blue Deck / Gold Stake",
       "description": "Blue/Gold model (same weights as barlo-general; no Blue specialist trained yet).",
       "file": "barlo_blue/model.pt",
-      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
       "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
       "bytes": 65694003,
       "decks": [
@@ -44,7 +44,7 @@
       "display_name": "Barlo General \u2014 all 15 decks / Gold Stake",
       "description": "Generalist policy for all 15 decks at Gold stake; base for the per-deck fine-tunes.",
       "file": "barlo_general/model.pt",
-      "revision": "ad2a10bc4672f14f79cb26ef1ddc38d0d32be6f5",
+      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
       "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
       "bytes": 65694003,
       "decks": "all",

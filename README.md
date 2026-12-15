@@ -5,30 +5,56 @@ chooses what to play, discard, buy or pick.
 
 ## Results
 
-Win rate (%) — greedy, no search, hidden cards masked, stops at the ante-8 win.
-**Barlo General** cells: 30 literal seeds per deck/stake (seed base 50000000).
-**Specialized** cells: verified fresh-seed panels — Barlo Blue 51.0% (765/1500)
-and Barlo Green 36.2% (181/500 on canonical 32M/500), 37.1% (2965/8000 unseen).
-N/A = no specialized model for that deck/stake yet.
+Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
+Barlo General cells: 30 literal seeds per deck/stake (seed base 50000000).
+Fine-tuned models: verified fresh-seed panels (Barlo Blue 51.0%, 765/1500;
+Barlo Green 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen). N/A = no
+fine-tuned model for that deck/stake yet.
 
-| Deck | White specialized model | White Barlo General | Red specialized model | Red Barlo General | Green specialized model | Green Barlo General | Black specialized model | Black Barlo General | Blue specialized model | Blue Barlo General | Purple specialized model | Purple Barlo General | Orange specialized model | Orange Barlo General | Gold specialized model | Gold Barlo General |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| Red | N/A | 97% | N/A | 90% | N/A | 77% | N/A | 63% | N/A | 67% | N/A | 30% | N/A | 37% | N/A | 20% |
-| Blue | N/A | 90% | N/A | 93% | N/A | 83% | N/A | 83% | N/A | 70% | N/A | 50% | N/A | 50% | 51% | 43% |
-| Yellow | N/A | 97% | N/A | 93% | N/A | 87% | N/A | 80% | N/A | 83% | N/A | 50% | N/A | 60% | N/A | 47% |
-| Green | N/A | 97% | N/A | 90% | N/A | 80% | N/A | 73% | N/A | 67% | N/A | 20% | N/A | 20% | 36% | 27% |
-| Black | N/A | 80% | N/A | 73% | N/A | 40% | N/A | 33% | N/A | 17% | N/A | 13% | N/A | 0% | N/A | 13% |
-| Magic | N/A | 93% | N/A | 83% | N/A | 70% | N/A | 73% | N/A | 63% | N/A | 43% | N/A | 37% | N/A | 37% |
-| Nebula | N/A | 83% | N/A | 80% | N/A | 53% | N/A | 50% | N/A | 43% | N/A | 23% | N/A | 27% | N/A | 23% |
-| Ghost | N/A | 93% | N/A | 90% | N/A | 83% | N/A | 80% | N/A | 77% | N/A | 43% | N/A | 47% | N/A | 37% |
-| Abandoned | N/A | 100% | N/A | 93% | N/A | 60% | N/A | 67% | N/A | 50% | N/A | 43% | N/A | 27% | N/A | 23% |
-| Checkered | N/A | 97% | N/A | 97% | N/A | 87% | N/A | 73% | N/A | 67% | N/A | 50% | N/A | 47% | N/A | 27% |
-| Zodiac | N/A | 100% | N/A | 100% | N/A | 83% | N/A | 73% | N/A | 53% | N/A | 50% | N/A | 40% | N/A | 33% |
-| Painted | N/A | 97% | N/A | 87% | N/A | 77% | N/A | 70% | N/A | 60% | N/A | 43% | N/A | 23% | N/A | 20% |
-| Anaglyph | N/A | 97% | N/A | 83% | N/A | 67% | N/A | 63% | N/A | 43% | N/A | 40% | N/A | 37% | N/A | 33% |
-| Plasma | N/A | 97% | N/A | 97% | N/A | 67% | N/A | 60% | N/A | 60% | N/A | 27% | N/A | 20% | N/A | 10% |
-| Erratic | N/A | 93% | N/A | 90% | N/A | 67% | N/A | 70% | N/A | 40% | N/A | 27% | N/A | 27% | N/A | 17% |
-| All decks | — | 94% | — | 89% | — | 72% | — | 68% | — | 57% | — | 37% | — | 33% | — | 27% |
+### Barlo General
+
+| Deck | White | Red | Green | Black | Blue | Purple | Orange | Gold |
+|---|---|---|---|---|---|---|---|---|
+| Red | 97% | 90% | 77% | 63% | 67% | 30% | 37% | 20% |
+| Blue | 90% | 93% | 83% | 83% | 70% | 50% | 50% | 43% |
+| Yellow | 97% | 93% | 87% | 80% | 83% | 50% | 60% | 47% |
+| Green | 97% | 90% | 80% | 73% | 67% | 20% | 20% | 27% |
+| Black | 80% | 73% | 40% | 33% | 17% | 13% | 0% | 13% |
+| Magic | 93% | 83% | 70% | 73% | 63% | 43% | 37% | 37% |
+| Nebula | 83% | 80% | 53% | 50% | 43% | 23% | 27% | 23% |
+| Ghost | 93% | 90% | 83% | 80% | 77% | 43% | 47% | 37% |
+| Abandoned | 100% | 93% | 60% | 67% | 50% | 43% | 27% | 23% |
+| Checkered | 97% | 97% | 87% | 73% | 67% | 50% | 47% | 27% |
+| Zodiac | 100% | 100% | 83% | 73% | 53% | 50% | 40% | 33% |
+| Painted | 97% | 87% | 77% | 70% | 60% | 43% | 23% | 20% |
+| Anaglyph | 97% | 83% | 67% | 63% | 43% | 40% | 37% | 33% |
+| Plasma | 97% | 97% | 67% | 60% | 60% | 27% | 20% | 10% |
+| Erratic | 93% | 90% | 67% | 70% | 40% | 27% | 27% | 17% |
+| **All decks** | 94% | 89% | 72% | 68% | 57% | 37% | 33% | 27% |
+
+### Fine-tuned models
+
+| Deck | White | Red | Green | Black | Blue | Purple | Orange | Gold |
+|---|---|---|---|---|---|---|---|---|
+| Red | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Blue | N/A | N/A | N/A | N/A | N/A | N/A | N/A | 51% |
+| Yellow | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Green | N/A | N/A | N/A | N/A | N/A | N/A | N/A | 36% |
+| Black | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Magic | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Nebula | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Ghost | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Abandoned | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Checkered | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Zodiac | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Painted | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Anaglyph | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Plasma | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| Erratic | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
+| **All decks** | — | — | — | — | — | — | — | — |
+
+Barlo Blue is currently the same weights as Barlo General; Barlo Green is the
+Green/Gold fine-tune.
 
 ## Install
 
