@@ -66,7 +66,7 @@ def run_cell(args_tuple) -> dict:
     deck_name, deck_key, stake_name, stake = cell
     out_file = Path(cell_args["out_dir"]) / f"{deck_key}_s{stake}.json"
     if out_file.exists() and cell_args["skip_existing"]:
-        data = json.loads(out_file.read_text())
+        data = json.loads(out_file.read_text(encoding="utf-8"))
         data.pop("rows", None)
         return data
     cmd = [
@@ -102,7 +102,7 @@ def run_cell(args_tuple) -> dict:
             "stake": stake,
             "error": (proc.stderr or proc.stdout)[-2000:],
         }
-    data = json.loads(out_file.read_text())
+    data = json.loads(out_file.read_text(encoding="utf-8"))
     # Strip per-episode rows for the compact summary.
     data.pop("rows", None)
     data.update({"deck_name": deck_name, "stake_name": stake_name, "artifact": out_file.name})
@@ -202,7 +202,7 @@ def main() -> None:
             avg_row.append(f"{100 * sum(vals) / len(vals):.1f}%" if vals else "—")
         lines.append("| **All decks** | " + " | ".join(avg_row) + f" | **{100 * sum(all_vals) / len(all_vals):.1f}%** |" if all_vals else "")
     lines += ["", "Per-cell raw results and Wilson intervals are in `summary.json` and the individual JSON files."]
-    (out_dir / "summary.md").write_text("\n".join(lines) + "\n")
+    (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     print("\n" + "\n".join(lines))
 
 

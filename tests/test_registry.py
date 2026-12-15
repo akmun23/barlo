@@ -64,7 +64,7 @@ def test_cache_dir_env(monkeypatch, tmp_path: Path):
 def test_registry_files_exist():
     root = reg.find_repo_root()
     assert root is not None
-    raw = json.loads((root / "models" / "registry.json").read_text())
+    raw = json.loads((root / "models" / "registry.json").read_text(encoding="utf-8"))
     for name, item in raw["models"].items():
         assert (root / item["card"]).is_file(), name
         assert (root / item["metrics"]).is_file(), name

@@ -87,7 +87,7 @@ def _cmd_watch(args: argparse.Namespace) -> None:
     if args.save_json:
         import json
 
-        Path(args.save_json).write_text(json.dumps(replay, indent=1))
+        Path(args.save_json).write_text(json.dumps(replay, indent=1), encoding="utf-8")
         print(f"Replay JSON written to {args.save_json}")
     if args.open:
         import webbrowser

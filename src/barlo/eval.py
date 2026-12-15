@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> None:
     args.deck = normalize_deck(args.deck)
     args.stake = normalize_stake(args.stake)
     model_path, cfg_path = _resolve_model(args.model, args.config)
-    cfg = json.loads(cfg_path.read_text()) if cfg_path else {}
+    cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path else {}
     opts_src = {**DEFAULTS, **cfg}
     opts_src["endless_ante"] = 8
     opts = env_kwargs(opts_src)
@@ -181,7 +181,7 @@ def main(argv: list[str] | None = None) -> None:
         }
         print(json.dumps(out, indent=2))
         if args.out:
-            Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1))
+            Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1), encoding="utf-8")
         return
 
     seeds = [str(args.seed_base + i) for i in range(args.episodes)]
@@ -273,8 +273,8 @@ def main(argv: list[str] | None = None) -> None:
     }
     print(json.dumps(out, indent=2))
     if args.out:
-        Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1))
+        Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1), encoding="utf-8")
     if args.records:
-        with open(args.records, "w") as f:
+        with open(args.records, "w", encoding="utf-8") as f:
             for r in sorted(rows, key=lambda r: r["seed"]):
                 f.write(json.dumps(r) + "\n")

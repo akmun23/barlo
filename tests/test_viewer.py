@@ -52,7 +52,7 @@ def test_replay_html_writes_payload(tmp_path):
     r = _replay()
     r["model"] = "barlo-green</script><script>alert(1)</script>"
     p = write_replay_html(r, tmp_path / "out.html")
-    text = p.read_text()
+    text = p.read_text(encoding="utf-8")
     assert "<title>Barlo" in text
     assert "replay-data" in text
     # embedded JSON is safely escaped

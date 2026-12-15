@@ -130,7 +130,7 @@ def main() -> None:
         if not out_path.exists():
             missing.append(deck)
             continue
-        data = json.loads(out_path.read_text())
+        data = json.loads(out_path.read_text(encoding="utf-8"))
         n = int(data.get("episodes", 0))
         w = int(data.get("wins", 0))
         lo, hi = wilson(w, n)
@@ -198,7 +198,7 @@ def main() -> None:
         )
     if missing:
         lines += ["", f"Missing decks: {', '.join(missing)}"]
-    (out_dir / "summary.md").write_text("\n".join(lines) + "\n")
+    (out_dir / "summary.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
     print("\n".join(lines))
     print(f"\nwrote {out_dir / 'summary.json'} and {out_dir / 'summary.md'}")
