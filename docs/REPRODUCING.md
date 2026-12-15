@@ -14,7 +14,7 @@ This script:
    the pinned commit `4475dadcdebca50653143f1a6d8185f82c69ddc3` into
    `.third_party/antezero` (or `$BARLO_UPSTREAM_DIR`).
 2. Builds the Rust simulator extension (`antezero_sim`) with `maturin` and
-   installs it into `.venv-azm` (a Python 3.12 venv; shares packages with
+   installs it into `.venv-azm` (a Python 3.12+ venv, 3.12 by default; shares packages with
    `.venv` if it exists).
 3. Installs the upstream `antezero-agent` package (observation/action layout,
    `Policy` implementation, trainer `az-train`).

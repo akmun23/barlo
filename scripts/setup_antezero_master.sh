@@ -2,7 +2,7 @@
 # Build the pinned AnteZero-master simulator + agent into .venv-azm and install
 # barlo editable into it, so that `barlo play / watch / eval` work.
 #
-# Requirements on Linux/WSL: Python 3.12 + uv, a recent stable Rust toolchain
+# Requirements on Linux/WSL: Python 3.12+ + uv, a recent stable Rust toolchain
 # (cargo/rustc), and a C compiler (gcc/clang).
 #
 # Usage: bash scripts/setup_antezero_master.sh
@@ -26,9 +26,9 @@ if [ ! -x "$VENV/bin/python" ]; then
     uv venv --python "$MAIN_PY" "$VENV"
     PY="$VENV/bin/python"
     SP="$("$PY" -c 'import site; print(site.getsitepackages()[0])')"
-    echo "$ROOT/.venv/lib/python3.12/site-packages" > "$SP/main.pth"
+    "$MAIN_PY" -c 'import site; print(site.getsitepackages()[0])' > "$SP/main.pth"
   else
-    uv venv --python 3.12 "$VENV"
+    uv venv --python "${BARLO_PYTHON:-3.12}" "$VENV"
     uv pip install --python "$VENV/bin/python" "torch>=2.9" "numpy>=2.0"
   fi
 fi

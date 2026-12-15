@@ -58,7 +58,7 @@ Green/Gold fine-tune.
 
 ## Install
 
-Linux/WSL, Python 3.12, [`uv`](https://docs.astral.sh/uv/), recent stable Rust
+Linux/WSL, Python 3.12+, [`uv`](https://docs.astral.sh/uv/), recent stable Rust
 (`cargo`/`rustc`) and a C compiler.
 
 ```bash
