@@ -21,8 +21,8 @@ jobs:
       matrix:
         include:
           - os: ubuntu-latest
-          - os: macos-14
-          - os: macos-13
+          - os: macos-latest        # arm64 (Apple Silicon)
+          - os: macos-15-intel     # x86_64 (Intel)
           - os: windows-latest
     runs-on: ${{ matrix.os }}
     steps:
