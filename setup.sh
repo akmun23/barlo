@@ -19,7 +19,7 @@ fi
 
 bash scripts/setup_antezero_master.sh
 
-.venv-azm/bin/barlo download barlo-green
+.venv-azm/bin/barlo download barlo-green --yes
 
 echo
 echo "Setup complete. Try:"

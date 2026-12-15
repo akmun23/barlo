@@ -156,7 +156,23 @@ def verify_file(path: Path, entry: ModelEntry) -> None:
         )
 
 
-def download_model(name: str, *, quiet: bool = False) -> Path:
+def _confirm_download(entry: ModelEntry) -> bool:
+    """Ask for confirmation on an interactive terminal (non-interactive: proceed)."""
+    if not sys.stdin.isatty():
+        return True
+    while True:
+        try:
+            answer = input(f"Download {entry.id} ({entry.bytes / 1e6:.1f} MB)? [Y/n] ").strip().lower()
+        except EOFError:
+            return False
+        if answer in ("", "y", "yes"):
+            return True
+        if answer in ("n", "no"):
+            return False
+        print("Please answer y or n.")
+
+
+def download_model(name: str, *, quiet: bool = False, assume_yes: bool = False) -> Path:
     """Download (if needed) and verify a registered model; returns its path."""
     entry = get_entry(name)
     path = resolve_cache_path(entry)
@@ -170,10 +186,16 @@ def download_model(name: str, *, quiet: bool = False) -> Path:
             if not quiet:
                 print(f"{exc}; downloading fresh copy", file=sys.stderr)
             path.unlink()
+    if not quiet:
+        print(f"About to download {entry.id}: {entry.bytes / 1e6:.1f} MB")
+        print(f"  file: {entry.file}")
+        print(f"  revision: {entry.revision}")
+        print(f"  source: {entry.url}")
+        if not assume_yes and not _confirm_download(entry):
+            raise SystemExit("download cancelled")
+        print(f"Downloading {entry.id}...")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".pt.part")
-    if not quiet:
-        print(f"Downloading {entry.id} ({entry.bytes / 1e6:.1f} MB) from {entry.url}")
     req = urllib.request.Request(entry.url, headers={"User-Agent": "barlo"})
     with urllib.request.urlopen(req) as resp, tmp.open("wb") as out:  # noqa: S310
         total = int(resp.headers.get("Content-Length") or entry.bytes)

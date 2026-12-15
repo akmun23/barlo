@@ -90,7 +90,9 @@ seed as an integer seed index). For example:
 ```
 
 Weights are downloaded from Hugging Face on demand (pinned + SHA-256 verified,
-cached in `~/.cache/barlo`). `./barlo models` lists them. Advanced/manual
+cached in `~/.cache/barlo`). `./barlo download <name>` shows the file size and
+asks before downloading (`--yes` skips); `./barlo models` lists models and
+cache status. Advanced/manual
 setup is in [`docs/REPRODUCING.md`](docs/REPRODUCING.md).
 
 Inference is one forward pass: ~27 ms/decision on CPU (single game, greedy).

@@ -41,7 +41,7 @@ def _cmd_download(args: argparse.Namespace) -> None:
     if not names:
         raise SystemExit("Specify model names, or --all. Try `barlo models`.")
     for name in names:
-        download_model(name)
+        download_model(name, assume_yes=args.yes)
 
 
 def _run_replay(args: argparse.Namespace):
@@ -149,6 +149,7 @@ def main(argv: list[str] | None = None) -> None:
     p = sub.add_parser("download", help="download and verify model weights from Hugging Face")
     p.add_argument("names", nargs="*", help="model ids (e.g. barlo-green)")
     p.add_argument("--all", action="store_true", help="download every registered model")
+    p.add_argument("-y", "--yes", action="store_true", help="skip the download confirmation prompt")
     p.set_defaults(func=_cmd_download)
 
     p = sub.add_parser("play", help="play one simulated game and stream the decisions")
