@@ -211,36 +211,40 @@ def try_prebuilt_wheel(uv: str, py: Path) -> bool:
             candidates.append(asset)
     if not candidates:
         return False
-    asset = candidates[0]
     wheel_dir = cache_dir() / "wheels"
-    dest = wheel_dir / asset["name"]
-    try:
-        if not dest.is_file():
-            _download(asset["browser_download_url"], dest)
-        # Optional checksum manifest, if the release provides one.
-        sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
-        if sums_asset:
-            sums_file = wheel_dir / "SHA256SUMS.txt"
+    wheel_dir.mkdir(parents=True, exist_ok=True)
+    sums_asset = next((a for a in assets if a.get("name") == "SHA256SUMS.txt"), None)
+    expected_hashes: dict[str, str] = {}
+    if sums_asset:
+        sums_file = wheel_dir / "SHA256SUMS.txt"
+        try:
             if not sums_file.is_file():
                 _download(sums_asset["browser_download_url"], sums_file)
-            expected = None
             for line in sums_file.read_text(encoding="utf-8").splitlines():
                 parts = line.split()
-                if len(parts) == 2 and parts[1].lstrip("*") == dest.name:
-                    expected = parts[0]
-                    break
+                if len(parts) == 2:
+                    expected_hashes[parts[1].lstrip("*")] = parts[0]
+        except Exception as exc:  # noqa: BLE001
+            print(f"could not fetch SHA256SUMS.txt ({exc}); continuing without checksum", file=sys.stderr)
+    for asset in candidates:
+        dest = wheel_dir / asset["name"]
+        try:
+            if not dest.is_file():
+                _download(asset["browser_download_url"], dest)
+            expected = expected_hashes.get(dest.name)
             if expected:
                 digest = hashlib.sha256(dest.read_bytes()).hexdigest()
                 if digest != expected:
                     dest.unlink(missing_ok=True)
-                    print("prebuilt wheel checksum mismatch; falling back to source build", file=sys.stderr)
-                    return False
-        run([uv, "pip", "install", "--python", py, "--reinstall", "--no-deps", dest], check=True)
-        print(f"Installed prebuilt simulator wheel {asset['name']}", flush=True)
-        return True
-    except Exception as exc:  # noqa: BLE001
-        print(f"prebuilt wheel install failed ({exc}); falling back to source build", file=sys.stderr)
-        return False
+                    print(f"checksum mismatch for {dest.name}; skipping", file=sys.stderr)
+                    continue
+            run([uv, "pip", "install", "--python", py, "--reinstall", "--no-deps", dest], check=True)
+            print(f"Installed prebuilt simulator wheel {asset['name']}", flush=True)
+            return True
+        except Exception as exc:  # noqa: BLE001
+            print(f"prebuilt wheel {asset['name']} failed ({exc}); trying next", file=sys.stderr)
+    print("no prebuilt wheel could be installed; falling back to source build", file=sys.stderr)
+    return False
 
 
 def build_simulator_from_source(uv: str, py: Path) -> None:
