@@ -60,7 +60,7 @@ print("Barlo + AnteZero master environment ready:", az.__name__, "barlo", barlo.
 PY
 
 echo
-echo "Install finished. Activate or use directly:"
-echo "  .venv-azm/bin/barlo doctor"
-echo "  .venv-azm/bin/barlo play --model barlo-green --deck b_green --stake 8 --seed 32000000"
-echo "  .venv-azm/bin/barlo watch --model barlo-green --deck b_green --stake 8 --seed 32000000"
+echo "Install finished. Try:"
+echo "  ./barlo doctor"
+echo "  ./barlo play"
+echo "  ./barlo watch"

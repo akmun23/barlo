@@ -3,7 +3,9 @@
 ## Development setup
 
 ```bash
-bash scripts/setup_antezero_master.sh     # builds the simulator backend into .venv-azm
+./setup.sh                                # one-command setup (simulator backend + default model)
+# or the raw step:
+bash scripts/setup_antezero_master.sh
 # lighter dev-only environment for tests/lint (no simulator needed):
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
 ```

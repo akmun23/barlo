@@ -5,10 +5,14 @@ All commands assume the repo root and Linux/WSL.
 ## 1. Environment
 
 ```bash
-bash scripts/setup_antezero_master.sh
+./setup.sh
 ```
 
-This script:
+or manually `bash scripts/setup_antezero_master.sh`, then download a model
+with `.venv-azm/bin/barlo download barlo-green`. `./barlo` is a wrapper around
+`.venv-azm/bin/barlo` so you don't need the path prefix.
+
+The setup script:
 
 1. Clones upstream [AnteZero](https://github.com/namecallfilter/antezero) at
    the pinned commit `4475dadcdebca50653143f1a6d8185f82c69ddc3` into

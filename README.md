@@ -56,41 +56,42 @@ fine-tuned model for that deck/stake yet.
 Barlo Blue is currently the same weights as Barlo General; Barlo Green is the
 Green/Gold fine-tune.
 
-## Install
+## Quickstart
 
-Linux/WSL, Python 3.12+, [`uv`](https://docs.astral.sh/uv/), recent stable Rust
-(`cargo`/`rustc`) and a C compiler.
+Linux/WSL, with `git`, a C compiler, and a recent stable Rust toolchain
+(`cargo`/`rustc`). `uv` is installed automatically if missing.
 
 ```bash
 git clone https://github.com/nickzltk/barlo.git
 cd barlo
-bash scripts/setup_antezero_master.sh
-.venv-azm/bin/barlo doctor
+./setup.sh
 ```
 
-## Use
+`./setup.sh` builds the simulator backend into `.venv-azm` and downloads the
+default model (`barlo-green`). Then:
 
 ```bash
-# download weights from Hugging Face (pinned + SHA-256 verified, cached in ~/.cache/barlo)
-.venv-azm/bin/barlo download barlo-green
-.venv-azm/bin/barlo models
+./barlo play     # stream a simulated game in the terminal
+./barlo watch    # play in a browser replay viewer (barlo_replay.html)
+./barlo doctor   # check the environment
+```
 
-# play a simulated game in the terminal
-.venv-azm/bin/barlo play --model barlo-green --deck green --stake gold --seed 32000000
+Both default to Green deck / Gold stake / seed 32000000; pass `--model`,
+`--deck`, `--stake`, `--seed` to change it (`--seed-mode canonical` treats the
+seed as an integer seed index). For example:
 
-# play in a self-contained HTML replay viewer
-.venv-azm/bin/barlo watch --model barlo-green --deck green --stake gold --seed 32000000
+```bash
+./barlo watch --model barlo-blue --deck blue --stake gold --seed 3000000000 --seed-mode canonical
+./barlo watch --model barlo-general --deck red --stake white --seed 32000000
 
 # evaluate on a seed panel
-.venv-azm/bin/barlo eval --model barlo-green --deck b_green --stake 8 \
+./barlo eval --model barlo-green --deck b_green --stake 8 \
   --seed-mode numeric --seed-base 32000000 --episodes 500 --batch 250
 ```
 
-`barlo play` and `barlo watch` take `--model`, `--deck`, `--stake`, `--seed`
-(`--seed-mode canonical` treats the seed as an integer seed index). `barlo
-watch` writes a single `barlo_replay.html` with no dependencies; try
-`--model barlo-blue --deck blue --stake gold --seed 3000000000 --seed-mode
-canonical`.
+Weights are downloaded from Hugging Face on demand (pinned + SHA-256 verified,
+cached in `~/.cache/barlo`). `./barlo models` lists them. Advanced/manual
+setup is in [`docs/REPRODUCING.md`](docs/REPRODUCING.md).
 
 Inference is one forward pass: ~27 ms/decision on CPU (single game, greedy).
 Batched evaluation runs ~100 games in ~20 s on a laptop GPU.

@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Convenience wrapper: runs the barlo CLI from the local .venv-azm environment.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN="$ROOT/.venv-azm/bin/barlo"
+if [ ! -x "$BIN" ]; then
+  echo "barlo is not set up yet. Run ./setup.sh first." >&2
+  exit 1
+fi
+exec "$BIN" "$@"
