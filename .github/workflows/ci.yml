@@ -7,20 +7,26 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
-      - run: uv venv --python 3.12 .venv
-        # CPU-only torch wheel for CI speed
-      - run: uv pip install --python .venv/bin/python torch --index-url https://download.pytorch.org/whl/cpu
-      - run: uv pip install --python .venv/bin/python -e ".[dev]"
-      - run: .venv/bin/ruff check src tests scripts
-      - run: .venv/bin/python -m pytest -q
-      - run: .venv/bin/barlo models && .venv/bin/barlo --version
+      - run: uv venv --python 3.12
+      - run: uv pip install numpy pytest ruff
+      - run: uv pip install --no-deps -e .
+      - run: uv run --no-sync ruff check src tests scripts
+      - run: uv run --no-sync pytest -q
+      - run: uv run --no-sync barlo models
+      - run: uv run --no-sync barlo --version
       - name: Verify registry entries match model cards
+        shell: bash
         run: |
-          .venv/bin/python - <<'PY'
+          uv run --no-sync python - <<'PY'
           from barlo.models.registry import load_registry, get_entry
           raw = load_registry()
           for name in raw["models"]:

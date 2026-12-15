@@ -125,6 +125,8 @@ def cache_dir() -> Path:
         base = os.environ.get("LOCALAPPDATA")
         if base:
             return Path(base) / "barlo"
+    elif sys.platform == "darwin":
+        return Path.home() / "Library" / "Caches" / "barlo"
     xdg = os.environ.get("XDG_CACHE_HOME")
     return (Path(xdg) if xdg else Path.home() / ".cache") / "barlo"
 

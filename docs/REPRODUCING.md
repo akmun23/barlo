@@ -1,34 +1,40 @@
 # Reproducing and improving Barlo
 
-All commands assume the repo root and Linux/WSL.
+All commands assume the repo root; on Windows use `.\barlo.cmd` in place of
+`./barlo` (or `.venv-azm\Scripts\barlo.exe`).
 
 ## 1. Environment
 
 ```bash
-./setup.sh
+./setup.sh        # Linux / macOS / WSL
+.\setup.ps1       # Windows PowerShell (or setup.cmd)
 ```
 
-or manually `bash scripts/setup_antezero_master.sh`, then download a model
-with `.venv-azm/bin/barlo download barlo-green`. `./barlo` is a wrapper around
-`.venv-azm/bin/barlo` so you don't need the path prefix.
+Both call `scripts/bootstrap.py`, which is fully cross-platform. You can also
+run it directly with Python 3.12+: `python scripts/bootstrap.py`.
 
-The setup script:
+The bootstrap script:
 
-1. Clones upstream [AnteZero](https://github.com/namecallfilter/antezero) at
-   the pinned commit `4475dadcdebca50653143f1a6d8185f82c69ddc3` into
-   `.third_party/antezero` (or `$BARLO_UPSTREAM_DIR`).
-2. Builds the Rust simulator extension (`antezero_sim`) with `maturin` and
-   installs it into `.venv-azm` (a Python 3.12+ venv, 3.12 by default; shares packages with
-   `.venv` if it exists).
-3. Installs the upstream `antezero-agent` package (observation/action layout,
+1. Installs `uv` if missing and clones upstream
+   [AnteZero](https://github.com/namecallfilter/antezero) at the pinned commit
+   `4475dadcdebca50653143f1a6d8185f82c69ddc3` into `.third_party/antezero`
+   (or `$BARLO_UPSTREAM_DIR`).
+2. Creates `.venv-azm` (Python 3.12 by default) and installs `torch`, `numpy`
+   and `pyyaml` if missing.
+3. Installs the simulator extension (`antezero_sim`): it first tries the
+   matching prebuilt wheel from this repo's `sim-wheels` GitHub release, and
+   otherwise builds from source with Rust + `maturin` (set
+   `BARLO_SOURCE_BUILD=1` to force a source build).
+4. Installs the upstream `antezero-agent` package (observation/action layout,
    `Policy` implementation, trainer `az-train`).
-4. Installs `barlo` editable into `.venv-azm`, providing `.venv-azm/bin/barlo`.
+5. Installs `barlo` editable into `.venv-azm`, providing `barlo` in the venv.
+6. Downloads `barlo-green` (`barlo download barlo-green --yes`).
 
-Requirements: `uv`, a recent stable Rust toolchain (`rustc`/`cargo`; tested
-with 1.100), a C compiler, and a C compiler toolchain for maturin. An NVIDIA
-GPU is optional but useful (CUDA build of torch; the CLI falls back to CPU).
+Requirements: `git` and network access; Rust + a C compiler only if no
+prebuilt simulator wheel matches your platform (see `docs/PLATFORMS.md`). A CUDA
+GPU is optional (CPU works); `torch` from PyPI is used.
 
-Check: `.venv-azm/bin/barlo doctor`.
+Check: `./barlo doctor`.
 
 ## 2. Weights
 
@@ -36,12 +42,14 @@ Weights are hosted on Hugging Face Hub at `nickzltk/barlo` and pinned by
 revision + SHA-256 in `models/registry.json`.
 
 ```bash
-.venv-azm/bin/barlo models          # list ids and cache status
-.venv-azm/bin/barlo download barlo-green
+./barlo models          # list ids and cache status
+./barlo download barlo-green
 ```
 
-Cache location: `$BARLO_CACHE`, else `~/.cache/barlo` (or `%LOCALAPPDATA%/barlo`
-on Windows). Verify manually with `sha256sum` against `models/registry.json`.
+Cache location: `$BARLO_CACHE`, else `~/.cache/barlo` (Linux),
+`~/Library/Caches/barlo` (macOS) or `%LOCALAPPDATA%/barlo` (Windows). Verify
+manually with `sha256sum` against `models/registry.json`. `barlo download`
+prints the file size and asks before downloading (`--yes` skips).
 
 ## 3. Canonical evaluation
 

@@ -3,14 +3,13 @@
 ## Development setup
 
 ```bash
-./setup.sh                                # one-command setup (simulator backend + default model)
-# or the raw step:
-bash scripts/setup_antezero_master.sh
+./setup.sh        # Linux/macOS/WSL; on Windows use .\setup.ps1 or setup.cmd
 # lighter dev-only environment for tests/lint (no simulator needed):
 uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python -e ".[dev]"
 ```
 
-Run tests and lint:
+Run tests and lint (use `uv run pytest -q` / `uv run ruff check src tests scripts`
+for a cross-platform command, or the `.venv` path on Linux/macOS):
 
 ```bash
 .venv/bin/python -m pytest -q

@@ -1,10 +1,8 @@
 #!/usr/bin/env bash
-# One-command setup for Barlo: builds the simulator backend and downloads a model.
-# Usage: ./setup.sh
+# One-command Barlo setup (Linux / macOS / WSL). See scripts/bootstrap.py.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-cd "$ROOT"
 
 if ! command -v uv >/dev/null 2>&1; then
   echo "uv not found; installing it to ~/.local/bin"
@@ -12,19 +10,7 @@ if ! command -v uv >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
-if ! command -v cargo >/dev/null 2>&1 || ! command -v rustc >/dev/null 2>&1; then
-  echo "Rust (cargo + rustc) is required. Install it from https://rustup.rs and rerun ./setup.sh" >&2
-  exit 1
+if command -v python3 >/dev/null 2>&1; then
+  exec python3 "$ROOT/scripts/bootstrap.py" "$@"
 fi
-
-bash scripts/setup_antezero_master.sh
-
-.venv-azm/bin/barlo download barlo-green --yes
-
-echo
-echo "Setup complete. Try:"
-echo "  ./barlo play    # stream a simulated game in the terminal"
-echo "  ./barlo watch   # play in a browser replay viewer"
-echo "  ./barlo doctor  # check the environment"
-echo
-echo "See README.md or ./barlo --help for more."
+exec uv run --no-project --python 3.12 python "$ROOT/scripts/bootstrap.py" "$@"

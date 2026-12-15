@@ -134,6 +134,12 @@ def _add_play_args(p: argparse.ArgumentParser) -> None:
 
 
 def main(argv: list[str] | None = None) -> None:
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:  # pragma: no cover - non-standard streams
+                pass
     argv = list(sys.argv[1:] if argv is None else argv)
     if argv and argv[0] == "eval":
         _cmd_eval(argv[1:])

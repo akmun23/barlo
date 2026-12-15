@@ -58,27 +58,36 @@ Green/Gold fine-tune.
 
 ## Quickstart
 
-Linux/WSL, with `git`, a C compiler, and a recent stable Rust toolchain
-(`cargo`/`rustc`). `uv` is installed automatically if missing.
+Works on Linux, macOS and Windows. Requires `git`; `uv` is installed
+automatically if missing. Rust and a C compiler are only needed if no prebuilt
+simulator wheel is available for your platform (the setup script installs the
+matching wheel from the `sim-wheels` GitHub release first).
+
+**Linux / macOS / WSL:**
 
 ```bash
 git clone https://github.com/nickzltk/barlo.git
 cd barlo
 ./setup.sh
-```
-
-`./setup.sh` builds the simulator backend into `.venv-azm` and downloads the
-default model (`barlo-green`). Then:
-
-```bash
 ./barlo play     # stream a simulated game in the terminal
 ./barlo watch    # play in a browser replay viewer (barlo_replay.html)
 ./barlo doctor   # check the environment
 ```
 
-Both default to Green deck / Gold stake / seed 32000000; pass `--model`,
-`--deck`, `--stake`, `--seed` to change it (`--seed-mode canonical` treats the
-seed as an integer seed index). For example:
+**Windows (native):** PowerShell or cmd from the repo root:
+
+```powershell
+.\setup.ps1      # or: setup.cmd
+.\barlo.cmd play
+.\barlo.cmd watch
+.\barlo.cmd doctor
+```
+
+`setup` builds/installs the simulator backend into `.venv-azm`, installs
+`barlo`, and downloads the default model (`barlo-green`). `play` and `watch`
+default to Green deck / Gold stake / seed 32000000; pass `--model`, `--deck`,
+`--stake`, `--seed` to change it (`--seed-mode canonical` treats the seed as an
+integer seed index). For example:
 
 ```bash
 ./barlo watch --model barlo-blue --deck blue --stake gold --seed 3000000000 --seed-mode canonical
@@ -89,11 +98,15 @@ seed as an integer seed index). For example:
   --seed-mode numeric --seed-base 32000000 --episodes 500 --batch 250
 ```
 
-Weights are downloaded from Hugging Face on demand (pinned + SHA-256 verified,
-cached in `~/.cache/barlo`). `./barlo download <name>` shows the file size and
-asks before downloading (`--yes` skips); `./barlo models` lists models and
-cache status. Advanced/manual
-setup is in [`docs/REPRODUCING.md`](docs/REPRODUCING.md).
+(On Windows use `.\barlo.cmd` in place of `./barlo`.)
+
+Weights are downloaded from Hugging Face on demand (pinned + SHA-256 verified;
+cached in `~/.cache/barlo` on Linux, `~/Library/Caches/barlo` on macOS,
+`%LOCALAPPDATA%\barlo` on Windows). `barlo download <name>` shows the file size
+and asks before downloading (`--yes` skips); `barlo models` lists models and
+cache status. Platform details and troubleshooting:
+[`docs/PLATFORMS.md`](docs/PLATFORMS.md); advanced/manual setup:
+[`docs/REPRODUCING.md`](docs/REPRODUCING.md).
 
 Inference is one forward pass: ~27 ms/decision on CPU (single game, greedy).
 Batched evaluation runs ~100 games in ~20 s on a laptop GPU.
@@ -138,6 +151,7 @@ docs/                 architecture, reproducing, seed hygiene, roadmap, live gam
 - [`docs/REPRODUCING.md`](docs/REPRODUCING.md) — setup, evaluation, fine-tuning, publishing
 - [`docs/SEED-HYGIENE.md`](docs/SEED-HYGIENE.md) — evaluation protocol
 - [`docs/ROADMAP.md`](docs/ROADMAP.md) — next steps
+- [`docs/PLATFORMS.md`](docs/PLATFORMS.md) — macOS / Windows / Linux notes
 - [`docs/LIVE-GAME.md`](docs/LIVE-GAME.md) — live Balatro integration status
 - [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md) — credits and licenses
 
