@@ -1,0 +1,151 @@
+name: Publish model artifacts
+
+# Export a registered model.pt to model.safetensors + model.json, upload both
+# to HF in one commit, verify the HF tree against locally computed hashes/bytes,
+# update + sign models/registry.json, and open a registry PR (PLAN.md §5.4.2).
+#
+# Trigger: workflow_dispatch with model_id, or tag `model-<id>-v*` (e.g.
+# `model-barlo-green-v2`). Secrets: HF_TOKEN (HF write), BARLO_REGISTRY_SIGNING_KEY
+# (Ed25519 Minisign private key from scripts/gen_registry_key.py).
+on:
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: Registry model id (e.g. barlo-green)
+        required: true
+        type: string
+      min_client_version:
+        description: Minimum barlo-client version
+        required: false
+        default: "0.1.0"
+        type: string
+  push:
+    tags: ["model-*-v*"]
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Create Python env with pinned export/publish dependencies
+        run: |
+          uv venv --python 3.12
+          uv pip install --no-deps -e .
+          uv pip install "numpy==2.5.5" "safetensors==0.8.0" "huggingface-hub==2.8.0" "cryptography==51.0.1"
+          uv pip install "torch==2.16.0" --index-url https://download.pytorch.org/whl/cpu
+      - name: Resolve model id and minimum client version
+        id: meta
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            MODEL_ID="${{ inputs.model_id }}"
+            MIN_CLIENT_VERSION="${{ inputs.min_client_version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+            MODEL_ID="$(echo "$TAG" | sed -E 's/^model-(.+)-v[0-9].*$/\1/')"
+            if [ -z "$MODEL_ID" ] || [ "$MODEL_ID" = "$TAG" ]; then
+              echo "tag $TAG does not look like model-<id>-v<version>" >&2
+              exit 1
+            fi
+            MIN_CLIENT_VERSION="0.1.0"
+          fi
+          echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
+          echo "min_client_version=$MIN_CLIENT_VERSION" >> "$GITHUB_OUTPUT"
+      - name: Download registered checkpoint from Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MODEL_ID: ${{ steps.meta.outputs.model_id }}
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json, os, shutil
+          from huggingface_hub import hf_hub_download
+          model_id = os.environ["MODEL_ID"]
+          reg = json.load(open("models/registry.json", encoding="utf-8"))
+          entry = reg["models"][model_id]
+          repo = entry.get("hf_repo") or reg["hf_repo"]
+          cached = hf_hub_download(
+              repo_id=repo,
+              filename=entry["file"],
+              revision=entry["revision"],
+              token=os.environ["HF_TOKEN"],
+          )
+          shutil.copyfile(cached, "checkpoint.pt")
+          print(f"downloaded {entry['file']} @ {entry['revision']}")
+          PY
+      - name: Export model.safetensors + model.json
+        env:
+          MODEL_ID: ${{ steps.meta.outputs.model_id }}
+        run: |
+          uv run --no-sync python - <<'PY'
+          import json, os, subprocess, sys
+          reg = json.load(open("models/registry.json", encoding="utf-8"))
+          model_id = os.environ["MODEL_ID"]
+          entry = reg["models"][model_id]
+          subprocess.run(
+              [
+                  sys.executable,
+                  "scripts/export_inference.py",
+                  "checkpoint.pt",
+                  "--out",
+                  "build/model",
+                  "--model-id",
+                  model_id,
+                  "--source-name",
+                  entry["file"],
+              ],
+              check=True,
+          )
+          PY
+      - name: Upload to HF, verify tree, update + sign registry
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          BARLO_REGISTRY_SIGNING_KEY: ${{ secrets.BARLO_REGISTRY_SIGNING_KEY }}
+          MODEL_ID: ${{ steps.meta.outputs.model_id }}
+          MIN_CLIENT_VERSION: ${{ steps.meta.outputs.min_client_version }}
+        run: |
+          uv run --no-sync python scripts/publish_model.py \
+            --model-id "$MODEL_ID" \
+            --export-dir build/model \
+            --pt-file checkpoint.pt \
+            --min-client-version "$MIN_CLIENT_VERSION" \
+            --result-file build/publish-result.json
+      - name: Open registry PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MODEL_ID: ${{ steps.meta.outputs.model_id }}
+        run: |
+          set -euo pipefail
+          if git diff --quiet -- models/registry.json models/registry.json.minisig; then
+            echo "registry unchanged; nothing to open" >&2
+            exit 0
+          fi
+          REVISION="$(python3 -c 'import json; print(json.load(open("build/publish-result.json"))["revision"])')"
+          BRANCH="publish/${MODEL_ID}-${REVISION:0:8}"
+          git config user.name "barlo-publish-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$BRANCH"
+          git add models/registry.json models/registry.json.minisig
+          git commit -m "Publish ${MODEL_ID} @ ${REVISION:0:8}"
+          git push -u origin "$BRANCH"
+          {
+            echo "Automated model artifact publish from \`${GITHUB_REF_NAME}\`."
+            echo
+            echo "- model: \`${MODEL_ID}\`"
+            echo "- HF revision: \`${REVISION}\`"
+            echo "- uploaded + HF-tree verified: \`model.safetensors\`, \`model.json\`"
+            echo "- \`models/registry.json\` regenerated from computed hashes/bytes and signed (\`models/registry.json.minisig\`)."
+            echo
+            echo "Generated by \`.github/workflows/publish-model.yml\`. Please review before merging."
+          } > build/pr-body.md
+          gh pr create \
+            --base main \
+            --head "$BRANCH" \
+            --title "Publish ${MODEL_ID} model artifacts" \
+            --body-file build/pr-body.md

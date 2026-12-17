@@ -82,6 +82,51 @@ the poker hand to play, which is how it plays declared-hand effects reliably.
   outside `reward_mode=best_score`). Published Barlo weights are already
   padded.
 
+## Client export and model publishing
+
+The desktop client (`barlo-client`) runs the policy with Rust `candle` and
+never needs Python or torch at runtime. Published models therefore ship two
+artifacts per revision alongside the `.pt` checkpoint on the Hugging Face Hub
+repo `nickzltk/barlo`:
+
+- `model.safetensors` — float32 tensors with the exact torch state-dict names.
+- `model.json` — manifest with `format: "barlo-safetensors-v1"`, `model_id`,
+  `arch`, `config` (including `value_range`), `source` (`.pt` file name,
+  sha256, bytes), `safetensors` (file, sha256, bytes) and `tensors` (name →
+  shape/dtype). The client caps `model.json` at 2 MiB and checks its format,
+  config object and `safetensors` hash/bytes against the downloaded weights.
+
+`scripts/export_inference.py` performs the conversion (requires `torch`,
+`numpy`, `safetensors`). `scripts/publish_model.py` uploads both files in one
+Hugging Face commit, queries
+`https://huggingface.co/api/models/<repo>/tree/<rev>?recursive=true` and
+asserts each file's size and content hash (`lfs.oid` for LFS files, git blob
+oid for regular files) before generating the registry entry's v1.1 fields
+(`safetensors_*`, `model_json_*`, `format`, `min_client_version`) and updating
+`models/registry.json`. Hashes are only ever computed from the exported bytes,
+never typed by hand.
+
+### Registry integrity
+
+`models/registry.json` is signed with a dedicated Ed25519/Minisign prehashed
+signature (`models/registry.json.minisig`); the private key is stored only in
+the CI secret `BARLO_REGISTRY_SIGNING_KEY` (generated with
+`scripts/gen_registry_key.py`, see `models/README.md`). The public key
+(`models/registry.json.pub`) is embedded in the client binary as the trust
+root. Clients fetch `registry.json` and `registry.json.minisig`, verify the
+signature before parsing, schema-validate (version, 64-hex hashes, safe paths,
+required v1.1 fields), and re-verify any cached offline/304 copy. Downloads are
+restricted to commit-pinned URLs
+`https://huggingface.co/<hf_repo>/resolve/<revision>/<path>`, streamed to
+`.part` with Range resume, and checked for exact bytes + SHA-256 for both
+artifacts before the atomic `.barlo-ready.json` marker is written. Models whose
+files do not match the ready marker/registry are refused before selection or
+loading.
+
+The publish workflow (`.github/workflows/publish-model.yml`) automates
+export → upload → HF tree verification → registry update + signature → registry
+PR on `workflow_dispatch` or `model-<id>-v*` tags.
+
 ## Training summary
 
 - PPO on `BalatroCoreVecEnv` with the upstream master trainer: 512 envs ×

@@ -18,6 +18,13 @@ dependencies = [
 dev = [
   "pytest>=8",
   "ruff>=0.6",
+  "cryptography>=44",
+]
+publish = [
+  "numpy>=2.0",
+  "safetensors>=0.5",
+  "huggingface-hub>=0.30",
+  "cryptography>=44",
 ]
 
 [project.scripts]

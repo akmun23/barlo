@@ -17,7 +17,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv venv --python 3.12
-      - run: uv pip install numpy pytest ruff
+      - run: uv pip install numpy pytest ruff cryptography
       - run: uv pip install --no-deps -e .
       - run: uv run --no-sync ruff check src tests scripts
       - run: uv run --no-sync pytest -q

@@ -15,16 +15,61 @@ This directory keeps the small provenance files for each model (`CARD.md`,
 `model.pt` files are downloaded on demand into the `barlo` cache
 (`~/.cache/barlo`, or `$BARLO_CACHE`).
 
+## Registry signing
+
+`models/registry.json` is signed with a dedicated Ed25519/Minisign key
+(separate from the app-updater key). The signature is
+`models/registry.json.minisig`; the public half is `models/registry.json.pub`
+and its base64 key line is embedded in `barlo-client` as the trust root.
+
+- Generate a keypair (once): `uv run python scripts/gen_registry_key.py`.
+  Keep the private key in the CI secret `BARLO_REGISTRY_SIGNING_KEY` (or a
+  local file outside the repo); never commit it. Commit the public key file.
+- Sign manually: `uv run python scripts/sign_registry.py models/registry.json
+  --key-file ~/.config/barlo/registry-signing-key`.
+- The publish workflow signs the registry automatically after uploading and
+  verifying artifacts.
+
+`barlo-client` fetches `registry.json` + `registry.json.minisig`, verifies the
+signature before parsing (including cached offline/304 copies), and rejects
+missing or invalid signatures. Every edit to `models/registry.json` must be
+accompanied by an updated `models/registry.json.minisig` or clients will refuse
+it.
+
 ## Replacing a model with a better one
 
 1. Evaluate the new checkpoint on fresh unseen seeds with
    `barlo eval` / `scripts/eval_master_canonical.py` and write its
    `metrics.json` and `CARD.md` under `models/<name>/`.
-2. Upload the `model.pt` to the HF repo (`hf upload nickzltk/barlo <file> <path>`)
-   and note the new commit revision.
-3. Update its entry in `models/registry.json` (`file`, `revision`, `sha256`,
-   `bytes`, `headline`) and open a PR. No code changes are required.
+2. Update the `.pt` fields in `models/registry.json` (`file`, `revision`,
+   `sha256`, `bytes`, `headline`) and open a PR. No code changes are required.
+3. Publish the client-ready artifacts with the publish workflow
+   (`publish-model.yml`, triggered by `workflow_dispatch` or a
+   `model-<id>-v*` tag) or locally:
+   ```bash
+   uv pip install -e ".[publish]"
+   python scripts/export_inference.py checkpoint.pt --out build/model --model-id barlo-green
+   python scripts/publish_model.py --model-id barlo-green --export-dir build/model \
+     --min-client-version 0.1.0
+   ```
+   The publish step uploads `model.safetensors` + `model.json` to HF in one
+   commit, verifies the HF tree (`lfs.oid`/size for LFS files, git blob oid for
+   regular files) against locally computed hashes, then regenerates the entry's
+   v1.1 fields and signs `models/registry.json`. Any HF mismatch aborts before
+   the registry is changed.
 4. Optionally update the results tables in `README.md`.
 
 The loader verifies `sha256` and `bytes` after download, so a stale cache or a
 mismatched revision fails loudly instead of silently loading the wrong model.
+
+## Registry v1.1 fields
+
+Entries that clients can download include, in addition to the `.pt` metadata:
+
+- `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`
+- `model_json_file`, `model_json_sha256`, `model_json_bytes`
+- `format` (`barlo-safetensors-v1`)
+- `min_client_version`
+
+Older v1 entries without these fields remain valid for the Python loader but
+are shown as unavailable in `barlo-client` until published again.

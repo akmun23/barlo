@@ -25,6 +25,8 @@ checkpoints/
 .env
 .env.*
 *.log
+*.key
+models/registry.json.pub.tmp
 
 # OS/editor
 .DS_Store
