@@ -33,6 +33,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Check required repository secrets
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          BARLO_REGISTRY_SIGNING_KEY: ${{ secrets.BARLO_REGISTRY_SIGNING_KEY }}
+        run: |
+          missing=0
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Repository secret HF_TOKEN is missing or empty. Add a Hugging Face token with write access to nickzltk/barlo (Settings -> Secrets and variables -> Actions -> New repository secret)."
+            missing=1
+          fi
+          if [ -z "$BARLO_REGISTRY_SIGNING_KEY" ]; then
+            echo "::error::Repository secret BARLO_REGISTRY_SIGNING_KEY is missing or empty. Add the registry signing private key."
+            missing=1
+          fi
+          exit "$missing"
       - uses: astral-sh/setup-uv@v5
       - name: Create Python env with pinned export/publish dependencies
         run: |
@@ -70,11 +85,15 @@ jobs:
           reg = json.load(open("models/registry.json", encoding="utf-8"))
           entry = reg["models"][model_id]
           repo = entry.get("hf_repo") or reg["hf_repo"]
+          # The checkpoint is public, so anonymous download is fine. Only pass
+          # a token when it is non-empty: huggingface_hub sends an invalid
+          # "Authorization: Bearer " header for an empty string.
+          token = os.environ.get("HF_TOKEN") or None
           cached = hf_hub_download(
               repo_id=repo,
               filename=entry["file"],
               revision=entry["revision"],
-              token=os.environ["HF_TOKEN"],
+              token=token,
           )
           shutil.copyfile(cached, "checkpoint.pt")
           print(f"downloaded {entry['file']} @ {entry['revision']}")

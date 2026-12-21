@@ -30,6 +30,12 @@ and its base64 key line is embedded in `barlo-client` as the trust root.
 - The publish workflow signs the registry automatically after uploading and
   verifying artifacts.
 
+The publish workflow also needs a Hugging Face token with **write** access to
+the `nickzltk/barlo` model repo, stored as the GitHub Actions repository secret
+`HF_TOKEN` (create one at <https://huggingface.co/settings/tokens>). Both
+secrets are checked at the start of the workflow; an empty/missing value fails
+with an actionable error instead of an authentication stack trace.
+
 `barlo-client` fetches `registry.json` + `registry.json.minisig`, verifies the
 signature before parsing (including cached offline/304 copies), and rejects
 missing or invalid signatures. Every edit to `models/registry.json` must be
