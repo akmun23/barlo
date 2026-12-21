@@ -6,7 +6,7 @@
       "display_name": "Barlo Green \u2014 Green Deck / Gold Stake",
       "description": "Green/Gold specialist: equal-weight soup of fine-tune checkpoints u600-u1000.",
       "file": "barlo_green/model.pt",
-      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
+      "revision": "6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a",
       "sha256": "cda7062d072ea3122368865704ce739780717a94a7eab80d6eb91db995ef9a71",
       "bytes": 65704913,
       "decks": [
@@ -19,13 +19,21 @@
       "card": "models/barlo_green/CARD.md",
       "config": "models/barlo_green/config.json",
       "metrics": "models/barlo_green/metrics.json",
-      "headline": "36.2% (181/500) on canonical 32M/500; 37.1% (2965/8000, 95% CI 36.0-38.1%) pooled unseen"
+      "headline": "36.2% (181/500) on canonical 32M/500; 37.1% (2965/8000, 95% CI 36.0-38.1%) pooled unseen",
+      "safetensors_file": "barlo_green/model.safetensors",
+      "safetensors_sha256": "2931af34d95e478623fec9cc5fa3e46ce23fedc60877668f4afbc124ca054d83",
+      "safetensors_bytes": 65672880,
+      "model_json_file": "barlo_green/model.json",
+      "model_json_sha256": "4b30d13220de9d45309b8593887c00c88c59464d9ba4e8cf254d0d72572def1b",
+      "model_json_bytes": 16305,
+      "format": "barlo-safetensors-v1",
+      "min_client_version": "0.1.0"
     },
     "barlo-blue": {
       "display_name": "Barlo Blue \u2014 Blue Deck / Gold Stake",
       "description": "Blue/Gold model (same weights as barlo-general; no Blue specialist trained yet).",
       "file": "barlo_blue/model.pt",
-      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
+      "revision": "6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a",
       "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
       "bytes": 65694003,
       "decks": [
@@ -38,13 +46,21 @@
       "card": "models/barlo_blue/CARD.md",
       "config": "models/barlo_blue/config.json",
       "metrics": "models/barlo_blue/metrics.json",
-      "headline": "51.0% (765/1500, 95% CI 48.5-53.5%) on fresh unseen Blue seeds"
+      "headline": "51.0% (765/1500, 95% CI 48.5-53.5%) on fresh unseen Blue seeds",
+      "safetensors_file": "barlo_blue/model.safetensors",
+      "safetensors_sha256": "fc8533ab10fe3be5003b3863314fabdc49fcfbe1b72763cdbc1f0b6d6404717d",
+      "safetensors_bytes": 65672880,
+      "model_json_file": "barlo_blue/model.json",
+      "model_json_sha256": "427a6cdd3d70c5df65ef233e6e315df0e29c9543b0ee102dd0c554da9dbae5c8",
+      "model_json_bytes": 16303,
+      "format": "barlo-safetensors-v1",
+      "min_client_version": "0.1.0"
     },
     "barlo-general": {
       "display_name": "Barlo General \u2014 all 15 decks / Gold Stake",
       "description": "Generalist policy for all 15 decks at Gold stake; base for the per-deck fine-tunes.",
       "file": "barlo_general/model.pt",
-      "revision": "7661616ac98bbefc0fde315a5337701a0bfe3b5a",
+      "revision": "6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a",
       "sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
       "bytes": 65694003,
       "decks": "all",
@@ -55,7 +71,15 @@
       "card": "models/barlo_general/CARD.md",
       "config": "models/barlo_general/config.json",
       "metrics": "models/barlo_general/metrics.json",
-      "headline": "~32% average Gold across 15 decks (upstream 8,010-game panel); Blue 51.0% verified"
+      "headline": "~32% average Gold across 15 decks (upstream 8,010-game panel); Blue 51.0% verified",
+      "safetensors_file": "barlo_general/model.safetensors",
+      "safetensors_sha256": "fc8533ab10fe3be5003b3863314fabdc49fcfbe1b72763cdbc1f0b6d6404717d",
+      "safetensors_bytes": 65672880,
+      "model_json_file": "barlo_general/model.json",
+      "model_json_sha256": "a9fc7982b7d9205fd71ababc060cc820a3076c90ce2617723e08548e7fae6cec",
+      "model_json_bytes": 16309,
+      "format": "barlo-safetensors-v1",
+      "min_client_version": "0.1.0"
     }
   }
 }
