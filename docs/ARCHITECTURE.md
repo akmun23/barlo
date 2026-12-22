@@ -32,8 +32,14 @@ Split into 18 named groups (`antezero_sim.balatro_obs_layout()`):
 | `boosters` | 4 × 39 | shop booster packs |
 | `pack` | 8 × 39 | cards offered by an open pack |
 | `deck` | 120 × 39 | sorted remaining deck (histograms also in `scalars` tail) |
-| `counts` | 10 | counts of hand/jokers/consumables/shop/pack/deck/... |
-| `round_ctx` | 79 | last hand score as log, hands played/forbidden, blind sizes, owned voucher bits |
+| `tags` | 12 × 2 | owned tags: tag id (+1) and orbital hand order (0 if none) |
+| `counts` | 10 | counts of hand/jokers/consumables/shop/vouchers/boosters/pack/deck/tags/discard |
+| `blind_tags` | 3 | Small/Big skip tag ids (+1) and boss blind id (+1) during blind select |
+| `stickers` | 150 | reserved (RLBalatro joker-sticker curriculum); always 0 |
+| `hand_target` | 14 | reserved (RLBalatro poker-hand target curriculum); always 0 |
+| `bounty` | 19 | reserved (RLBalatro card-kind bounty curriculum); always 0 |
+| `target` | 153 | reserved (RLBalatro target-joker curriculum); always 0 |
+| `round_ctx` | 79 | last hand score as log, hands played/forbidden, blind sizes, owned voucher bits, `best_score` |
 
 Each entity row has 39 features: `present, center_id, rank, suit, edition,
 seal, debuff, face_down, selected, cost, sell_cost, eternal, perishable,

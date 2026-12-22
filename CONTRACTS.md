@@ -1,0 +1,235 @@
+# Cross-repo contracts
+
+_Last updated: 2026-12-22._
+
+This file is the change log and single-page reference for the six contracts
+shared by the three Barlo repos:
+
+| Repo | Role |
+|---|---|
+| `barlo-internal` (private) | produces training runs, candidates and eval evidence |
+| `barlo` (this repo, public) | distributes verified models, CLI, eval tooling, publish pipeline |
+| `barlo-client` (public) | desktop app; consumes the signed registry and runs models with Rust/candle |
+
+`docs/ARCHITECTURE.md` remains the deep technical reference. This file records
+the contract boundaries and their current versions.
+
+## Rule
+
+**Any change to one of these contracts requires bumping its version in this
+file and coordinating `barlo-internal` and `barlo-client` before merging.**
+
+- Producers and consumers must understand the new version before an artifact
+  relying on it is published. In practice: land support in the producer and
+  the consumer first, then publish/switch the contract.
+- Update the version stamp in code/config as well as the table below (for
+  example `OBS_SCHEMA_VERSION`, `SUPPORTED_REGISTRY_VERSION`,
+  `SUPPORTED_MODEL_FORMAT`, or the pinned simulator commit).
+- Add a row to the change log at the bottom with the date, contract, old → new
+  version, reason, and the coordinating commits/PRs.
+- Never change the registry trust root without shipping a client that trusts
+  the new key; older clients reject the new signature.
+- Backward-compatible additions still get a version entry (a minor bump, e.g.
+  v1 → v1.1); breaking or semantic changes are a major bump.
+
+## Summary
+
+| # | Contract | Current version | Primary definition |
+|---|---|---|---|
+| C1 | Observation schema | **v1** — 8,282 floats in 18 groups (+ 44-float selection vector) | upstream commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`, `sim/src/balatro/obs.rs`; `docs/ARCHITECTURE.md` §Observation |
+| C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
+| C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
+| C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{registry,publishing,signing}.py` |
+| C5 | Simulator version | pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`** | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
+| C6 | Model artifact format | **v1** — `model.pt` + `model.safetensors` (`barlo-safetensors-v1`) + `model.json` | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
+
+## C1 — Observation schema (v1)
+
+- **Current size:** 8,282 floats in 18 groups from
+  `antezero_sim.balatro_obs_layout()`, plus a separate 44-float selection
+  vector (`SEL_F = 8 + 12 + 24`) appended for the policy input (8,326 floats
+  total). Face-down cards are masked (`obs_hide_face_down: true`).
+- **Defined in:** upstream AnteZero `sim/src/balatro/obs.rs` (`OBS_GROUPS`,
+  `OBS_SIZE = 8282`); Python accessor `antezero_sim.balatro_obs_layout()`;
+  upstream wrapper `antezero_agent.env.BalatroEnv`; deep docs in
+  `docs/ARCHITECTURE.md` §Observation; readable decoder
+  `src/barlo/play/decoder.py` and card/selection feature names in
+  `src/barlo/play/ids.json` / `docs/ARCHITECTURE.md`.
+- **Consumers:** `barlo-internal` training and eval; `barlo` CLI/decoder/eval;
+  `barlo-client` inference (`crates/barlo-core/src/inference/observe.rs`,
+  `vendor/antezero-sim/src/balatro/obs.rs`).
+- **Pending change (not shipped):** the `deck_stats` experiment adds one group
+  (+206 floats), taking the observation from 8,282 to **8,488** floats. It must
+  not ship without bumping this contract to v2, updating the simulator pin and
+  client vendored copy, and retraining/exporting models against the new schema.
+
+| offset | group | rows × cols | floats | contents |
+|---:|---|---:|---:|---|
+| 0 | `scalars` | 1 × 48 | 48 | phase one-hot (10), ante, round, dollars, hands/discards left, round chips, blind chips, blind id, is_boss, disabled, hand/joker/consumable limits, reroll cost, interest cap, deck sizes, skips, hands played, etc. |
+| 48 | `hand_levels` | 12 × 5 | 60 | level, chips, mult, times played, visible, for each of the 12 poker hands |
+| 108 | `hand` | 24 × 39 | 936 | cards in hand |
+| 1044 | `jokers` | 20 × 39 | 780 | owned jokers |
+| 1824 | `consumables` | 10 × 39 | 390 | owned consumables |
+| 2214 | `shop` | 8 × 39 | 312 | shop cards |
+| 2526 | `vouchers` | 4 × 39 | 156 | shop vouchers |
+| 2682 | `boosters` | 4 × 39 | 156 | shop booster packs |
+| 2838 | `pack` | 8 × 39 | 312 | cards offered by an open pack |
+| 3150 | `deck` | 120 × 39 | 4,680 | sorted remaining deck (histograms also in the `scalars` tail) |
+| 7830 | `tags` | 12 × 2 | 24 | owned tags: tag id (+1) and orbital hand order (0 if none) |
+| 7854 | `counts` | 1 × 10 | 10 | counts of hand/jokers/consumables/shop/vouchers/boosters/pack/deck/tags/discard |
+| 7864 | `blind_tags` | 1 × 3 | 3 | Small/Big skip tag ids (+1) and boss blind id (+1) during blind select |
+| 7867 | `stickers` | 1 × 150 | 150 | reserved (RLBalatro joker-sticker curriculum); always 0 in this env |
+| 8017 | `hand_target` | 1 × 14 | 14 | reserved (RLBalatro poker-hand target curriculum); always 0 |
+| 8031 | `bounty` | 1 × 19 | 19 | reserved (RLBalatro card-kind bounty curriculum); always 0 |
+| 8050 | `target` | 1 × 153 | 153 | reserved (RLBalatro target-joker curriculum); always 0 |
+| 8203 | `round_ctx` | 1 × 79 | 79 | last hand score (log) and breakdown, hands played/forbidden, blind chips/dollars, 32 voucher flags, `best_score` (only in `reward_mode=best_score`) |
+| | **total** | | **8,282** | |
+
+Each entity row has 39 features (see `docs/ARCHITECTURE.md` §Observation).
+Columns 20 (`stickered`) and 21 (target joker) and scalar 25 (selected) are 0
+because no card is ever selected outside the selection vector; scalar 32 (play
+blocked) is only set between draw events; scalar 46 (inflation) only exists in
+challenges, which are not simulated.
+
+## C2 — Action space (v1)
+
+- **Defined in:** upstream AnteZero
+  `agent/src/antezero_agent/env.py` (`ACTIONS`, `SEL_VERBS`,
+  `PLAY_HAND_ACTIONS`, `HAND_INDEX`) and `models/policy.py`; deep description
+  in `docs/ARCHITECTURE.md` §Actions; client mirror in
+  `barlo-client/crates/barlo-core/src/inference/actions.rs`
+  (`N_ACTIONS = 152`) and `observe.rs`.
+- **Shape:** 152 discrete action ids plus an autoregressive card picker (up to
+  5 cards and a stop token) for the 32 selection verbs.
+  - `0–7`: `PLAY`, `DISCARD`, `SELECT_BLIND`, `SKIP_BLIND`, `REROLL_BOSS`,
+    `CASH_OUT`, `END_SHOP`, `REROLL`.
+  - `8–40`: `BUY_0..7`, `BUY_USE_0..7`, `REDEEM_0..3`, `OPEN_0..3`,
+    `PICK_0..7`, `SKIP_PACK`.
+  - `41–80`: `SELL_JOKER_0..19`, `SELL_CONS_0..9`, `USE_CONS_0..9`.
+  - `81–139`: legacy ids, never legal in this layout.
+  - `140`: `REORDER_JOKERS`; `141–151`: `PLAY_<POKER HAND>` for the 11
+    non-High-Card hands.
+- **Selection verbs:** `PLAY`, `DISCARD`, `USE_CONS_i`, `PICK_i`,
+  `REORDER_JOKERS`, `PLAY_<HAND>`. For each, the environment supplies
+  `(min picks, max picks, eligible first-card mask)` plus a 32-value hand
+  context (`HS_CTX`) and the 44-value selection context.
+
+## C3 — Checkpoint / architecture (v1)
+
+- **Defined in:** upstream AnteZero `agent/src/antezero_agent/models/policy.py`
+  (`Policy`), the `config` object embedded in every checkpoint, per-model
+  `models/<name>/config.json` (training recipe; the architecture fields are
+  also in `config` inside `model.pt`/`model.json`), and `docs/ARCHITECTURE.md`
+  §Policy.
+- **Required architecture fields:**
+  - `arch: "policy"`, `d_model: 384`, `layers: 8`, `heads: 12`,
+    `deck_emb: true` (kept via `all_stakes: true`),
+  - scalar value head: `value_bins: 0`, `value_range: [-2.0, 78.0]`,
+  - 16.41M parameters; factored action heads over 152 actions and the card
+    picker over hand tokens + selection context.
+- **Checkpoint contract:** `torch.load(path, weights_only=True)` returns
+  `{"model": state_dict, "config": model_config}`. Tensor names and shapes are
+  the contract shared with the client; exported `model.json` records the
+  tensor manifest. Published Barlo weights have the `glob_ctx` weight padded
+  from 78 to 79 columns (required by the master `Policy`; the extra feature is
+  0 outside `reward_mode=best_score`).
+- **Change impact:** changing any field or tensor shape requires a new
+  architecture contract version, retraining/exporting affected models, a new
+  registry entry, and a client release that can load it (bump
+  `min_client_version`).
+
+## C4 — Registry schema and trust root (contract v1.1; JSON `version: 1`)
+
+- **Defined in:** `models/registry.json` (schema), `models/registry.json.pub`
+  (trust root public key, key id `DA4725335E13EDCE`, Minisign base64
+  `RWTaRyUzXhPtzo10xwI4rVLjFG6iaodlQCLgchyuT4fXRDUa7OVNB6X7`),
+  `models/registry.json.minisig` (signature), `src/barlo/models/registry.py`,
+  `src/barlo/models/publishing.py`, `src/barlo/models/signing.py`,
+  `scripts/publish_model.py`, `scripts/sign_registry.py`,
+  `scripts/gen_registry_key.py`, and `docs/ARCHITECTURE.md` §Registry
+  integrity. Client implementation:
+  `barlo-client/crates/barlo-core/src/models/registry.rs`
+  (`SUPPORTED_REGISTRY_VERSION = 1`).
+- **Top-level schema:** `{ "version": 1, "hf_repo": "nickzltk/barlo",
+  "models": { "<id>": {...} } }`. Clients reject `version == 0` or
+  `version > 1`; a newer schema version requires a client release.
+- **Entry fields (v1 core):** `display_name`, `description`, `file`
+  (`barlo_<name>/model.pt`), `revision` (HF commit SHA), `sha256`, `bytes`,
+  `decks`, `stakes`, `role`, `card`, `config`, `metrics`, `headline`, optional
+  `hf_repo`.
+- **Entry fields (v1.1, additive optional):** `safetensors_file`,
+  `safetensors_sha256`, `safetensors_bytes`, `model_json_file`,
+  `model_json_sha256`, `model_json_bytes`, `format`,
+  `min_client_version`. Old v1 entries without these remain parseable by the
+  Python loader but are unavailable in `barlo-client`.
+- **Signature/trust:**
+  - `registry.json.minisig` is a Minisign prehashed Ed25519 signature over the
+    exact bytes of `models/registry.json` (trusted comment format
+    `timestamp:<unix>\tfile:registry.json\tprehashed`).
+  - Clients verify the signature against the public key embedded in the
+    binary **before parsing** (including cached offline/304 copies), then
+    validate the schema (64-hex hashes, safe revisions/paths, required v1.1
+    fields).
+  - Every registry edit must be paired with a re-signed `registry.json.minisig`
+    or clients refuse the update. The private key is held in the GitHub secret
+    `BARLO_REGISTRY_SIGNING_KEY` with an owner-held offline backup; rotation
+    requires updating `models/registry.json.pub` **and** shipping a new
+    `barlo-client` with the new trust root.
+- **Downloads:** commit-pinned URLs
+  `https://huggingface.co/<hf_repo>/resolve/<revision>/<path>`, fetched with
+  exact bytes + SHA-256 verification for both `model.safetensors` and
+  `model.json` before an atomic ready marker is accepted.
+
+## C5 — Simulator version (pinned upstream commit)
+
+- **Pinned commit:** `4475dadcdebca50653143f1a6d8185f82c69ddc3` from
+  <https://github.com/namecallfilter/antezero> (MIT), matching Balatro
+  v1.0.1o.
+- **Defined in:** `scripts/bootstrap.py` (`UPSTREAM_URL`, `UPSTREAM_COMMIT`;
+  also installed wheel selection), `docs/ARCHITECTURE.md` §Simulator,
+  `docs/REPRODUCING.md`. Prebuilt simulator wheels are built by
+  `.github/workflows/wheels.yml` from this commit and published to the
+  `sim-wheels` GitHub release with `SHA256SUMS.txt`.
+- **Consumers:** `barlo-internal` training/eval, `barlo` CLI/eval/play,
+  `barlo-client` vendored simulator (`barlo-client/vendor/antezero-sim`).
+- **Change impact:** bumping the pin requires updating bootstrap/docs, building
+  and publishing matching wheels, syncing the client vendored copy, re-running
+  eval evidence, and recording the change here. Never modify the installed
+  simulator in place (internal rule: changes use a named worktree + archived
+  wheel).
+
+## C6 — Model artifact format (v1, `barlo-safetensors-v1`)
+
+- **Defined in:** `scripts/export_inference.py` (`FORMAT =
+  "barlo-safetensors-v1"`), `src/barlo/models/publishing.py`
+  (`SAFETENSORS_FORMAT`, `validate_export`, `build_registry_entry`),
+  `models/README.md` §Registry v1.1 fields, `docs/ARCHITECTURE.md` §Client
+  export and model publishing. Client constant:
+  `barlo-client/crates/barlo-core/src/models/registry.rs`
+  (`SUPPORTED_MODEL_FORMAT = "barlo-safetensors-v1"`).
+- **Artifacts per model revision** (HF `nickzltk/barlo`, under
+  `barlo_<name>/`):
+  - `model.pt` — torch checkpoint for Python users
+    (`{"model": state_dict, "config": model_config}`, loaded with
+    `weights_only=True`).
+  - `model.safetensors` — float32 tensors with exact torch state-dict names.
+  - `model.json` — manifest with `format: "barlo-safetensors-v1"`, `model_id`,
+    `arch`, `config` (including `value_range`), `source` (`.pt` file name,
+    sha256, bytes), `safetensors` (file, sha256, bytes), and `tensors`
+    (name → `{shape, dtype}`). The client caps `model.json` at 2 MiB and checks
+    its format, config object and `safetensors` hash/bytes against the
+    downloaded weights.
+- **Registry linkage:** `safetensors_file/sha256/bytes`,
+  `model_json_file/sha256/bytes`, `format`, `min_client_version`; hashes are
+  computed from the exported bytes (never hand-typed) and verified against the
+  HF tree API before the registry is updated and signed.
+- **Change impact:** any change to file names, manifest fields, tensor
+  naming/dtypes, or the format string requires a new format version string,
+  exporter + publish-pipeline updates, a client release supporting it, and a
+  bump of `min_client_version` for models using it.
+
+## Change log
+
+| Date | Contract | Version | Change | Coordinating commits/notes |
+|---|---|---|---|---|
+| 2026-12-22 | C1–C6 | baseline | Initial canonical `CONTRACTS.md` capturing the current six contracts (T5). | `barlo` T5 commit; internal pinned sim `4475dadc…`. |

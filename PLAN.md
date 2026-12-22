@@ -81,7 +81,8 @@ Cross-repo contracts that must never be broken silently (bump versions in
      2026-12-22) and now reflects the v2 generalist, the two routed
      specialists, the settled negative results, and the ordered research
      queue.
-  2. `CONTRACTS.md` does not exist yet (T5).
+  2. `CONTRACTS.md` now documents the six cross-repo contracts and their
+     versions (T5 done 2026-12-22); the remaining docs task is T6.
   3. `barlo_replay.html` is still a 1.5 MB generated artifact at the repo root
      (T6; keep for now).
 - **Next model to publish:** none promoted. `barlo-general` v2,
@@ -175,17 +176,15 @@ reward, last-hand rescue wrapper after all-15 valid rerun, longer-term
 search/expert iteration/distillation), and the seed-hygiene/Wilson-CI/evidence
 gate.
 
-### T5 — Add `CONTRACTS.md` (next)
+### T5 — Add `CONTRACTS.md` — ✅ done 2026-12-22
 
-One page listing the six cross-repo contracts of §2 with their current
-versions, where each is defined (file paths in this repo / upstream commit),
-and the rule: **any change to a contract requires bumping its version here and
-coordinating both other repos before merging.** Include the current pinned
-simulator commit and the observation group table from `docs/ARCHITECTURE.md`
-(keep ARCHITECTURE.md as the deep reference; CONTRACTS.md is the change
-log).
+Acceptance: `CONTRACTS.md` lists the six cross-repo contracts (C1–C6) with
+current versions, defining paths, the change/coordination rule, the pinned
+simulator commit `4475dadc…`, the full 18-group observation table, and a
+change log. `docs/ARCHITECTURE.md` observation table updated to match the
+simulator layout (all 18 groups).
 
-### T6 — Minor housekeeping
+### T6 — Minor housekeeping (next)
 
 - `barlo_replay.html` (1.5 MB generated artifact committed at root): keep for
   now (it's referenced by the README quickstart), but move it to a GitHub
