@@ -1,0 +1,153 @@
+{
+ "name": "barlo_erratic",
+ "description": "Erratic-deck Gold-stake specialist: equal-weight soup (u450-u600) of a 600-update single-deck fine-tune of the Run95 generalist.",
+ "model_file": "models/barlo_erratic/model.pt",
+ "model_sha256": "b162e259b253386ead144ab37f3c3efc7559aafcc8a1c4ecd13961d82a3021cf",
+ "model_bytes": 65704913,
+ "model_config": {
+  "arch": "policy",
+  "d_model": 384,
+  "layers": 8,
+  "heads": 12,
+  "deck_emb": true,
+  "value_bins": 0,
+  "value_range": [
+   -2.0,
+   78.0
+  ]
+ },
+ "params_millions": 16.41,
+ "provenance": {
+  "base_model": "upstream AnteZero Run95 u11900 (namecallfilter/antezero 31184da)",
+  "base_checkpoint_sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+  "train_run": "erratic_run95_ft (seed 0, 600 updates, 512 envs x 64 steps, lr 1e-5 fixed, Muon+Adam, reward blinds + win_log, Erratic deck @ Gold; reward_deckfix=1.0 measured inert)",
+  "soup_components": [
+   "ckpt_u00450.pt",
+   "ckpt_u00500.pt",
+   "ckpt_u00550.pt",
+   "ckpt_u00600.pt"
+  ],
+  "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+  "train_seed_block": "seed=0 (VecEnv seeds 0+)",
+  "release": "2026-12-22"
+ },
+ "evaluation_protocol": "Greedy play, no search, hidden cards masked, endless_ante=8, stake 8 (Gold), canonical integer seed panels, paired vs Run95 base on the same seeds.",
+ "panels": {
+  "selection_14b300": {
+   "panel": "14B/300",
+   "n": 300,
+   "base_wins": 64,
+   "soup_wins": 88,
+   "base_win_rate": 0.21333333333333335,
+   "soup_win_rate": 0.29333333333333333,
+   "delta_wins": 24,
+   "delta_pts": 8.0,
+   "base_wilson95": [
+    0.1707525956382275,
+    0.2631627078638455
+   ],
+   "soup_wilson95": [
+    0.24468634082804494,
+    0.34720608727810065
+   ],
+   "b_base_only": 12,
+   "c_soup_only": 36,
+   "mcnemar_p": 0.0007172696733945827,
+   "paired_ante_delta": 0.33666666666666667,
+   "paired_ante_se": 0.11288240675801182,
+   "note": "selection panel"
+  },
+  "confirmation_3b500": {
+   "panel": "3B/500",
+   "n": 500,
+   "base_wins": 144,
+   "soup_wins": 156,
+   "base_win_rate": 0.288,
+   "soup_win_rate": 0.312,
+   "delta_wins": 12,
+   "delta_pts": 2.4,
+   "base_wilson95": [
+    0.250043271115854,
+    0.32918944923984417
+   ],
+   "soup_wilson95": [
+    0.27295294872528497,
+    0.3539138032882587
+   ],
+   "b_base_only": 45,
+   "c_soup_only": 57,
+   "mcnemar_p": 0.276013892492502,
+   "paired_ante_delta": 0.16,
+   "paired_ante_se": 0.09863192441104478
+  },
+  "confirmation_15b500": {
+   "panel": "15B/500",
+   "n": 500,
+   "base_wins": 133,
+   "soup_wins": 136,
+   "base_win_rate": 0.266,
+   "soup_win_rate": 0.272,
+   "delta_wins": 3,
+   "delta_pts": 0.6,
+   "base_wilson95": [
+    0.2291604018204711,
+    0.30640778951553543
+   ],
+   "soup_wilson95": [
+    0.2348440922052204,
+    0.31263260704524753
+   ],
+   "b_base_only": 34,
+   "c_soup_only": 37,
+   "mcnemar_p": 0.8125886494061618,
+   "paired_ante_delta": 0.104,
+   "paired_ante_se": 0.08280145023078184
+  },
+  "fresh_3b_15b_1000": {
+   "panel": "3B/500 + 15B/500 (1000 games, excl. selection)",
+   "n": 1000,
+   "base_wins": 277,
+   "soup_wins": 292,
+   "base_win_rate": 0.277,
+   "soup_win_rate": 0.292,
+   "delta_wins": 15,
+   "delta_pts": 1.5,
+   "base_wilson95": [
+    0.25015649034831283,
+    0.3055502439362448
+   ],
+   "soup_wilson95": [
+    0.2646576946068598,
+    0.3209342369231311
+   ],
+   "b_base_only": 79,
+   "c_soup_only": 94,
+   "mcnemar_p": 0.2871181950978105,
+   "paired_ante_delta": 0.132,
+   "paired_ante_se": 0.06436395512022795
+  },
+  "combined_all_1300": {
+   "panel": "14B/300 + 3B/500 + 15B/500 (1300 games)",
+   "n": 1300,
+   "base_wins": 341,
+   "soup_wins": 380,
+   "base_win_rate": 0.2623076923076923,
+   "soup_win_rate": 0.2923076923076923,
+   "delta_wins": 39,
+   "delta_pts": 3.0,
+   "base_wilson95": [
+    0.23912077915226798,
+    0.2868952131916384
+   ],
+   "soup_wilson95": [
+    0.2682244721752408,
+    0.3176147444359396
+   ],
+   "b_base_only": 91,
+   "c_soup_only": 130,
+   "mcnemar_p": 0.010420769409438837,
+   "paired_ante_delta": 0.17923076923076922,
+   "paired_ante_se": 0.055976075553641154
+  }
+ }
+}

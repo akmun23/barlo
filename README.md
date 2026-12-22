@@ -10,8 +10,10 @@ Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
 paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
 and **35.8% (5374/15000)** on a fresh 18B/1000 test panel (see
 `models/barlo_general/CARD.md`). Barlo Blue publishes the same weights.
-Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen. N/A = no
-fine-tuned model for that deck/stake yet.
+Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen. Routed
+specialists: Barlo Plasma 24.3% (243/1000) fresh vs 18.4% base (+5.9 pts,
+p=1e-5); Barlo Erratic 29.2% (380/1300) vs 26.2% base (+3.0 pts, p=.010; fresh
+3B+15B +1.5 pts). N/A = no fine-tuned model for that deck/stake yet.
 
 ### Barlo General — previous Run95-base revision (v1)
 
@@ -127,7 +129,9 @@ Batched evaluation runs ~100 games in ~20 s on a laptop GPU.
 - Published models: `barlo-general` (all decks, Gold; all-decks fine-tune
   released 2026-12-22, 600 updates, soup of last 4 checkpoints),
   `barlo-blue` (Blue, Gold; same weights as general `v2`), `barlo-green`
-  (Green, Gold fine-tune: 33M steps, soup of last 5 checkpoints).
+  (Green, Gold fine-tune: 33M steps, soup of last 5 checkpoints),
+  `barlo-plasma` and `barlo-erratic` (routed Gold specialists: single-deck
+  fine-tunes, use only on their own deck).
 
 ## Models
 

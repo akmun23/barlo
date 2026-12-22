@@ -1,0 +1,130 @@
+{
+ "name": "barlo_plasma",
+ "description": "Plasma-deck Gold-stake specialist: equal-weight soup (u550-u700) of a 700-update single-deck fine-tune of the Run95 generalist.",
+ "model_file": "models/barlo_plasma/model.pt",
+ "model_sha256": "45eab25bbdd4f775330d3e5544b12d8481e5f97d5d6539e6569cf195fa24da8d",
+ "model_bytes": 65704763,
+ "model_config": {
+  "arch": "policy",
+  "d_model": 384,
+  "layers": 8,
+  "heads": 12,
+  "deck_emb": true,
+  "value_bins": 0,
+  "value_range": [
+   -2.0,
+   78.0
+  ]
+ },
+ "params_millions": 16.41,
+ "provenance": {
+  "base_model": "upstream AnteZero Run95 u11900 (namecallfilter/antezero 31184da)",
+  "base_checkpoint_sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+  "train_run": "plasma_run95_ft (seed 0, 700 updates, 512 envs x 64 steps, lr 1e-5 fixed, Muon+Adam, reward blinds + win_log, Plasma deck @ Gold)",
+  "soup_components": [
+   "ckpt_u00550.pt",
+   "ckpt_u00600.pt",
+   "ckpt_u00650.pt",
+   "ckpt_u00700.pt"
+  ],
+  "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+  "train_seed_block": "seed=0 (VecEnv seeds 0+)",
+  "release": "2026-12-22"
+ },
+ "evaluation_protocol": "Greedy play, no search, hidden cards masked, endless_ante=8, stake 8 (Gold), canonical integer seed panels, paired vs Run95 base on the same seeds.",
+ "panels": {
+  "selection_14b300": {
+   "panel": "14B/300",
+   "n": 300,
+   "base_wins": 53,
+   "soup_wins": 58,
+   "base_win_rate": 0.17666666666666667,
+   "soup_win_rate": 0.19333333333333333,
+   "delta_wins": 5,
+   "delta_pts": 1.6666666666666667,
+   "base_wilson95": [
+    0.13767670929949632,
+    0.22383241209237675
+   ],
+   "soup_wilson95": [
+    0.15263726685545376,
+    0.2417837554956011
+   ],
+   "b_base_only": 20,
+   "c_soup_only": 25,
+   "mcnemar_p": 0.5514843298025198,
+   "paired_ante_delta": 0.13666666666666666,
+   "paired_ante_se": 0.10723008252487079,
+   "note": "selection panel"
+  },
+  "confirmation_3b500": {
+   "panel": "3B/500",
+   "n": 500,
+   "base_wins": 100,
+   "soup_wins": 127,
+   "base_win_rate": 0.2,
+   "soup_win_rate": 0.254,
+   "delta_wins": 27,
+   "delta_pts": 5.4,
+   "base_wilson95": [
+    0.16728549897175743,
+    0.23728910530517394
+   ],
+   "soup_wilson95": [
+    0.21782025491518664,
+    0.2939309205918972
+   ],
+   "b_base_only": 30,
+   "c_soup_only": 57,
+   "mcnemar_p": 0.0050135989001463864,
+   "paired_ante_delta": 0.312,
+   "paired_ante_se": 0.08001322535971743
+  },
+  "confirmation_15b500": {
+   "panel": "15B/500",
+   "n": 500,
+   "base_wins": 84,
+   "soup_wins": 116,
+   "base_win_rate": 0.168,
+   "soup_win_rate": 0.232,
+   "delta_wins": 32,
+   "delta_pts": 6.4,
+   "base_wilson95": [
+    0.13778823297684417,
+    0.20327432908962656
+   ],
+   "soup_wilson95": [
+    0.19712923845271468,
+    0.2709574080346774
+   ],
+   "b_base_only": 23,
+   "c_soup_only": 55,
+   "mcnemar_p": 0.00037779201420676267,
+   "paired_ante_delta": 0.214,
+   "paired_ante_se": 0.08092902454637678
+  },
+  "combined_fresh_1000": {
+   "panel": "3B/500 + 15B/500 (1000 games)",
+   "n": 1000,
+   "base_wins": 184,
+   "soup_wins": 243,
+   "base_win_rate": 0.184,
+   "soup_win_rate": 0.243,
+   "delta_wins": 59,
+   "delta_pts": 5.9,
+   "base_wilson95": [
+    0.16120869057645773,
+    0.20920982078641312
+   ],
+   "soup_wilson95": [
+    0.21743346229708657,
+    0.27053349156448875
+   ],
+   "b_base_only": 53,
+   "c_soup_only": 112,
+   "mcnemar_p": 5.076173568329694e-06,
+   "paired_ante_delta": 0.263,
+   "paired_ante_se": 0.05689523765718945
+  }
+ }
+}

@@ -9,6 +9,8 @@ revision in `models/registry.json`. No binary weights are committed to git.
 | `barlo-green` | Barlo Green | Green | Gold | 36.2% (181/500) canonical 32M/500; 37.1% (2965/8000) pooled unseen | [CARD](barlo_green/CARD.md) |
 | `barlo-blue` | Barlo Blue | Blue | Gold | 54.4% (544/1000) fresh 18B/1000; same weights as barlo-general v2 | [CARD](barlo_blue/CARD.md) |
 | `barlo-general` | Barlo General | all 15 | Gold | 37.4% (2808/7500) fresh 3B/500 vs 35.5% base (+1.89 pts, p=1.2e-4); 35.8% (5374/15000) fresh 18B/1000 | [CARD](barlo_general/CARD.md) |
+| `barlo-plasma` | Barlo Plasma | Plasma | Gold | 24.3% (243/1000) fresh 3B+15B vs 18.4% base (+5.9 pts, p=1e-5) | [CARD](barlo_plasma/CARD.md) |
+| `barlo-erratic` | Barlo Erratic | Erratic | Gold | 29.2% (380/1300) combined vs 26.2% base (+3.0 pts, p=.010); fresh-only +1.5 pts | [CARD](barlo_erratic/CARD.md) |
 
 This directory keeps the small provenance files for each model (`CARD.md`,
 `config.json`, `metrics.json`, `train_config.yaml`, raw `results/*.json`).

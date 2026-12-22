@@ -80,6 +80,60 @@
       "model_json_bytes": 16295,
       "format": "barlo-safetensors-v1",
       "min_client_version": "0.1.0"
+    },
+    "barlo-plasma": {
+      "display_name": "Barlo Plasma \u2014 Plasma Deck / Gold Stake",
+      "description": "Plasma/Gold specialist: equal-weight soup of fine-tune checkpoints u550-u700.",
+      "file": "barlo_plasma/model.pt",
+      "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
+      "sha256": "45eab25bbdd4f775330d3e5544b12d8481e5f97d5d6539e6569cf195fa24da8d",
+      "bytes": 65704763,
+      "decks": [
+        "b_plasma"
+      ],
+      "stakes": [
+        8
+      ],
+      "role": "specialist",
+      "card": "models/barlo_plasma/CARD.md",
+      "config": "models/barlo_plasma/config.json",
+      "metrics": "models/barlo_plasma/metrics.json",
+      "headline": "24.3% (243/1000) fresh 3B+15B combined vs 18.4% base (+5.9 pts, p=1e-5); Plasma deck only",
+      "safetensors_file": "barlo_plasma/model.safetensors",
+      "safetensors_sha256": "583441b18c4b263624f0fe3a0ef9a83774b0639e2d504420938585338326ee24",
+      "safetensors_bytes": 65672880,
+      "model_json_file": "barlo_plasma/model.json",
+      "model_json_sha256": "a8de5192159ca4798cafeafdef600fed5872dfe6a3ee8cd612f76d8100cb64e6",
+      "model_json_bytes": 16293,
+      "format": "barlo-safetensors-v1",
+      "min_client_version": "0.1.0"
+    },
+    "barlo-erratic": {
+      "display_name": "Barlo Erratic \u2014 Erratic Deck / Gold Stake",
+      "description": "Erratic/Gold specialist: equal-weight soup of fine-tune checkpoints u450-u600.",
+      "file": "barlo_erratic/model.pt",
+      "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
+      "sha256": "b162e259b253386ead144ab37f3c3efc7559aafcc8a1c4ecd13961d82a3021cf",
+      "bytes": 65704913,
+      "decks": [
+        "b_erratic"
+      ],
+      "stakes": [
+        8
+      ],
+      "role": "specialist",
+      "card": "models/barlo_erratic/CARD.md",
+      "config": "models/barlo_erratic/config.json",
+      "metrics": "models/barlo_erratic/metrics.json",
+      "headline": "29.2% (380/1300) combined vs 26.2% base (+3.0 pts, p=.010); fresh 3B+15B +1.5 pts (p=.29); Erratic deck only",
+      "safetensors_file": "barlo_erratic/model.safetensors",
+      "safetensors_sha256": "7bbdda8d943eeaf97ac591824e3842df646b48844b8708e177c46c463802d382",
+      "safetensors_bytes": 65672880,
+      "model_json_file": "barlo_erratic/model.json",
+      "model_json_sha256": "21bb0c13ff56cbad33134ed06912055eacf4961183c7deaeaf2607a2d65a3ea9",
+      "model_json_bytes": 16294,
+      "format": "barlo-safetensors-v1",
+      "min_client_version": "0.1.0"
     }
   }
 }
