@@ -1,7 +1,8 @@
-# barlo (public) — PLAN (canonical, 2026-12-21)
+# barlo (public) — PLAN (canonical, 2026-12-22)
 
 **This file is THE entry point for the public `barlo` repo.** It supersedes
-`docs/ROADMAP.md` where they disagree (ROADMAP is reworked in task T4). The
+`docs/ROADMAP.md` where they disagree (ROADMAP is a public-facing summary of
+this plan and the internal research ledger, kept in sync via T4). The
 internal twin of this file is `PLAN.md` in `barlo-internal` — the two are a
 pair: internal *produces* candidates, this repo *distributes* verified models.
 
@@ -35,8 +36,8 @@ model cards, eval evidence, code and docs.
 Cross-repo contracts that must never be broken silently (bump versions in
 `CONTRACTS.md`, task T5):
 - **Observation schema** (currently 8,282 floats, 18 groups — `antezero` master
-  at the pinned commit; `deck_stats` experiments add 206 → must not ship
-  without a contract bump),
+  at the pinned commit; `deck_stats` experiments add 206 → 8,488 floats and
+  must not ship without a contract bump),
 - **Action space** (152 ids + autoregressive card picks),
 - **Checkpoint/architecture** (`d384`, 8 layers, 12 heads, `value_bins: 0`,
   `all_stakes: true` — the shape run95 and all fine-tunes load with),
@@ -45,39 +46,49 @@ Cross-repo contracts that must never be broken silently (bump versions in
 - **Model artifact format** (`model.pt` for torch users; `model.safetensors` +
   `model.json` for the client, task T1).
 
-## 3. Current state (verified 2026-12-21)
+## 3. Current state (verified 2026-12-22)
 
 - **Registry** (`models/registry.json`, schema v1, signed with minisign —
-  `registry.json.minisig` + `registry.json.pub` in the repo): 3 models —
-  `barlo-general` (run95 base), `barlo-blue` (currently the same weights as
-  general), `barlo-green` (Green/Gold specialist, 37.4%).
+  `registry.json.minisig` + `registry.json.pub` in the repo): **5 models**,
+  all with client-ready `safetensors_*` / `model_json_*` fields and signed
+  registry entries:
+  - `barlo-general`: **v2** all-decks Gold fine-tune soup u450–600 (published
+    2026-12-22, HF rev `f4d79ca2…`; confirmation 37.4% fresh 3B/500 paired vs
+    35.5% base, test 35.8% fresh 18B/1000).
+  - `barlo-blue`: same v2 weights as `barlo-general` (54.4% fresh 18B/1000).
+  - `barlo-green`: Green/Gold specialist (rev `6c541cc1…`; 36.2% canonical
+    32M/500, 37.1% pooled unseen).
+  - `barlo-plasma`: routed Plasma/Gold specialist (published 2026-12-22, HF
+    rev `268f06e5…`; 24.3% fresh vs 18.4% base, +5.9 pts, p=1e-5).
+  - `barlo-erratic`: routed Erratic/Gold specialist (same HF rev
+    `268f06e5…`; 29.2% combined vs 26.2% base, +3.0 pts, p=.010; fresh-only
+    +1.5 pts, p=.29).
+  Previous Run95-base general weights remain retrievable at the older HF
+  revision pinned in history.
 - **Publish pipeline** exists and is sound: `scripts/export_inference.py`
   (torch → safetensors + `model.json`), `scripts/publish_model.py` (upload to
   HF + verify hash/size), `scripts/sign_registry.py` / `gen_registry_key.py`
   (minisign), `.github/workflows/publish-model.yml` (download → export →
   upload → verify → registry bump → sign → PR). The signing private key lives
-  only in GitHub secrets (`BARLO_REGISTRY_SIGNING_KEY`); `HF_TOKEN` holds the
-  HF write token.
+  in GitHub secrets (`BARLO_REGISTRY_SIGNING_KEY`) with an owner-held offline
+  backup; `HF_TOKEN` holds the HF write token.
+- **Client downloads:** T1 is complete (2026-12-22). `models/registry.json`
+  carries the v1.1 safetensors/model.json fields for all 5 models and
+  `barlo-client` was verified to download and load them without the
+  local-import workaround.
 - **Known gaps (this repo's work list):**
-  1. The live registry has **no `safetensors_*` fields** and no
-     `model.safetensors` on HF → **the barlo-client model downloader is
-     blocked** and currently falls back to a local-import workaround. This is
-     task T1 and it is the top priority.
-  2. `docs/ROADMAP.md` is stale: it says per-deck specialists are the plan.
-     Internal research has **concluded the opposite** (the all-deck general
-     fine-tune beats the specialist zoo; specialists are abandoned). ROADMAP
-     must be rewritten (T4).
-  3. The desktop machine has two small uncommitted improvements to
-     `publish-model.yml` (missing-secret checks with actionable errors) and
-     `models/README.md` (HF_TOKEN documentation). Commit them (T3).
-  4. `barlo_blue` is documented as "same weights as general" — accurate but
-     worth a card note so users understand (leave as-is; update only if a real
-     Blue specialist is ever promoted, which is NOT the current plan).
-- **Next model to publish:** `barlo_general_v2` (candidate in
-  `barlo-internal`), a general Gold fine-tune soup +2.9 pts over base on the
-  14B/300 selection panel. It is NOT yet promoted: it must pass the internal
-  confirmation/test gate first (`barlo-internal/PLAN.md` §8–§9 T9). This repo
-  does nothing about it until the internal gate passes and the owner approves.
+  1. `docs/ROADMAP.md` has been rewritten to match internal reality (T4 done
+     2026-12-22) and now reflects the v2 generalist, the two routed
+     specialists, the settled negative results, and the ordered research
+     queue.
+  2. `CONTRACTS.md` does not exist yet (T5).
+  3. `barlo_replay.html` is still a 1.5 MB generated artifact at the repo root
+     (T6; keep for now).
+- **Next model to publish:** none promoted. `barlo-general` v2,
+  `barlo-plasma` and `barlo-erratic` were all published 2026-12-22. Further
+  candidates come from the internal research queue (`barlo-internal/PLAN.md`
+  §10) and must pass the internal confirmation/test gate plus owner approval
+  before this repo touches them.
 
 ## 4. How models get published (the only route to Hugging Face)
 
@@ -102,7 +113,15 @@ its own initiative.
 
 ## 5. Task list (for cheap agents; execute in order)
 
-### T1 — Client-ready model exports (unblocks barlo-client) — highest priority
+### T1 — Client-ready model exports (unblocks barlo-client) — ✅ done 2026-12-22 (highest priority)
+
+Result: exported and uploaded `model.safetensors` + `model.json` for
+green/blue/general at HF rev `6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a`;
+registry entries updated, signed (`054f7b7`). Later publishes (v2 general,
+blue mirror, plasma, erratic) added the same fields to the new entries;
+barlo-client verified to download and load all models.
+
+Original task text:
 
 For each of the three published models (`barlo-green`, `barlo-blue`,
 `barlo-general`):
@@ -129,41 +148,34 @@ Acceptance: registry contains the four new fields per model; signed;
    `https://huggingface.co/nickzltk/barlo/resolve/<revision>/barlo_green/model.safetensors`;
    `./barlo download` still works.
 
-### T2 — Publish `barlo_general_v2` (ONLY after the internal gate passes)
+### T2 — Publish `barlo_general_v2` — ✅ done 2026-12-22
 
-Prerequisite: `barlo-internal` T9 is complete with `status: tested` and the
-owner says go. Then follow §4 steps 2–5 for a new registry entry
-`barlo-general` (bump the existing entry to the v2 revision — the registry
-pins by revision, so old checkpoints stay retrievable) or a new
-`barlo-general-v2` id, whichever the owner chooses. Update `README.md` result
-tables and the HF model card. Do NOT start this task early.
+Result: internal T9 passed (confirmation + test, owner approved), and
+`barlo-general` was republished as v2 at HF rev `f4d79ca2…` (`barlo-blue`
+mirrored to the same weights; commit `4451c53`). The two confirmed routed
+specialists `barlo-plasma` and `barlo-erratic` were also published 2026-12-22
+at HF rev `268f06e5…` (commit `722c997`). README and model cards updated.
 
-### T3 — Commit the desktop's uncommitted workflow patches
+### T3 — Commit the desktop's uncommitted workflow patches — ✅ done
 
-In the desktop checkout of this repo (`C:\Users\nicho\DTU\barlo`): commit the
-modified `.github/workflows/publish-model.yml` (secret presence checks) and
-`models/README.md` (HF_TOKEN docs) with a clear message, push. (Also listed as
-T0 in `barlo-internal/PLAN.md` — do it once, in the desktop copy.)
+Commit `d9fa3ef` ("Check publish-workflow secrets and document HF_TOKEN
+requirement") is on `origin/main`.
 
-### T4 — Rewrite `docs/ROADMAP.md`
+### T4 — Rewrite `docs/ROADMAP.md` — ✅ done 2026-12-22
 
-New content must reflect reality:
-1. **Published:** general (~30–32% all-deck Gold), Green specialist (37.4%),
-   Blue = general.
-2. **Frontier:** general all-deck Gold fine-tune (`barlo_general_v2`
-   candidate, +2.9 pts on selection panel, pending confirmation) — the main
-   lever. **Per-deck specialists are no longer the plan** (measured: zoo
-   31.4–31.6% vs general FT 32.6% on the same panel).
-3. **Next levers in order:** Black/Plasma oversampling FT; deck_stats
-   observation; last-hand exact-play rescue wrapper (if it passes its valid
-   rerun); search/expert iteration (longer term); distillation of a single
-   model (only if it doesn't cost wins).
-4. Keep the seed-hygiene and Wilson-CI requirements; link the internal
-   registry and this file instead of duplicating numbers.
 Acceptance: ROADMAP contains no instruction that contradicts
-   `barlo-internal/PLAN.md` or its `EXPERIMENTS.md` ledger.
+`barlo-internal/PLAN.md` or its `EXPERIMENTS.md` ledger, and links the
+registries instead of duplicating raw result tables.
 
-### T5 — Add `CONTRACTS.md`
+Result: rewritten 2026-12-22 to cover the 5 published models, settled results
+(general FT frontier, routed specialists only with replicated fresh gains,
+negative families not to repeat), the ordered internal research queue
+(Black/Plasma oversampling, `deck_stats` obs with contract bump, deck-thin
+reward, last-hand rescue wrapper after all-15 valid rerun, longer-term
+search/expert iteration/distillation), and the seed-hygiene/Wilson-CI/evidence
+gate.
+
+### T5 — Add `CONTRACTS.md` (next)
 
 One page listing the six cross-repo contracts of §2 with their current
 versions, where each is defined (file paths in this repo / upstream commit),
