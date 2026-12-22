@@ -1,0 +1,203 @@
+{
+ "model": "weights/barlo_general_v2/model.pt",
+ "config": "weights/barlo_general_v2/config.json",
+ "stake": 8,
+ "seed_mode": "canonical",
+ "seed_base": 3000000000,
+ "episodes_per_deck": 500,
+ "tag": "",
+ "decks": [
+  {
+   "deck": "b_red",
+   "episodes": 500,
+   "wins": 187,
+   "win_rate": 0.374,
+   "win_ci95": [
+    0.33269999999487937,
+    0.41722133380143184
+   ],
+   "mean_ante": 6.414,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_red_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_blue",
+   "episodes": 500,
+   "wins": 264,
+   "win_rate": 0.528,
+   "win_ci95": [
+    0.48419577166421596,
+    0.5713772652699372
+   ],
+   "mean_ante": 7.18,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_blue_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_yellow",
+   "episodes": 500,
+   "wins": 263,
+   "win_rate": 0.526,
+   "win_ci95": [
+    0.4822016483694956,
+    0.5694018859265038
+   ],
+   "mean_ante": 7.246,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_yellow_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_green",
+   "episodes": 500,
+   "wins": 198,
+   "win_rate": 0.396,
+   "win_ci95": [
+    0.3540817035027573,
+    0.43950415931324566
+   ],
+   "mean_ante": 6.762,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_green_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_black",
+   "episodes": 500,
+   "wins": 63,
+   "win_rate": 0.126,
+   "win_ci95": [
+    0.09973528894537706,
+    0.15796771771986404
+   ],
+   "mean_ante": 4.39,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_black_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_magic",
+   "episodes": 500,
+   "wins": 214,
+   "win_rate": 0.428,
+   "win_ci95": [
+    0.38534175538940585,
+    0.4717561496370578
+   ],
+   "mean_ante": 6.634,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_magic_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_nebula",
+   "episodes": 500,
+   "wins": 142,
+   "win_rate": 0.284,
+   "win_ci95": [
+    0.2462377719556586,
+    0.32505594312373204
+   ],
+   "mean_ante": 5.88,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_nebula_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_ghost",
+   "episodes": 500,
+   "wins": 231,
+   "win_rate": 0.462,
+   "win_ci95": [
+    0.41875629515879303,
+    0.505823154716285
+   ],
+   "mean_ante": 6.866,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_ghost_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_abandoned",
+   "episodes": 500,
+   "wins": 191,
+   "win_rate": 0.382,
+   "win_ci95": [
+    0.3404646252341933,
+    0.4253347191147331
+   ],
+   "mean_ante": 6.63,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_abandoned_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_checkered",
+   "episodes": 500,
+   "wins": 192,
+   "win_rate": 0.384,
+   "win_ci95": [
+    0.34240767461779237,
+    0.4273611723692879
+   ],
+   "mean_ante": 6.884,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_checkered_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_zodiac",
+   "episodes": 500,
+   "wins": 211,
+   "win_rate": 0.422,
+   "win_ci95": [
+    0.37946637498097113,
+    0.4657230221310311
+   ],
+   "mean_ante": 6.334,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_zodiac_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_painted",
+   "episodes": 500,
+   "wins": 185,
+   "win_rate": 0.37,
+   "win_ci95": [
+    0.32882226377423945,
+    0.4131600647457642
+   ],
+   "mean_ante": 6.68,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_painted_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_anaglyph",
+   "episodes": 500,
+   "wins": 188,
+   "win_rate": 0.376,
+   "win_ci95": [
+    0.3346400158192325,
+    0.4192508206152326
+   ],
+   "mean_ante": 6.334,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_anaglyph_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_plasma",
+   "episodes": 500,
+   "wins": 114,
+   "win_rate": 0.228,
+   "win_ci95": [
+    0.19338176911500068,
+    0.26676587209608377
+   ],
+   "mean_ante": 6.488,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_plasma_canonical_3000000000_500.json"
+  },
+  {
+   "deck": "b_erratic",
+   "episodes": 500,
+   "wins": 165,
+   "win_rate": 0.33,
+   "win_ci95": [
+    0.2902178997291812,
+    0.3723743760277467
+   ],
+   "mean_ante": 6.196,
+   "artifact": "artifacts/audit/v2_confirm_v2_3b500/b_erratic_canonical_3000000000_500.json"
+  }
+ ],
+ "missing": [],
+ "pooled": {
+  "episodes": 7500,
+  "wins": 2808,
+  "win_rate": 0.3744,
+  "win_ci95": [
+   0.3635138971922364,
+   0.3854147002016522
+  ],
+  "mean_ante": 6.4612,
+  "n_decks": 15
+ }
+}

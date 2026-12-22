@@ -1,23 +1,25 @@
 # Barlo Blue
 
-Blue Deck, Gold Stake model. Same weights as Barlo General; no Blue-specific
-fine-tune yet (the generalist is already strong on Blue).
+Blue Deck, Gold Stake. **Same weights as Barlo General (v2)** — the all-decks
+Gold fine-tune soup (u450-u600) of the upstream Run95 generalist. No separate
+Blue specialist is published. Released 2026-12-22 (supersedes the previous
+Run95-base checkpoint, still retrievable at HF revision
+`6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a`).
 
-## Results
+## Blue results (greedy, no search, hidden cards masked)
 
-Greedy play, no search, hidden cards masked, stops at the ante-8 win.
+| panel | base run95 | barlo-blue (v2 == general v2) |
+|---|---:|---:|
+| 3B/500 canonical (paired) | 259/500 (51.8%) | 264/500 (52.8%) |
+| 18B/1000 canonical (test) | — | 544/1000 (54.4%, 95% CI 51.3–57.5%) |
 
-| panel | wins / games | win rate | 95% CI | mean ante |
-|---|---:|---:|---|---:|
-| unseen 2B/500 (canonical) | 246 / 500 | 49.2% | 44.8–53.6% | 7.07 |
-| unseen 3B/1000 (canonical) | 519 / 1000 | 51.9% | 48.8–55.0% | 7.15 |
-| combined | **765 / 1500** | **51.0%** | **48.5–53.5%** | — |
+Full 15-deck results and per-deck tables are in `models/barlo_general/CARD.md`
+(same weights). Earlier Blue verification of the Run95 base (2B/500 + 3B/1000
+= 51.0%) remains in git history of this card.
 
 ## Usage
 
 ```bash
 barlo download barlo-blue
-barlo play --model barlo-blue --deck blue --stake gold --seed 32000000
-barlo eval --model barlo-blue --deck b_blue --stake 8 \
-  --seed-mode canonical --seed-base 3000000000 --episodes 1000 --batch 250
+barlo play --model barlo-blue --deck blue --stake gold --seed 3000000000 --seed-mode canonical
 ```

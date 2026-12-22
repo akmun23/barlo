@@ -7,8 +7,8 @@ revision in `models/registry.json`. No binary weights are committed to git.
 | id | model | decks | stake | headline | card |
 |---|---|---|---|---|---|
 | `barlo-green` | Barlo Green | Green | Gold | 36.2% (181/500) canonical 32M/500; 37.1% (2965/8000) pooled unseen | [CARD](barlo_green/CARD.md) |
-| `barlo-blue` | Barlo Blue | Blue | Gold | 51.0% (765/1500, 95% CI 48.5–53.5%) fresh unseen | [CARD](barlo_blue/CARD.md) |
-| `barlo-general` | Barlo General | all 15 | Gold | ~32% average Gold (upstream panel); base for fine-tunes | [CARD](barlo_general/CARD.md) |
+| `barlo-blue` | Barlo Blue | Blue | Gold | 54.4% (544/1000) fresh 18B/1000; same weights as barlo-general v2 | [CARD](barlo_blue/CARD.md) |
+| `barlo-general` | Barlo General | all 15 | Gold | 37.4% (2808/7500) fresh 3B/500 vs 35.5% base (+1.89 pts, p=1.2e-4); 35.8% (5374/15000) fresh 18B/1000 | [CARD](barlo_general/CARD.md) |
 
 This directory keeps the small provenance files for each model (`CARD.md`,
 `config.json`, `metrics.json`, `train_config.yaml`, raw `results/*.json`).

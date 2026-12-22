@@ -6,12 +6,16 @@ chooses what to play, discard, buy or pick.
 ## Results
 
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
-Barlo General cells: 30 literal seeds per deck/stake (seed base 50000000).
-Fine-tuned models: verified fresh-seed panels (Barlo Blue 51.0%, 765/1500;
-Barlo Green 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen). N/A = no
+Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
+paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
+and **35.8% (5374/15000)** on a fresh 18B/1000 test panel (see
+`models/barlo_general/CARD.md`). Barlo Blue publishes the same weights.
+Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen. N/A = no
 fine-tuned model for that deck/stake yet.
 
-### Barlo General
+### Barlo General — previous Run95-base revision (v1)
+
+30 literal seeds per deck/stake (seed base 50000000):
 
 | Deck | White | Red | Green | Black | Blue | Purple | Orange | Gold |
 |---|---|---|---|---|---|---|---|---|
@@ -120,9 +124,10 @@ Batched evaluation runs ~100 games in ~20 s on a laptop GPU.
   embeddings, scalar value head.
 - Training: PPO on the [AnteZero](https://github.com/namecallfilter/antezero)
   simulator; greedy play at evaluation (no search, no hidden information).
-- Published models: `barlo-general` (all decks, Gold; base checkpoint),
-  `barlo-blue` (Blue, Gold; same weights as general), `barlo-green` (Green,
-  Gold fine-tune: 33M steps, soup of last 5 checkpoints).
+- Published models: `barlo-general` (all decks, Gold; all-decks fine-tune
+  released 2026-12-22, 600 updates, soup of last 4 checkpoints),
+  `barlo-blue` (Blue, Gold; same weights as general `v2`), `barlo-green`
+  (Green, Gold fine-tune: 33M steps, soup of last 5 checkpoints).
 
 ## Models
 

@@ -1,7 +1,10 @@
-# TEMPLATE: Blue/Gold specialist fine-tune initialized from models/barlo_blue/model.pt.
-# Uses the proven Green recipe (fixed lr 1e-5, 512x64, value_bins 0). Run from
-# .third_party/antezero/agent; adjust out_dir/init_from if paths differ.
-name: barlo_blue_ft
+# Training recipe used for barlo_general (v2 model, 2026-12-16):
+# all-15-decks Gold fine-tune from the upstream Run95 generalist.
+# Run: general_gold_ft3 (seed 0, 600 updates, 512 envs x 64 steps, lr 1e-5 fixed,
+# Muon+Adam, reward blinds + win_log). Published model = equal-weight soup of
+# the last four checkpoints ckpt_u00450, u00500, u00550, u00600.
+# Run from .third_party/antezero/agent; paths relative to repo root.
+name: barlo_general_ft
 out_dir: runs
 total_steps: 100000000
 save_every: 100
@@ -28,16 +31,13 @@ win_log: true
 reward_skip_deferred: true
 money_per_reward: 15.0
 
-# single Blue/Gold combo; all_stakes=true only so model_config.deck_emb=True
-# matches the run95 checkpoint architecture. combo_weights restricts games to
-# b_blue/8.
+# all 15 decks at Gold; all_stakes also enables deck_emb in model_config
+# (required to match the run95 checkpoint architecture).
 all_stakes: true
 stake_only: 8
-deck: b_blue
+deck: b_red
 stake: 8
 challenge: none
-combo_weights:
-  b_blue: [0, 0, 0, 0, 0, 0, 0, 1]
 
 # no start pool
 start_pool: pools/human_gold_v2_ante6
@@ -45,14 +45,14 @@ start_frac: 0.0
 start_frac_end: -1.0
 start_frac_anneal_updates: 0
 
-# model d384 x 8 matching run95 (scalar value head, value_bins=0)
+# model d384 x 8 matching run95 (scalar value head, value_bins=0; keep value_bins: 0)
 model: policy
 d_model: 384
 layers: 8
 heads: 12
 embed_from: data/text_embeddings_384_v2.pt
 embed_freeze_updates: 0
-init_from: ../../../../models/barlo_blue/model.pt
+init_from: ../../../../models/barlo_general/model.pt
 
 # PPO / optimizer: fixed low LR matching upstream +1.5-1.9 greedy setting
 lr: 1.0e-5

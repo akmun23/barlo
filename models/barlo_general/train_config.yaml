@@ -1,6 +1,9 @@
-# TEMPLATE: use from .third_party/antezero/agent; paths relative to repo root.
-# TEMPLATE: all-15-decks Gold continuation from models/barlo_general/model.pt.
-# Built from the Green specialist recipe; all_stakes + stake_only: 8 trains all 15 decks at Gold.
+# Training recipe used for barlo_general (v2 model, 2026-12-16):
+# all-15-decks Gold fine-tune from the upstream Run95 generalist.
+# Run: general_gold_ft3 (seed 0, 600 updates, 512 envs x 64 steps, lr 1e-5 fixed,
+# Muon+Adam, reward blinds + win_log). Published model = equal-weight soup of
+# the last four checkpoints ckpt_u00450, u00500, u00550, u00600.
+# Run from .third_party/antezero/agent; paths relative to repo root.
 name: barlo_general_ft
 out_dir: runs
 total_steps: 100000000

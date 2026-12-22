@@ -1,178 +1,83 @@
 {
-  "name": "barlo_general",
-  "description": "Upstream AnteZero Run95 generalist (all 15 decks at Gold stake), exported model-only.",
-  "model_file": "models/barlo_general/model.pt",
-  "model_sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
-  "model_bytes": 65694003,
-  "model_config": {
-    "arch": "policy",
-    "d_model": 384,
-    "layers": 8,
-    "heads": 12,
-    "deck_emb": true,
-    "value_bins": 0,
-    "value_range": [
-      -2.0,
-      78.0
-    ]
-  },
-  "params_millions": 16.41,
-  "provenance": {
-    "upstream_repo": "https://github.com/namecallfilter/antezero",
-    "branch": "run95-gcp",
-    "commit": "31184da",
-    "checkpoint_path": "checkpoints/barlo_d384_l8_u11900/",
-    "original_full_checkpoint_sha256": "06e896f762abe94dcbf8bad85b7185d5c6fdf93925c8b97548a7b44f7dd269a8",
-    "state": {
-      "update": 11900,
-      "steps": 779878400,
-      "games": 3708855,
-      "next_seed": 779881984
-    },
-    "export_notes": [
-      "Original full trainer ckpt (~133 MB, includes optimizer state) reassembled from two xz parts.",
-      "This published model.pt contains only the model state_dict (~65.7 MB) and a normalized model config.",
-      "glob_ctx.weight was zero-padded from 78 to 79 input columns to match current AnteZero master Policy; extra input is 0 outside reward_mode=best_score.",
-      "Export verified on Green literal 32M first 100 seeds: 34/100, identical to the original checkpoint."
-    ]
-  },
-  "upstream_reported_performance": {
-    "source": "upstream AnteZero master TODO.md / README.md; 8,010 fixed games across 15 decks at Gold stake, greedy, no search",
-    "greedy_win_rate_overall": 0.32,
-    "sampled_win_rate_overall": 0.268,
-    "greedy_by_deck_percent": {
-      "Blue": 54,
-      "Yellow": 48,
-      "Zodiac": 40,
-      "Ghost": 38,
-      "Checkered": 35,
-      "Magic": 32,
-      "Painted": 32,
-      "Red": 31,
-      "Green": 31,
-      "Abandoned": 31,
-      "Anaglyph": 30,
-      "Nebula": 26,
-      "Erratic": 26,
-      "Plasma": 16,
-      "Black": 10
-    }
-  },
-  "verified_evaluations": {
-    "note": "Greedy play, no search, endless_ante=8, config from models/barlo_general/config.json. Raw artifacts in results/.",
-    "literal_32m_500_green": {
-      "wins": 167,
-      "episodes": 500,
-      "win_rate": 0.334,
-      "wilson95": [
-        0.29406381245587715,
-        0.3764674685773583
-      ],
-      "mean_ante": 6.652,
-      "deck": "b_green",
-      "stake": 8,
-      "seed_base": 32000000,
-      "seed_mode": "numeric",
-      "artifact": "models/barlo_general/results/barlo_green_gold_32m_500.json"
-    },
-    "seen_900m_500_green": {
-      "wins": 178,
-      "episodes": 500,
-      "win_rate": 0.356,
-      "wilson95": [
-        0.3152745600260401,
-        0.398921250026887
-      ],
-      "mean_ante": 6.63,
-      "deck": "b_green",
-      "stake": 8,
-      "seed_base": 900000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_green_900m_500.json"
-    },
-    "unseen_2b_500_green": {
-      "wins": 162,
-      "episodes": 500,
-      "win_rate": 0.324,
-      "wilson95": [
-        0.2844552822318157,
-        0.3662284856106508
-      ],
-      "mean_ante": 6.45,
-      "deck": "b_green",
-      "stake": 8,
-      "seed_base": 2000000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_green_unseen_500.json"
-    },
-    "unseen_3b_500_green": {
-      "wins": 171,
-      "episodes": 500,
-      "win_rate": 0.342,
-      "wilson95": [
-        0.3017655066658599,
-        0.38464378491999074
-      ],
-      "mean_ante": 6.586,
-      "deck": "b_green",
-      "stake": 8,
-      "seed_base": 3000000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_green_unseen_3b_500.json"
-    },
-    "unseen_4b_500_green": {
-      "wins": 147,
-      "episodes": 500,
-      "win_rate": 0.294,
-      "wilson95": [
-        0.25575848743575685,
-        0.3353827408344027
-      ],
-      "mean_ante": 6.304,
-      "deck": "b_green",
-      "stake": 8,
-      "seed_base": 4000000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_green_unseen_4b_500.json"
-    },
-    "unseen_2b_500_blue": {
-      "wins": 246,
-      "episodes": 500,
-      "win_rate": 0.492,
-      "wilson95": [
-        0.44840780608924286,
-        0.535714183358142
-      ],
-      "mean_ante": 7.07,
-      "deck": "b_blue",
-      "stake": 8,
-      "seed_base": 2000000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_blue_unseen_500.json"
-    },
-    "unseen_3b_1000_blue": {
-      "wins": 519,
-      "episodes": 1000,
-      "win_rate": 0.519,
-      "wilson95": [
-        0.48801914625314236,
-        0.5498354369244066
-      ],
-      "mean_ante": 7.153,
-      "deck": "b_blue",
-      "stake": 8,
-      "seed_base": 3000000000,
-      "seed_mode": "canonical",
-      "artifact": "models/barlo_general/results/barlo_blue_unseen_1000.json"
-    },
-    "unseen_2b_500_plus_3b_1000_blue": {
-      "wins": 765,
-      "episodes": 1500,
-      "win_rate": 0.51,
-      "wilson95": [
-        0.4847,
-        0.5352
-      ]
-    }
-  }
+ "name": "barlo_general",
+ "description": "All-decks Gold-stake generalist: equal-weight soup (u450-u600) of a 600-update all-15-deck fine-tune of the upstream AnteZero Run95 generalist.",
+ "model_file": "models/barlo_general/model.pt",
+ "model_sha256": "11998a8b05fa8115669002e4b4f4db114fa973a4adec87a93e0cb25cde6976f3",
+ "model_bytes": 65706455,
+ "model_config": {
+  "arch": "policy",
+  "d_model": 384,
+  "layers": 8,
+  "heads": 12,
+  "deck_emb": true,
+  "value_bins": 0,
+  "value_range": [
+   -2.0,
+   78.0
+  ]
+ },
+ "params_millions": 16.41,
+ "provenance": {
+  "base_model": "upstream AnteZero Run95 u11900 (namecallfilter/antezero 31184da)",
+  "base_checkpoint_sha256": "ddcea581e8e5f03e1150ef31a2c5e93e0a8bbbcdffbd354bb0150b3a322c474b",
+  "train_run": "general_gold_ft3 (seed 0, 600 updates, 512 envs x 64 steps, lr 1e-5 fixed, Muon+Adam, reward blinds + win_log, Gold stake all 15 decks)",
+  "soup_components": [
+   "ckpt_u00450.pt",
+   "ckpt_u00500.pt",
+   "ckpt_u00550.pt",
+   "ckpt_u00600.pt"
+  ],
+  "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+  "train_seed_block": "seed=0 (VecEnv seeds 0+)",
+  "release": "2026-12-22; supersedes the previous Run95-base barlo-general (HF revision 6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a)"
+ },
+ "evaluation_protocol": "Greedy play, no search, hidden cards masked (obs_hide_face_down=true), endless_ante=8, max_steps=3000, stake 8 (Gold), canonical integer seed panels, fp32 eval (batch-invariant).",
+ "selection_14b300": {
+  "wins": 1468,
+  "episodes": 4500,
+  "win_rate": 0.32622222222222225,
+  "base_wins": 1339,
+  "paired_p": 1.9e-05,
+  "note": "selection panel (2026-12-16); 14/15 decks up"
+ },
+ "confirmation_3b500": {
+  "seed_base": 3000000000,
+  "episodes_per_deck": 500,
+  "base_wins": 2666,
+  "base_episodes": 7500,
+  "base_win_rate": 0.35546666666666665,
+  "v2_wins": 2808,
+  "v2_episodes": 7500,
+  "v2_win_rate": 0.3744,
+  "v2_wilson95": [
+   0.3635138971922364,
+   0.3854147002016522
+  ],
+  "v2_mean_ante": 6.4612,
+  "delta_wins": 142,
+  "delta_pts": 1.8933333333333358,
+  "mcnemar_p": 0.00011702781481008491,
+  "paired_mean_ante_delta": 0.12013333333333333,
+  "paired_mean_ante_se": 0.023148901160906142,
+  "artifacts": [
+   "models/barlo_general/results/confirm_3b500_base_summary.json",
+   "models/barlo_general/results/confirm_3b500_v2_summary.json",
+   "models/barlo_general/results/confirm_3b500_paired_stats.json"
+  ]
+ },
+ "test_18b1000": {
+  "seed_base": 18000000000,
+  "episodes_per_deck": 1000,
+  "wins": 5374,
+  "episodes": 15000,
+  "win_rate": 0.3582666666666667,
+  "wilson95": [
+   0.3506305375875977,
+   0.3659753721942424
+  ],
+  "mean_ante": 6.4164,
+  "artifacts": [
+   "models/barlo_general/results/test_18b1000_v2_summary.json"
+  ]
+ }
 }
