@@ -78,8 +78,11 @@ Cross-repo contracts that must never be broken silently (bump versions in
   local-import workaround.
 - **Known gaps (this repo's work list):** none open. `docs/ROADMAP.md` (T4),
   `CONTRACTS.md` (T5) and the quickstart/housekeeping check (T6) are done.
-  `barlo_replay.html` remains a tracked 1.5 MB generated root artifact for now
-  (intentionally kept per T6; move it only if it starts churning).
+  Cleanup: `uv.lock` removed (unused by bootstrap/CI), README result tables
+  replaced with links to model cards/registry, and CI now verifies the
+  committed registry signature against `models/registry.json.pub`.
+  `barlo_replay.html` is generated locally by `barlo watch` and is gitignored
+  (not tracked).
 - **Next model to publish:** none promoted. `barlo-general` v2,
   `barlo-plasma` and `barlo-erratic` were all published 2026-12-22. Further
   candidates come from the internal research queue (`barlo-internal/PLAN.md`
@@ -181,14 +184,18 @@ simulator layout (all 18 groups).
 
 ### T6 — Minor housekeeping — ✅ done 2026-12-22
 
-- `barlo_replay.html` (1.5 MB generated artifact committed at root): kept as-is
-  for now (referenced by the README quickstart); move it to a GitHub release
-  asset or `docs/` in a follow-up only if it churns. Not regenerated.
+- `barlo_replay.html` is generated locally by `barlo watch` and gitignored (it
+  is not tracked in git).
 - Verified `README.md` quickstart against `scripts/bootstrap.py`, the setup/
   wrapper scripts, CLI defaults (`barlo-green` download; Green/Gold/seed
   32000000) and the wheels matrix; documented the `curl` (Linux/macOS) and
   PowerShell (Windows) requirement when `uv` is missing in README.md and
   docs/REPRODUCING.md.
+- Cleanup pass: removed unused `uv.lock`; replaced the duplicated/outdated
+  README result tables with links to `models/`; documented
+  `scripts/all_decks_eval.py` and `scripts/bench_inference.py` in
+  `docs/REPRODUCING.md`; fixed stale doc references; added a test that verifies
+  `models/registry.json.minisig` against `models/registry.json.pub`.
 
 ## 6. Definition of done (for this repo)
 

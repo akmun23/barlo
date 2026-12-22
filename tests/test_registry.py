@@ -69,3 +69,17 @@ def test_registry_files_exist():
         assert (root / item["card"]).is_file(), name
         assert (root / item["metrics"]).is_file(), name
         assert (root / item["config"]).is_file(), name
+
+
+def test_committed_registry_signature_verifies():
+    from barlo.models.signing import public_key_base64_from_document, verify_signature
+
+    root = reg.find_repo_root()
+    assert root is not None
+    models_dir = root / "models"
+    message = (models_dir / "registry.json").read_bytes()
+    signature = (models_dir / "registry.json.minisig").read_text(encoding="utf-8")
+    public_key = public_key_base64_from_document(
+        (models_dir / "registry.json.pub").read_text(encoding="utf-8")
+    )
+    verify_signature(message, signature, public_key)

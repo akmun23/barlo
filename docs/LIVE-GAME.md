@@ -28,7 +28,7 @@ upstream bot/mod path is Windows; Lovely + Steamodded), and a GPU is
 recommended. The simulator is pinned to Balatro 1.0.1o; Balatro 1.1 support is
 not guaranteed.
 
-## Path forward (see `docs/ROADMAP.md`)
+## Path forward
 
 1. **Autoplay port (main work item):**
    - reuse upstream `mod/` (Lua) + `antezero_bridge` (state dump, RPC);

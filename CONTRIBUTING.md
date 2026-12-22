@@ -32,9 +32,10 @@ Pure-package tests (registry, decoder, replay HTML) run in either environment.
   information, `endless_ante=8`, `obs_hide_face_down=true` for published
   numbers; if a variant changes any of these, label it clearly and don't mix
   its results with canonical numbers.
-- **Branding:** the published models are called **Barlo** (`barlo-green`,
-  `barlo-blue`, `barlo-general`). Upstream AnteZero is credited in
-  `THIRD_PARTY_NOTICES.md` and as the simulator/architecture dependency.
+- **Branding:** the published models are called **Barlo** (`barlo-general`,
+  `barlo-blue`, `barlo-green`, `barlo-plasma`, `barlo-erratic`). Upstream
+  AnteZero is credited in `THIRD_PARTY_NOTICES.md` and as the
+  simulator/architecture dependency.
 - Keep changes consistent with the existing style: small focused modules,
   stdlib-first where reasonable (the downloader uses `urllib` + `hashlib`),
   type hints on new code.
@@ -60,8 +61,9 @@ Pure-package tests (registry, decoder, replay HTML) run in either environment.
 6. Verify: `barlo models`, `barlo download <name>`, `barlo doctor`, and
    `.venv-azm/bin/python scripts/eval_master_canonical.py --model <name> ...`
    on a small panel; confirm the SHA check passes.
-7. Update the results table in `README.md`, add the model row to
-   `models/README.md`, and open a PR using the checklist above.
+7. Add the model row to `models/README.md` and update `README.md` results
+   highlights if the headline changed, then open a PR using the checklist
+   above.
 
 ## Bugs / security
 

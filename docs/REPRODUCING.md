@@ -91,6 +91,22 @@ The deployable evaluator for a single deck is
 
 This writes per-cell JSONs plus `summary.json` / `summary.md`.
 
+To evaluate all 15 decks on one seed panel (single stake, e.g. Gold) and
+aggregate into `summary.json` / `summary.md`:
+
+```bash
+.venv-azm/bin/python scripts/all_decks_eval.py \
+  --model barlo-general --config models/barlo_general/config.json \
+  --episodes 500 --seed-base 2000000000 --seed-mode canonical --batch 250 \
+  --out-dir /tmp/barlo_all_decks
+```
+
+Measure single-decision policy latency (forward pass + card picker):
+
+```bash
+.venv-azm/bin/python scripts/bench_inference.py --model barlo-green --device cpu
+```
+
 ## 4. Fine-tuning recipe (Barlo Green)
 
 `models/barlo_green/train_config.yaml` is the exact Green/Gold recipe:
@@ -129,7 +145,7 @@ same panels you used for selection and report it as held-out.
 See `models/README.md` for the 4-step runbook. In short: evaluate on fresh
 unseen seeds, write `CARD.md` + `metrics.json`, upload `model.pt` to the HF
 repo, update `models/registry.json` (`revision`, `sha256`, `bytes`), update
-the result table in `README.md`, and open a PR. No code changes are required
+the model row in `models/README.md`, and open a PR. No code changes are required
 for a weight swap.
 
 ## 6. Live game

@@ -8,59 +8,16 @@ chooses what to play, discard, buy or pick.
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
 Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
 paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
-and **35.8% (5374/15000)** on a fresh 18B/1000 test panel (see
-`models/barlo_general/CARD.md`). Barlo Blue publishes the same weights.
-Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000 unseen. Routed
-specialists: Barlo Plasma 24.3% (243/1000) fresh vs 18.4% base (+5.9 pts,
-p=1e-5); Barlo Erratic 29.2% (380/1300) vs 26.2% base (+3.0 pts, p=.010; fresh
-3B+15B +1.5 pts). N/A = no fine-tuned model for that deck/stake yet.
+and **35.8% (5374/15000)** on a fresh 18B/1000 test panel. Barlo Blue publishes
+the same weights. Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000
+unseen. Routed specialists: Barlo Plasma 24.3% (243/1000) fresh vs 18.4% base
+(+5.9 pts, p=1e-5); Barlo Erratic 29.2% (380/1300) vs 26.2% base (+3.0 pts,
+p=.010; fresh 3B+15B +1.5 pts).
 
-### Barlo General — previous Run95-base revision (v1)
-
-30 literal seeds per deck/stake (seed base 50000000):
-
-| Deck | White | Red | Green | Black | Blue | Purple | Orange | Gold |
-|---|---|---|---|---|---|---|---|---|
-| Red | 97% | 90% | 77% | 63% | 67% | 30% | 37% | 20% |
-| Blue | 90% | 93% | 83% | 83% | 70% | 50% | 50% | 43% |
-| Yellow | 97% | 93% | 87% | 80% | 83% | 50% | 60% | 47% |
-| Green | 97% | 90% | 80% | 73% | 67% | 20% | 20% | 27% |
-| Black | 80% | 73% | 40% | 33% | 17% | 13% | 0% | 13% |
-| Magic | 93% | 83% | 70% | 73% | 63% | 43% | 37% | 37% |
-| Nebula | 83% | 80% | 53% | 50% | 43% | 23% | 27% | 23% |
-| Ghost | 93% | 90% | 83% | 80% | 77% | 43% | 47% | 37% |
-| Abandoned | 100% | 93% | 60% | 67% | 50% | 43% | 27% | 23% |
-| Checkered | 97% | 97% | 87% | 73% | 67% | 50% | 47% | 27% |
-| Zodiac | 100% | 100% | 83% | 73% | 53% | 50% | 40% | 33% |
-| Painted | 97% | 87% | 77% | 70% | 60% | 43% | 23% | 20% |
-| Anaglyph | 97% | 83% | 67% | 63% | 43% | 40% | 37% | 33% |
-| Plasma | 97% | 97% | 67% | 60% | 60% | 27% | 20% | 10% |
-| Erratic | 93% | 90% | 67% | 70% | 40% | 27% | 27% | 17% |
-| **All decks** | 94% | 89% | 72% | 68% | 57% | 37% | 33% | 27% |
-
-### Fine-tuned models
-
-| Deck | White | Red | Green | Black | Blue | Purple | Orange | Gold |
-|---|---|---|---|---|---|---|---|---|
-| Red | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Blue | N/A | N/A | N/A | N/A | N/A | N/A | N/A | 51% |
-| Yellow | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Green | N/A | N/A | N/A | N/A | N/A | N/A | N/A | 36% |
-| Black | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Magic | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Nebula | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Ghost | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Abandoned | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Checkered | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Zodiac | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Painted | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Anaglyph | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Plasma | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| Erratic | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
-| **All decks** | — | — | — | — | — | — | — | — |
-
-Barlo Blue is currently the same weights as Barlo General; Barlo Green is the
-Green/Gold fine-tune.
+Per-model cards, evaluation tables and raw result JSONs are in
+[`models/`](models/) (see [`models/README.md`](models/README.md) for the
+registry overview). The signed model list, pinned revisions and hashes are in
+[`models/registry.json`](models/registry.json).
 
 ## Quickstart
 

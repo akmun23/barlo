@@ -65,7 +65,7 @@ it.
    regular files) against locally computed hashes, then regenerates the entry's
    v1.1 fields and signs `models/registry.json`. Any HF mismatch aborts before
    the registry is changed.
-4. Optionally update the results tables in `README.md`.
+4. Update the model row in this file and optionally the results highlights in `README.md`.
 
 The loader verifies `sha256` and `bytes` after download, so a stale cache or a
 mismatched revision fails loudly instead of silently loading the wrong model.
