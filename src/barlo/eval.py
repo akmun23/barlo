@@ -14,12 +14,21 @@ Examples:
 from __future__ import annotations
 
 import argparse
+import copy
+import hashlib
 import json
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
+from .models.contracts import (
+    BASELINE_CONTRACT,
+    ContractError,
+    ensure_supported_contract,
+    validate_manifest,
+)
 from .models.registry import resolve_name
 
 DEFAULTS = {
@@ -50,19 +59,38 @@ def wilson(w: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
     return max(0.0, c - h), min(1.0, c + h)
 
 
-def _resolve_model(model: str, config: str | None) -> tuple[Path, Path | None]:
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _resolve_model(model: str, config: str | None) -> tuple[Path, Path | None, dict[str, Any], str]:
     p = Path(model).expanduser()
     if p.exists():
         if p.is_dir():
             p = p / "model.pt" if (p / "model.pt").exists() else p / "ckpt.pt"
+        manifest_path = p.parent / "model.json"
+        if manifest_path.is_file():
+            try:
+                contract = validate_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError, ContractError) as exc:
+                raise ContractError(f"{manifest_path}: {exc}") from exc
+        else:
+            contract = copy.deepcopy(BASELINE_CONTRACT)
+        ensure_supported_contract(contract)
         cfg = Path(config) if config else (p.parent / "config.json")
-        return p, cfg if cfg.exists() else None
-    from .models.registry import download_model, read_card_path
+        return p, cfg if cfg.exists() else None, contract, _sha256_file(p)
+    from .models.registry import download_model, get_entry, read_card_path
 
     name = resolve_name(model)
+    entry = get_entry(name)
+    ensure_supported_contract(entry.contract)
     path = download_model(name)
     cfg = Path(config) if config else read_card_path(name, "config")
-    return path, cfg if cfg and cfg.exists() else None
+    return path, cfg if cfg and cfg.exists() else None, entry.contract, entry.sha256
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -94,7 +122,7 @@ def main(argv: list[str] | None = None) -> None:
 
     args.deck = normalize_deck(args.deck)
     args.stake = normalize_stake(args.stake)
-    model_path, cfg_path = _resolve_model(args.model, args.config)
+    model_path, cfg_path, model_contract, model_sha256 = _resolve_model(args.model, args.config)
     cfg = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path else {}
     opts_src = {**DEFAULTS, **cfg}
     opts_src["endless_ante"] = 8
@@ -167,6 +195,8 @@ def main(argv: list[str] | None = None) -> None:
         lo, hi = wilson(wins, n)
         out = {
             "model": str(model_path),
+            "model_sha256": model_sha256,
+            "contract": model_contract,
             "deck": args.deck,
             "stake": args.stake,
             "seed_base": args.seed_base,
@@ -259,6 +289,8 @@ def main(argv: list[str] | None = None) -> None:
     lo, hi = wilson(wins, n)
     out = {
         "model": str(model_path),
+        "model_sha256": model_sha256,
+        "contract": model_contract,
         "deck": args.deck,
         "stake": args.stake,
         "seed_base": args.seed_base,

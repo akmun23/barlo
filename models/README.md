@@ -60,11 +60,14 @@ it.
    python scripts/publish_model.py --model-id barlo-green --export-dir build/model \
      --min-client-version 0.1.0
    ```
-   The publish step uploads `model.safetensors` + `model.json` to HF in one
+   The publish step validates the exported `model.json` contract and full
+   tensor manifest, checks `format`/`min_client_version` against the
+   released-client compatibility table (refusing a model requiring an
+   unreleased client), uploads `model.safetensors` + `model.json` to HF in one
    commit, verifies the HF tree (`lfs.oid`/size for LFS files, git blob oid for
    regular files) against locally computed hashes, then regenerates the entry's
-   v1.1 fields and signs `models/registry.json`. Any HF mismatch aborts before
-   the registry is changed.
+   v1.1 fields and signs `models/registry.json`. Any contract or HF mismatch
+   aborts before upload/registry change.
 4. Update the model row in this file and optionally the results highlights in `README.md`.
 
 The loader verifies `sha256` and `bytes` after download, so a stale cache or a
@@ -80,10 +83,11 @@ Before publishing any model, apply the model/client compatibility protocol in
   released clients support MUST use a new `format` and/or a higher
   `min_client_version` (shipped clients only enforce those gates) and MUST NOT
   be published until a supporting client release is available.
-- New `model.json`/registry metadata (`arch`, `obs_schema`, `action_schema`,
-  `env_schema`, required/optional features, state) must be populated and
-  validated by the export/publish pipeline; never silently change observation
-  layout or action semantics. A model that requires data an old client cannot
+- New `model.json`/registry `contract` metadata (`arch` id/version,
+  `obs_schema`, `action_schema`, `env_schema`, `sim_commit`, runtime,
+  required/optional features, state) must be populated and validated by the
+  export/publish pipeline; never silently change observation layout or action
+  semantics. A model that requires data an old client cannot
   encode (e.g. `last_tarot_planet`) or emits an action it cannot decode must be
   rejected by old clients, not run with padded/truncated input.
 - Newer clients must either support old models via versioned encoders/decoders
@@ -103,6 +107,12 @@ Entries that clients can download include, in addition to the `.pt` metadata:
 - `model_json_file`, `model_json_sha256`, `model_json_bytes`
 - `format` (`barlo-safetensors-v1`)
 - `min_client_version`
+- `contract`: the model/client compatibility block (`obs_schema`,
+  `action_schema`, `env_schema`, `sim_commit`, `arch`, `runtime`, `state`,
+  `required_features`, `optional_features`) mirrored from `model.json` and
+  validated by the publish pipeline (`CONTRACTS.md` §Model/client
+  compatibility protocol). Legacy v1 entries without `contract` normalize to
+  the v1 baseline.
 
 Older v1 entries without these fields remain valid for the Python loader but
 are shown as unavailable in `barlo-client` until published again.

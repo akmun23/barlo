@@ -17,11 +17,21 @@ client never needs Python or torch at runtime).
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 from pathlib import Path
 
-FORMAT = "barlo-safetensors-v1"
+from barlo.models.contracts import (
+    BASELINE_CONTRACT,
+    FORMAT_V1,
+    ContractError,
+    validate_manifest,
+    validate_policy_config,
+    validate_safetensors_manifest,
+)
+
+FORMAT = FORMAT_V1
 
 
 def sha256_file(path: Path) -> str:
@@ -32,7 +42,13 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def export(model_pt: Path, out_dir: Path, model_id: str | None = None, source_name: str | None = None) -> None:
+def export(
+    model_pt: Path,
+    out_dir: Path,
+    model_id: str | None = None,
+    source_name: str | None = None,
+    min_client_version: str = "0.1.0",
+) -> None:
     import torch
     from safetensors.torch import save_file
 
@@ -42,8 +58,10 @@ def export(model_pt: Path, out_dir: Path, model_id: str | None = None, source_na
     state = checkpoint["model"]
     config = dict(checkpoint["config"])
     config["value_range"] = list(config.get("value_range", (-2.0, 78.0)))
-    if config.get("value_bins", 0) != 0:
-        raise SystemExit("only scalar value heads (value_bins=0) are supported by the client")
+    try:
+        validate_policy_config(config)
+    except ContractError as exc:
+        raise SystemExit(f"{model_pt}: {exc}") from exc
 
     tensors = {}
     for name, tensor in state.items():
@@ -58,6 +76,8 @@ def export(model_pt: Path, out_dir: Path, model_id: str | None = None, source_na
 
     manifest = {
         "format": FORMAT,
+        "min_client_version": min_client_version,
+        "contract": copy.deepcopy(BASELINE_CONTRACT),
         "arch": config.get("arch", "policy"),
         "config": config,
         "source": {
@@ -77,6 +97,12 @@ def export(model_pt: Path, out_dir: Path, model_id: str | None = None, source_na
     }
     if model_id:
         manifest["model_id"] = model_id
+    try:
+        validate_manifest(manifest)
+        validate_safetensors_manifest(safetensors_path, manifest["tensors"])
+    except ContractError as exc:
+        safetensors_path.unlink(missing_ok=True)
+        raise SystemExit(f"{model_pt}: exported manifest failed validation: {exc}") from exc
     (out_dir / "model.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8", newline="\n")
     print(f"wrote {safetensors_path} ({manifest['safetensors']['bytes']} bytes, sha256 {manifest['safetensors']['sha256']})")
     print(f"wrote {out_dir / 'model.json'} ({len(tensors)} tensors)")
@@ -88,9 +114,14 @@ def main() -> None:
     ap.add_argument("--out", type=Path, default=None)
     ap.add_argument("--model-id", default=None)
     ap.add_argument("--source-name", default=None, help="override source .pt path/name recorded in model.json")
+    ap.add_argument(
+        "--min-client-version",
+        default="0.1.0",
+        help="minimum released barlo-client version supporting this contract (CONTRACTS.md)",
+    )
     args = ap.parse_args()
     out = args.out if args.out else args.model_pt.parent
-    export(args.model_pt, out, args.model_id, args.source_name)
+    export(args.model_pt, out, args.model_id, args.source_name, args.min_client_version)
 
 
 if __name__ == "__main__":

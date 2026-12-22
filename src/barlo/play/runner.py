@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..models.contracts import (
+    BASELINE_CONTRACT,
+    ContractError,
+    ensure_supported_contract,
+    validate_manifest,
+)
 from ..models.registry import download_model, get_entry, read_card_path, resolve_name
 from .decoder import decode_action, decode_state, split_obs
 
@@ -95,17 +102,27 @@ def _require_sim() -> None:
         ) from exc
 
 
-def resolve_model_path(model_ref: str) -> tuple[Path, str, Path | None]:
-    """Return (local weight path, display id, optional config path)."""
+def resolve_model_path(model_ref: str) -> tuple[Path, str, Path | None, dict[str, Any]]:
+    """Return (local weight path, display id, optional config path, contract)."""
     p = Path(model_ref).expanduser()
     if p.exists():
+        manifest_path = (p if p.is_dir() else p.parent) / "model.json"
+        if manifest_path.is_file():
+            try:
+                contract = validate_manifest(json.loads(manifest_path.read_text(encoding="utf-8")))
+            except (OSError, json.JSONDecodeError, ContractError) as exc:
+                raise ContractError(f"{manifest_path}: {exc}") from exc
+        else:
+            contract = copy.deepcopy(BASELINE_CONTRACT)
+        ensure_supported_contract(contract)
         cfg = p.parent / "config.json" if p.is_file() else None
-        return p, p.name, cfg if cfg and cfg.is_file() else None
+        return p, p.name, cfg if cfg and cfg.is_file() else None, contract
     name = resolve_name(model_ref)
     entry = get_entry(name)
+    ensure_supported_contract(entry.contract)
     path = download_model(name)
     cfg = read_card_path(name, "config")
-    return path, entry.id, cfg
+    return path, entry.id, cfg, entry.contract
 
 
 def env_options(config_path: Path | None) -> dict[str, Any]:
@@ -168,7 +185,7 @@ def run_game(
 
     deck_key = normalize_deck(deck)
     stake_num = normalize_stake(stake)
-    model_path, model_id, cfg_path = resolve_model_path(str(model_ref))
+    model_path, model_id, cfg_path, model_contract = resolve_model_path(str(model_ref))
     opts = env_options(cfg_path)
     env = BalatroEnv(**opts)
     env.set_deck(deck_key, stake_num)
@@ -211,6 +228,7 @@ def run_game(
         "format": "barlo-replay-v1",
         "model": model_id,
         "model_config": model_cfg,
+        "model_contract": model_contract,
         "deck": deck_key,
         "stake": stake_num,
         "seed": str(seed),

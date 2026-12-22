@@ -91,6 +91,15 @@ No agent may publish a model requiring an unreleased client or bypass
   carries the v1.1 safetensors/model.json fields for all 5 models and
   `barlo-client` was verified to download and load them without the
   local-import workaround.
+- **Compatibility protocol enforced (2026-12-22):** v1 contract identifiers,
+  the manifest/registry `contract` block and the released-client table live in
+  `CONTRACTS.md` + `src/barlo/models/contracts.py`. The exporter emits and
+  validates the manifest/tensor list; the publish gate validates the manifest
+  and refuses models requiring an unreleased/unsupported client; registry,
+  CLI/play/eval validate the contract and eval/play outputs record it; all 5
+  model entries/cards/metrics carry the v1 baseline contract and the registry
+  is re-signed. Still required for a future v2 contract: client support first,
+  then format/`min_client_version` bump and publish (see `CONTRACTS.md`).
 - **Known gaps (this repo's work list):** none open. `docs/ROADMAP.md` (T4),
   `CONTRACTS.md` (T5) and the quickstart/housekeeping check (T6) are done.
   Cleanup: `uv.lock` removed (unused by bootstrap/CI), README result tables
@@ -212,10 +221,34 @@ simulator layout (all 18 groups).
   `docs/REPRODUCING.md`; fixed stale doc references; added a test that verifies
   `models/registry.json.minisig` against `models/registry.json.pub`.
 
+### T7 — Model/client compatibility protocol enforcement — ✅ done 2026-12-22
+
+Implemented the public-repo side of `CONTRACTS.md` §Model/client compatibility
+protocol (no model contract change; all published models remain v1 baseline):
+- `CONTRACTS.md`: concrete v1 contract identifiers, manifest/registry
+  `contract` block, legacy v1 normalization, format bump rule and released
+  client compatibility table (`0.1.0`).
+- `src/barlo/models/contracts.py`: single source of truth for identifiers,
+  released-client support table, manifest/registry validation, release gate,
+  policy-v1 config check and stdlib safetensors header/manifest validation.
+- Exporter/publisher: `scripts/export_inference.py` emits and validates the
+  full manifest (`contract`, `min_client_version`, tensor list);
+  `publishing.py`/`publish_model.py`/workflow validate manifest + tensors +
+  released-client compatibility before upload and mirror `contract` into the
+  registry; workflow passes `min_client_version` to export.
+- Registry/CLI/eval/play: `registry.py` exposes contract/format/safetensors
+  fields and validates entries; `download/play/eval` fail closed on unsupported
+  contracts; `barlo eval` outputs record `model_sha256` + `contract`; eval
+  summary scripts carry contract/sha; model cards/metrics/registry entries
+  backfilled with the v1 baseline contract and registry re-signed.
+- Tests: `tests/test_contracts.py` + publish refusal/mismatch tests + registry
+  signature/contract assertions. Docs (`ARCHITECTURE`, `REPRODUCING`,
+  `CONTRIBUTING`, `models/README`, `PLAN`) updated.
+
 ## 6. Definition of done (for this repo)
 
-- `models/registry.json` v1 carries client-ready fields for every model and is
-  always minisign-signed before merge.
+- `models/registry.json` v1 carries client-ready fields and the compatibility
+  `contract` block for every model and is always minisign-signed before merge.
 - Every registry change is traceable to JSON eval evidence produced in
   `barlo-internal` (paths recorded in the model's `metrics.json`).
 - `PLAN.md` (this file) + `CONTRACTS.md` + `ROADMAP.md` are the only planning

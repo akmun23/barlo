@@ -16,6 +16,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .contracts import ensure_supported_contract, validate_registry_entry
+
 
 @dataclass(frozen=True)
 class ModelEntry:
@@ -34,6 +36,15 @@ class ModelEntry:
     config: str = ""
     metrics: str = ""
     headline: str = ""
+    safetensors_file: str = ""
+    safetensors_sha256: str = ""
+    safetensors_bytes: int = 0
+    model_json_file: str = ""
+    model_json_sha256: str = ""
+    model_json_bytes: int = 0
+    format: str = ""
+    min_client_version: str = ""
+    contract: dict[str, Any] = field(default_factory=dict)
 
     @property
     def url(self) -> str:
@@ -75,6 +86,7 @@ def _entries() -> dict[str, ModelEntry]:
     hf_repo = raw["hf_repo"]
     entries: dict[str, ModelEntry] = {}
     for name, item in raw["models"].items():
+        contract = validate_registry_entry(item, model_id=name)
         entries[name] = ModelEntry(
             id=name,
             hf_repo=item.get("hf_repo", hf_repo),
@@ -91,6 +103,15 @@ def _entries() -> dict[str, ModelEntry]:
             config=item.get("config", ""),
             metrics=item.get("metrics", ""),
             headline=item.get("headline", ""),
+            safetensors_file=item.get("safetensors_file", ""),
+            safetensors_sha256=item.get("safetensors_sha256", ""),
+            safetensors_bytes=int(item.get("safetensors_bytes", 0)),
+            model_json_file=item.get("model_json_file", ""),
+            model_json_sha256=item.get("model_json_sha256", ""),
+            model_json_bytes=int(item.get("model_json_bytes", 0)),
+            format=item.get("format", ""),
+            min_client_version=item.get("min_client_version", ""),
+            contract=contract,
         )
     return entries
 
@@ -115,6 +136,11 @@ def resolve_name(name: str) -> str:
 
 def get_entry(name: str) -> ModelEntry:
     return _entries()[resolve_name(name)]
+
+
+def validate_entry_supported(entry: ModelEntry) -> None:
+    """Fail closed when the local runner cannot execute the entry's contract."""
+    ensure_supported_contract(entry.contract)
 
 
 def cache_dir() -> Path:
@@ -177,6 +203,7 @@ def _confirm_download(entry: ModelEntry) -> bool:
 def download_model(name: str, *, quiet: bool = False, assume_yes: bool = False) -> Path:
     """Download (if needed) and verify a registered model; returns its path."""
     entry = get_entry(name)
+    ensure_supported_contract(entry.contract)
     path = resolve_cache_path(entry)
     if path.is_file():
         try:

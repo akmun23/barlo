@@ -162,8 +162,11 @@ def main() -> None:
             results.append(res)
 
     ok = [r for r in results if "error" not in r]
+    first = ok[0] if ok else {}
     summary = {
         "model": args.model,
+        "model_sha256": first.get("model_sha256"),
+        "contract": first.get("contract"),
         "episodes_per_cell": args.episodes,
         "seed_base": args.seed_base,
         "seed_mode": "numeric",

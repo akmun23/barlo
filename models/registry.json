@@ -3,7 +3,7 @@
   "hf_repo": "nickzltk/barlo",
   "models": {
     "barlo-green": {
-      "display_name": "Barlo Green \u2014 Green Deck / Gold Stake",
+      "display_name": "Barlo Green — Green Deck / Gold Stake",
       "description": "Green/Gold specialist: equal-weight soup of fine-tune checkpoints u600-u1000.",
       "file": "barlo_green/model.pt",
       "revision": "6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a",
@@ -27,11 +27,27 @@
       "model_json_sha256": "4b30d13220de9d45309b8593887c00c88c59464d9ba4e8cf254d0d72572def1b",
       "model_json_bytes": 16305,
       "format": "barlo-safetensors-v1",
-      "min_client_version": "0.1.0"
+      "min_client_version": "0.1.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 1
+        },
+        "runtime": "candle-policy-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      }
     },
     "barlo-blue": {
-      "display_name": "Barlo Blue \u2014 Blue Deck / Gold Stake",
-      "description": "Blue/Gold model \u2014 same weights as barlo-general (v2, all-decks Gold fine-tune); no separate Blue specialist published.",
+      "display_name": "Barlo Blue — Blue Deck / Gold Stake",
+      "description": "Blue/Gold model — same weights as barlo-general (v2, all-decks Gold fine-tune); no separate Blue specialist published.",
       "file": "barlo_blue/model.pt",
       "revision": "f4d79ca21096e8697b096090e6de2840ed638af0",
       "sha256": "11998a8b05fa8115669002e4b4f4db114fa973a4adec87a93e0cb25cde6976f3",
@@ -54,10 +70,26 @@
       "model_json_sha256": "d0bdbb291814b86cd6c1b098947f66818deeeaebe5e5dcb6608e55e2e783c1ba",
       "model_json_bytes": 16292,
       "format": "barlo-safetensors-v1",
-      "min_client_version": "0.1.0"
+      "min_client_version": "0.1.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 1
+        },
+        "runtime": "candle-policy-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      }
     },
     "barlo-general": {
-      "display_name": "Barlo General \u2014 all 15 decks / Gold Stake",
+      "display_name": "Barlo General — all 15 decks / Gold Stake",
       "description": "All-decks Gold fine-tune (soup u450-u600 of general_gold_ft3) of the upstream AnteZero Run95 generalist; all 15 decks at Gold stake.",
       "file": "barlo_general/model.pt",
       "revision": "f4d79ca21096e8697b096090e6de2840ed638af0",
@@ -79,10 +111,26 @@
       "model_json_sha256": "7e61461d47074f663832f51d605790ca2446a62ba729e01687cde020aad77987",
       "model_json_bytes": 16295,
       "format": "barlo-safetensors-v1",
-      "min_client_version": "0.1.0"
+      "min_client_version": "0.1.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 1
+        },
+        "runtime": "candle-policy-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      }
     },
     "barlo-plasma": {
-      "display_name": "Barlo Plasma \u2014 Plasma Deck / Gold Stake",
+      "display_name": "Barlo Plasma — Plasma Deck / Gold Stake",
       "description": "Plasma/Gold specialist: equal-weight soup of fine-tune checkpoints u550-u700.",
       "file": "barlo_plasma/model.pt",
       "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
@@ -106,10 +154,26 @@
       "model_json_sha256": "a8de5192159ca4798cafeafdef600fed5872dfe6a3ee8cd612f76d8100cb64e6",
       "model_json_bytes": 16293,
       "format": "barlo-safetensors-v1",
-      "min_client_version": "0.1.0"
+      "min_client_version": "0.1.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 1
+        },
+        "runtime": "candle-policy-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      }
     },
     "barlo-erratic": {
-      "display_name": "Barlo Erratic \u2014 Erratic Deck / Gold Stake",
+      "display_name": "Barlo Erratic — Erratic Deck / Gold Stake",
       "description": "Erratic/Gold specialist: equal-weight soup of fine-tune checkpoints u450-u600.",
       "file": "barlo_erratic/model.pt",
       "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
@@ -133,7 +197,23 @@
       "model_json_sha256": "21bb0c13ff56cbad33134ed06912055eacf4961183c7deaeaf2607a2d65a3ea9",
       "model_json_bytes": 16294,
       "format": "barlo-safetensors-v1",
-      "min_client_version": "0.1.0"
+      "min_client_version": "0.1.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 1
+        },
+        "runtime": "candle-policy-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      }
     }
   }
 }

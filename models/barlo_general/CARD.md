@@ -10,6 +10,10 @@ retrievable at HF revision `6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a`).
 Greedy play, no search, hidden cards masked, stops at the ante-8 win; canonical
 integer seed panels, stake 8 (Gold), fp32 eval.
 
+Contract: obs `barlo-obs-v1`, actions `barlo-actions-v1`, env `barlo-env-v1`,
+sim `4475dadc…`, arch `policy/1`, runtime `candle-policy-v1`, format
+`barlo-safetensors-v1`, min client `0.1.0`.
+
 ## Confirmation panel — 3B/500 per deck (7,500 games), paired
 
 Base = previous Run95 generalist (`barlo-general` v1). Same 500 seeds per deck.

@@ -119,7 +119,10 @@ observation schema, action id, architecture, or changed legality rules.
   model publish. Full rules and compatibility matrix:
   [`CONTRACTS.md`](CONTRACTS.md) §Model/client compatibility protocol.
 - Do not publish a model requiring an unreleased client. Publish tooling and
-  review must enforce this gate alongside hashes/signatures/eval evidence.
+  review must enforce this gate alongside hashes/signatures/eval evidence;
+  the contract identifiers, released-client table and validation live in
+  `src/barlo/models/contracts.py` and are enforced by the exporter, publish
+  pipeline, registry/CLI/eval tooling and CI tests.
 
 ## Repo layout
 

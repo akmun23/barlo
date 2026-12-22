@@ -96,21 +96,28 @@ artifacts per revision alongside the `.pt` checkpoint on the Hugging Face Hub
 repo `nickzltk/barlo`:
 
 - `model.safetensors` — float32 tensors with the exact torch state-dict names.
-- `model.json` — manifest with `format: "barlo-safetensors-v1"`, `model_id`,
-  `arch`, `config` (including `value_range`), `source` (`.pt` file name,
-  sha256, bytes), `safetensors` (file, sha256, bytes) and `tensors` (name →
-  shape/dtype). The client caps `model.json` at 2 MiB and checks its format,
-  config object and `safetensors` hash/bytes against the downloaded weights.
+- `model.json` — manifest with `format: "barlo-safetensors-v1"`,
+  `min_client_version`, `contract` (obs/action/env schema, simulator commit,
+  arch id/version, runtime, state, required/optional features), legacy
+  top-level `arch`, `config` (including `value_range`), `source` (`.pt` file
+  name, sha256, bytes), `safetensors` (file, sha256, bytes) and `tensors`
+  (name → shape/dtype). The client caps `model.json` at 2 MiB and checks its
+  format, config object, contract and `safetensors` hash/bytes against the
+  downloaded weights. Exact identifiers and compatibility rules:
+  `CONTRACTS.md` §Model/client compatibility protocol and
+  `src/barlo/models/contracts.py`.
 
 `scripts/export_inference.py` performs the conversion (requires `torch`,
-`numpy`, `safetensors`). `scripts/publish_model.py` uploads both files in one
-Hugging Face commit, queries
+`numpy`, `safetensors`) and validates the generated manifest/tensor list.
+`scripts/publish_model.py` validates the manifest contract, tensor list and
+released-client compatibility before uploading both files in one Hugging Face
+commit, queries
 `https://huggingface.co/api/models/<repo>/tree/<rev>?recursive=true` and
 asserts each file's size and content hash (`lfs.oid` for LFS files, git blob
 oid for regular files) before generating the registry entry's v1.1 fields
-(`safetensors_*`, `model_json_*`, `format`, `min_client_version`) and updating
-`models/registry.json`. Hashes are only ever computed from the exported bytes,
-never typed by hand.
+(`safetensors_*`, `model_json_*`, `format`, `min_client_version`, `contract`)
+and updating `models/registry.json`. Hashes are only ever computed from the
+exported bytes, never typed by hand.
 
 ### Registry integrity
 

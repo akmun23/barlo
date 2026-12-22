@@ -125,12 +125,17 @@ def main() -> None:
 
     rows = []
     missing = []
+    model_sha256 = None
+    contract = None
     for deck in decks:
         out_path = out_dir / f"{deck}_{args.seed_mode}_{args.seed_base}_{args.episodes}.json"
         if not out_path.exists():
             missing.append(deck)
             continue
         data = json.loads(out_path.read_text(encoding="utf-8"))
+        if model_sha256 is None:
+            model_sha256 = data.get("model_sha256")
+            contract = data.get("contract")
         n = int(data.get("episodes", 0))
         w = int(data.get("wins", 0))
         lo, hi = wilson(w, n)
@@ -151,6 +156,8 @@ def main() -> None:
     lo, hi = wilson(total_w, total_n)
     summary = {
         "model": args.model,
+        "model_sha256": model_sha256,
+        "contract": contract,
         "config": args.config,
         "stake": args.stake,
         "seed_mode": args.seed_mode,

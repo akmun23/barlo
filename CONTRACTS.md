@@ -98,18 +98,96 @@ New manifest fields are ignored by old clients. Therefore:
   feature is required and gates the model. Never make a model treat garbage or
   silently dropped data as valid input.
 
-### Formal manifest/registry fields to add before the first breaking model
+### Formal manifest/registry fields
 
 `model.json` (and mirrored/validated by the registry entry and publish
-pipeline):
+pipeline) carries a declarative `contract` block in addition to `format`,
+`min_client_version`, `config` and the full `tensors` manifest:
 
-- `format` (packaging/tensor naming; bump on breaking changes),
-- `arch: {"id", "version"}`, `runtime` (e.g. safetensors arch module or graph),
-- `obs_schema`, `action_schema`, `env_schema` (or simulator commit),
-- `state` contract for stateful models (stateless/state I/O/reset),
-- `required_features` / `optional_features`,
-- `config` + full `tensors` manifest (name, shape, dtype),
-- existing `min_client_version` requirement.
+- `format` — packaging/tensor naming and the shipped-client gate; bump on any
+  breaking model-contract change (e.g. `barlo-safetensors-v2`),
+- `min_client_version` — minimum released `barlo-client` version; must be in
+  the released-client compatibility table below,
+- `contract`:
+  - `obs_schema`, `action_schema`, `env_schema` — schema version strings,
+  - `sim_commit` — pinned simulator commit the model was trained/evaluated on,
+  - `arch: {"id", "version"}` — architecture family and version,
+  - `runtime` — inference runtime contract (e.g. `candle-policy-v1`),
+  - `state` — state contract (`{"kind": "stateless"}` or explicit state I/O/reset),
+  - `required_features` / `optional_features` — feature-name lists,
+- `config` + full `tensors` manifest (name, shape, dtype).
+
+**v1 baseline values** (authoritative constants in
+`src/barlo/models/contracts.py`):
+
+| field | v1 value |
+|---|---|
+| `format` | `barlo-safetensors-v1` |
+| `obs_schema` | `barlo-obs-v1` |
+| `action_schema` | `barlo-actions-v1` |
+| `env_schema` | `barlo-env-v1` |
+| `sim_commit` | `4475dadcdebca50653143f1a6d8185f82c69ddc3` |
+| `arch` | `{"id": "policy", "version": 1}` |
+| `runtime` | `candle-policy-v1` |
+| `state` | `{"kind": "stateless"}` |
+| `required_features` / `optional_features` | `[]` |
+
+Example `model.json` (new exports):
+
+```json
+{
+  "format": "barlo-safetensors-v1",
+  "min_client_version": "0.1.0",
+  "contract": {
+    "obs_schema": "barlo-obs-v1",
+    "action_schema": "barlo-actions-v1",
+    "env_schema": "barlo-env-v1",
+    "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+    "arch": {"id": "policy", "version": 1},
+    "runtime": "candle-policy-v1",
+    "state": {"kind": "stateless"},
+    "required_features": [],
+    "optional_features": []
+  },
+  "arch": "policy",
+  "config": {"arch": "policy", "d_model": 384, "layers": 8, "heads": 12, "deck_emb": true, "value_bins": 0, "value_range": [-2.0, 78.0]},
+  "source": {"file": "barlo_green/model.pt", "sha256": "…", "bytes": 65704913},
+  "safetensors": {"file": "model.safetensors", "sha256": "…", "bytes": 65672880},
+  "tensors": {"readout": {"shape": [384], "dtype": "float32"}},
+  "model_id": "barlo-green"
+}
+```
+
+Registry entries mirror the same `contract` object plus `format` and
+`min_client_version`; the publish pipeline validates the exported manifest and
+writes these fields from the manifest (never hand-typed). The legacy top-level
+`arch` string in `model.json` is retained for v1 compatibility; `contract.arch`
+is authoritative.
+
+**Legacy v1 manifests/entries** published before this block existed
+(`format: "barlo-safetensors-v1"` with no `contract`) normalize to the v1
+baseline contract above. Any format other than `barlo-safetensors-v1` MUST
+carry an explicit, valid `contract` block. `barlo-safetensors-v1` only accepts
+the baseline contract; a changed schema/arch/feature MUST bump `format` (and
+normally `min_client_version`). Policy v1 currently accepts only the shipped
+client's architecture config (`d_model=384`, `layers=8`, `heads=12`,
+`deck_emb=true`, `value_bins=0`); smaller/newer variants wait for config-driven
+client support and a new contract.
+
+**Released-client compatibility table** (mirrored in
+`src/barlo/models/contracts.py`; update with every client release):
+
+| client | formats | obs | action | env | arch | runtime | state | features |
+|---|---|---|---|---|---|---|---|---|
+| `0.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
+
+The publish pipeline refuses a model unless `min_client_version` is a released
+client in this table and that client supports the model's format, schemas,
+sim commit, arch, runtime, state and required/optional features. For any
+non-baseline contract, the model must fail an already-shipped gate: either use
+a format not supported by old clients (e.g. `barlo-safetensors-v2`) or set
+`min_client_version` strictly above every released client that supports
+`barlo-safetensors-v1`. Never rely only on new `contract` fields.
 
 The client advertises its supported formats/architectures/schemas/features,
 filters incompatible models before download, and dispatches by these fields.
@@ -154,7 +232,7 @@ as a mere "new model" drop.
 | C1 | Observation schema | **v1** — 8,282 floats in 18 groups (+ 44-float selection vector) | upstream commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`, `sim/src/balatro/obs.rs`; `docs/ARCHITECTURE.md` §Observation |
 | C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
 | C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
-| C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{registry,publishing,signing}.py` |
+| C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields + `contract` block); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{contracts,registry,publishing,signing}.py` |
 | C5 | Simulator version | pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`** | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
 | C6 | Model artifact format | **v1** — `model.pt` + `model.safetensors` (`barlo-safetensors-v1`) + `model.json` | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
 
@@ -275,8 +353,9 @@ challenges, which are not simulated.
 - **Entry fields (v1.1, additive optional):** `safetensors_file`,
   `safetensors_sha256`, `safetensors_bytes`, `model_json_file`,
   `model_json_sha256`, `model_json_bytes`, `format`,
-  `min_client_version`. Old v1 entries without these remain parseable by the
-  Python loader but are unavailable in `barlo-client`.
+  `min_client_version`, `contract` (the compatibility block defined in
+  §Model/client compatibility protocol). Old v1 entries without these remain
+  parseable by the Python loader but are unavailable in `barlo-client`.
 - **Signature/trust:**
   - `registry.json.minisig` is a Minisign prehashed Ed25519 signature over the
     exact bytes of `models/registry.json` (trusted comment format
@@ -335,9 +414,11 @@ challenges, which are not simulated.
     its format, config object and `safetensors` hash/bytes against the
     downloaded weights.
 - **Registry linkage:** `safetensors_file/sha256/bytes`,
-  `model_json_file/sha256/bytes`, `format`, `min_client_version`; hashes are
-  computed from the exported bytes (never hand-typed) and verified against the
-  HF tree API before the registry is updated and signed.
+  `model_json_file/sha256/bytes`, `format`, `min_client_version`, `contract`;
+  hashes are computed from the exported bytes (never hand-typed), the
+  manifest/tensor list and released-client compatibility are validated, and
+  files are verified against the HF tree API before the registry is updated
+  and signed.
 - **Change impact:** any change to file names, manifest fields, tensor
   naming/dtypes, or the format string requires a new format version string,
   exporter + publish-pipeline updates, a client release supporting it, and a
@@ -349,3 +430,4 @@ challenges, which are not simulated.
 |---|---|---|---|---|
 | 2026-12-22 | C1–C6 | baseline | Initial canonical `CONTRACTS.md` capturing the current six contracts (T5). | `barlo` T5 commit; internal pinned sim `4475dadc…`. |
 | 2026-12-22 | C1–C6 | protocol | Added the non-negotiable model/client compatibility protocol (strict schema/arch gating, fail-closed validation, release ordering, future manifest fields). | Docs-only; no schema/runtime change yet. |
+| 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |

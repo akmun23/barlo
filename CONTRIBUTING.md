@@ -49,15 +49,20 @@ Pure-package tests (registry, decoder, replay HTML) run in either environment.
    - for a per-deck model: at least 1000 fresh unseen games on its deck;
    - for a generalist: run `scripts/sweep_all_decks_stakes.py` across all 15
      decks (Gold or all stakes) with >= 50–100 games per cell.
-3. Create `models/<name>/` with `CARD.md` (what it is, provenance, table of
-   panels, how to continue training), `config.json`, `metrics.json` (hashes,
-   seed hygiene, raw artifacts), `train_config.yaml`, and `results/*.json`.
+3. Create `models/<name>/` with `CARD.md` (what it is, provenance, contract,
+   table of panels, how to continue training), `config.json`, `metrics.json`
+   (hashes, contract block, seed hygiene, raw artifacts), `train_config.yaml`,
+   and `results/*.json`.
 4. Upload the weight file:
    `hf upload nickzltk/barlo <path/to/model.pt> <name>/model.pt`
    and note the new commit revision (`curl -sL https://huggingface.co/api/models/nickzltk/barlo | jq .sha`).
 5. Update (or add) the entry in `models/registry.json`: `file`, `revision`,
    `sha256`, `bytes`, `decks`, `stakes`, `headline`, `card`, `config`,
-   `metrics`.
+   `metrics`; publish through `publish-model.yml` (or
+   `scripts/publish_model.py`) so `safetensors_*`, `model_json_*`, `format`,
+   `min_client_version` and `contract` are generated and validated from the
+   exported manifest. A changed contract (obs/action/env schema, arch, runtime,
+   required feature) requires a `CONTRACTS.md` bump and client support first.
 6. Verify: `barlo models`, `barlo download <name>`, `barlo doctor`, and
    `.venv-azm/bin/python scripts/eval_master_canonical.py --model <name> ...`
    on a small panel; confirm the SHA check passes.

@@ -25,9 +25,17 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from .contracts import (
+    FORMAT_V1,
+    ContractError,
+    normalize_contract,
+    validate_for_release,
+    validate_manifest,
+    validate_safetensors_manifest,
+)
 from .signing import public_key_base64, sign_bytes, verify_signature
 
-SAFETENSORS_FORMAT = "barlo-safetensors-v1"
+SAFETENSORS_FORMAT = FORMAT_V1
 DEFAULT_MIN_CLIENT_VERSION = "0.1.0"
 HF_API_ROOT = "https://huggingface.co/api/models"
 
@@ -204,13 +212,19 @@ def build_registry_entry(
     pt_artifact: Artifact | None = None,
     min_client_version: str = DEFAULT_MIN_CLIENT_VERSION,
     format: str = SAFETENSORS_FORMAT,
+    contract: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Build a v1.1 registry entry using only computed artifact metadata."""
+    """Build a registry entry using only computed artifact and manifest metadata."""
     for name, artifact in (("safetensors", safetensors), ("model_json", model_json)):
         if len(artifact.sha256) != 64 or any(c not in "0123456789abcdef" for c in artifact.sha256.lower()):
             raise PublishError(f"{name} artifact has an invalid sha256")
         if artifact.size <= 0:
             raise PublishError(f"{name} artifact has no bytes")
+    try:
+        normalized_contract = normalize_contract(contract, format=format)
+        validate_for_release(normalized_contract, format=format, min_client_version=min_client_version)
+    except ContractError as exc:
+        raise PublishError(f"compatibility gate: {exc}") from exc
     entry = dict(existing)
     entry["revision"] = revision
     if pt_artifact is not None:
@@ -228,6 +242,7 @@ def build_registry_entry(
     entry["model_json_bytes"] = model_json.size
     entry["format"] = format
     entry["min_client_version"] = min_client_version
+    entry["contract"] = normalized_contract
     return entry
 
 
@@ -247,8 +262,8 @@ def validate_export(
     export_dir: Path,
     existing: dict[str, Any],
     pt_file: Path | None = None,
-) -> tuple[Artifact, Artifact, Artifact | None]:
-    """Validate exported files and return safetensors, model.json and optional .pt artifacts."""
+) -> tuple[Artifact, Artifact, Artifact | None, dict[str, Any], dict[str, Any]]:
+    """Validate exported files and return artifacts, manifest and normalized contract."""
     export_dir = Path(export_dir)
     model_dir = posixpath.dirname(str(existing.get("file", "")).replace("\\", "/"))
     if not model_dir:
@@ -261,10 +276,11 @@ def validate_export(
         manifest = json.loads(model_json_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as exc:
         raise PublishError(f"cannot parse exported model.json: {exc}") from exc
-    if manifest.get("format") != SAFETENSORS_FORMAT:
-        raise PublishError(f"model.json format is {manifest.get('format')!r}, expected {SAFETENSORS_FORMAT!r}")
-    if not isinstance(manifest.get("config"), dict):
-        raise PublishError("model.json has no config object")
+    try:
+        contract = validate_manifest(manifest)
+        validate_safetensors_manifest(safetensors_path, manifest.get("tensors"))
+    except ContractError as exc:
+        raise PublishError(f"invalid exported manifest: {exc}") from exc
     st = manifest.get("safetensors") or {}
     if st.get("sha256") != safetensors.sha256 or int(st.get("bytes", -1)) != safetensors.size:
         raise PublishError("model.json safetensors metadata does not match model.safetensors")
@@ -276,7 +292,7 @@ def validate_export(
         source = manifest.get("source") or {}
         if source.get("sha256") != pt_artifact.sha256 or int(source.get("bytes", -1)) != pt_artifact.size:
             raise PublishError("model.json source metadata does not match the .pt checkpoint")
-    return safetensors, model_json, pt_artifact
+    return safetensors, model_json, pt_artifact, manifest, contract
 
 
 def publish_exported_model(
@@ -302,7 +318,17 @@ def publish_exported_model(
     hf_repo = existing.get("hf_repo") or registry.get("hf_repo")
     if not hf_repo:
         raise PublishError("registry has no hf_repo")
-    safetensors, model_json, pt_artifact = validate_export(export_dir, existing, pt_file)
+    safetensors, model_json, pt_artifact, manifest, contract = validate_export(export_dir, existing, pt_file)
+    manifest_min = manifest.get("min_client_version")
+    if manifest_min is not None and manifest_min != min_client_version:
+        raise PublishError(
+            f"model.json min_client_version {manifest_min!r} does not match publish request "
+            f"{min_client_version!r}"
+        )
+    try:
+        validate_for_release(contract, format=manifest["format"], min_client_version=min_client_version)
+    except ContractError as exc:
+        raise PublishError(f"compatibility gate: {exc}") from exc
     if token is None:
         import os
 
@@ -327,6 +353,8 @@ def publish_exported_model(
         model_json=model_json,
         pt_artifact=pt_artifact,
         min_client_version=min_client_version,
+        format=manifest["format"],
+        contract=contract,
     )
     update_registry_file(registry_path, model_id, entry)
     registry_bytes = registry_path.read_bytes()

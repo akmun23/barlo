@@ -30,7 +30,7 @@ def main() -> None:
 
     from barlo.play.runner import env_options, load_policy_for_env, resolve_model_path
 
-    path, model_id, cfg_path = resolve_model_path(args.model)
+    path, model_id, cfg_path, contract = resolve_model_path(args.model)
     env = BalatroEnv(**env_options(cfg_path))
     env.set_deck("b_green", 8)
     obs, info = env.reset(options={"seed_str": "32000000"})
@@ -63,7 +63,7 @@ def main() -> None:
         if dev.type == "cuda":
             torch.cuda.synchronize()
         times.append((time.perf_counter() - t0) * 1000.0)
-    print(f"model={model_id} device={dev} iters={args.iters}")
+    print(f"model={model_id} device={dev} iters={args.iters} contract={contract['obs_schema']}/{contract['action_schema']}/{contract['env_schema']} sim={contract['sim_commit'][:12]}")
     print(f"median={statistics.median(times):.2f} ms  mean={statistics.mean(times):.2f} ms  p95={sorted(times)[int(0.95 * len(times)) - 1]:.2f} ms")
 
 

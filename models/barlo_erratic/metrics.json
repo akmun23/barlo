@@ -16,6 +16,22 @@
    78.0
   ]
  },
+ "contract": {
+  "obs_schema": "barlo-obs-v1",
+  "action_schema": "barlo-actions-v1",
+  "env_schema": "barlo-env-v1",
+  "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+  "arch": {
+   "id": "policy",
+   "version": 1
+  },
+  "runtime": "candle-policy-v1",
+  "state": {
+   "kind": "stateless"
+  },
+  "required_features": [],
+  "optional_features": []
+ },
  "params_millions": 16.41,
  "provenance": {
   "base_model": "upstream AnteZero Run95 u11900 (namecallfilter/antezero 31184da)",

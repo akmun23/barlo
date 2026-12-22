@@ -6,6 +6,10 @@ Blue specialist is published. Released 2026-12-22 (supersedes the previous
 Run95-base checkpoint, still retrievable at HF revision
 `6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a`).
 
+Contract: obs `barlo-obs-v1`, actions `barlo-actions-v1`, env `barlo-env-v1`,
+sim `4475dadc…`, arch `policy/1`, runtime `candle-policy-v1`, format
+`barlo-safetensors-v1`, min client `0.1.0`.
+
 ## Blue results (greedy, no search, hidden cards masked)
 
 | panel | base run95 | barlo-blue (v2 == general v2) |

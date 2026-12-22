@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
+from barlo.models.contracts import BASELINE_CONTRACT
 from barlo.models.publishing import (
     PublishError,
     artifact_for,
@@ -26,17 +28,34 @@ from barlo.models.signing import (
 )
 
 
+def _safetensors_bytes(header: dict) -> bytes:
+    raw = json.dumps(header, separators=(",", ":")).encode("utf-8")
+    return struct.pack("<Q", len(raw)) + raw + b"\x00\x00\x00\x00"
+
+
 def _write_export(tmp_path: Path, pt_bytes: bytes = b"checkpoint-weights") -> tuple[Path, dict]:
     export_dir = tmp_path / "export"
     export_dir.mkdir(parents=True)
     pt_path = tmp_path / "checkpoint.pt"
     pt_path.write_bytes(pt_bytes)
     safetensors_path = export_dir / "model.safetensors"
-    safetensors_path.write_bytes(b"fake-safetensors-weights")
+    safetensors_path.write_bytes(
+        _safetensors_bytes({"w": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}})
+    )
     manifest = {
         "format": "barlo-safetensors-v1",
+        "min_client_version": "0.1.0",
+        "contract": dict(BASELINE_CONTRACT),
         "arch": "policy",
-        "config": {"d_model": 384},
+        "config": {
+            "arch": "policy",
+            "d_model": 384,
+            "layers": 8,
+            "heads": 12,
+            "deck_emb": True,
+            "value_bins": 0,
+            "value_range": [-2.0, 78.0],
+        },
         "model_id": "barlo-green",
         "source": {
             "file": "barlo_green/model.pt",
@@ -193,6 +212,7 @@ def test_publish_flow_updates_registry_and_signs(tmp_path: Path):
     assert entry["model_json_bytes"] == mj_artifact.size
     assert entry["format"] == "barlo-safetensors-v1"
     assert entry["min_client_version"] == "0.1.0"
+    assert entry["contract"] == BASELINE_CONTRACT
     # Other model entries are untouched.
     assert registry["models"]["barlo-blue"]["revision"] == "keep"
     sig_path = tmp_path / "registry.json.minisig"
@@ -253,3 +273,109 @@ def test_build_registry_entry_requires_complete_pt_metadata(tmp_path: Path):
     assert entry["revision"] == "rev"
     assert entry["safetensors_sha256"] == hashlib.sha256((export_dir / "model.safetensors").read_bytes()).hexdigest()
     assert entry["model_json_sha256"] == hashlib.sha256((export_dir / "model.json").read_bytes()).hexdigest()
+    assert entry["contract"] == BASELINE_CONTRACT
+
+
+def test_publish_refuses_unreleased_client_before_upload(tmp_path: Path):
+    model_id = "barlo-green"
+    export_dir, manifest = _write_export(tmp_path)
+    manifest["min_client_version"] = "9.9.9"
+    (export_dir / "model.json").write_text(json.dumps(manifest), encoding="utf-8")
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "hf_repo": "nickzltk/barlo",
+                "models": {
+                    model_id: {"file": "barlo_green/model.pt", "revision": "old", "sha256": "a" * 64, "bytes": 1}
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    calls = []
+
+    class FakeApi:
+        def create_commit(self, **kwargs):
+            calls.append(kwargs)
+            return SimpleNamespace(oid="newcommit")
+
+    with pytest.raises(PublishError, match="compatibility gate"):
+        publish_exported_model(
+            registry_path,
+            model_id,
+            export_dir,
+            api=FakeApi(),
+            tree=_mock_tree(export_dir / "model.safetensors", export_dir / "model.json"),
+            signing_key=generate_private_key(),
+            min_client_version="9.9.9",
+        )
+    assert calls == []
+    assert json.loads(registry_path.read_text(encoding="utf-8"))["models"][model_id]["revision"] == "old"
+
+
+def test_publish_refuses_contract_change_under_v1_format(tmp_path: Path):
+    export_dir, manifest = _write_export(tmp_path)
+    manifest["contract"]["obs_schema"] = "barlo-obs-v2"
+    (export_dir / "model.json").write_text(json.dumps(manifest), encoding="utf-8")
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "hf_repo": "nickzltk/barlo",
+                "models": {
+                    "barlo-green": {
+                        "file": "barlo_green/model.pt",
+                        "revision": "old",
+                        "sha256": "a" * 64,
+                        "bytes": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(PublishError, match="invalid exported manifest"):
+        publish_exported_model(
+            registry_path,
+            "barlo-green",
+            export_dir,
+            api=SimpleNamespace(),
+            tree=[],
+            signing_key=generate_private_key(),
+        )
+
+
+def test_publish_refuses_tensor_manifest_mismatch(tmp_path: Path):
+    export_dir, manifest = _write_export(tmp_path)
+    manifest["tensors"]["w"]["shape"] = [2]
+    (export_dir / "model.json").write_text(json.dumps(manifest), encoding="utf-8")
+    registry_path = tmp_path / "registry.json"
+    registry_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "hf_repo": "nickzltk/barlo",
+                "models": {
+                    "barlo-green": {
+                        "file": "barlo_green/model.pt",
+                        "revision": "old",
+                        "sha256": "a" * 64,
+                        "bytes": 1,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(PublishError, match="invalid exported manifest"):
+        publish_exported_model(
+            registry_path,
+            "barlo-green",
+            export_dir,
+            api=SimpleNamespace(),
+            tree=[],
+            signing_key=generate_private_key(),
+        )

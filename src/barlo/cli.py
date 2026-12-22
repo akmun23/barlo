@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 from . import __version__
+from .models.contracts import ContractError
 from .models.registry import (
     cache_dir,
     download_model,
@@ -116,7 +117,10 @@ def _cmd_doctor(_args: argparse.Namespace) -> None:
 def _cmd_eval(argv: list[str]) -> None:
     from .eval import main as eval_main
 
-    eval_main(argv)
+    try:
+        eval_main(argv)
+    except ContractError as exc:
+        raise SystemExit(f"error: {exc}") from exc
 
 
 def _add_play_args(p: argparse.ArgumentParser) -> None:
@@ -177,7 +181,10 @@ def main(argv: list[str] | None = None) -> None:
     p.set_defaults(func=lambda a: _cmd_eval(a.args))
 
     args = ap.parse_args(argv)
-    args.func(args)
+    try:
+        args.func(args)
+    except ContractError as exc:
+        raise SystemExit(f"error: {exc}") from exc
 
 
 if __name__ == "__main__":

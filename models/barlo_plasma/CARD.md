@@ -9,6 +9,10 @@ Greedy play, no search, hidden cards masked, stops at the ante-8 win; canonical
 integer seed panels, stake 8 (Gold), paired against the Run95 generalist on the
 same seeds.
 
+Contract: obs `barlo-obs-v1`, actions `barlo-actions-v1`, env `barlo-env-v1`,
+sim `4475dadc…`, arch `policy/1`, runtime `candle-policy-v1`, format
+`barlo-safetensors-v1`, min client `0.1.0`.
+
 | panel | base run95 | barlo-plasma | delta | McNemar p |
 |---|---:|---:|---:|---:|
 | 14B/300 (selection) | 53/300 (17.7%) | 58/300 (19.3%) | +5 (+1.7 pts) | 0.551 |

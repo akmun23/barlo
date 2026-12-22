@@ -143,10 +143,16 @@ same panels you used for selection and report it as held-out.
 ## 5. Publishing a better model
 
 See `models/README.md` for the 4-step runbook. In short: evaluate on fresh
-unseen seeds, write `CARD.md` + `metrics.json`, upload `model.pt` to the HF
-repo, update `models/registry.json` (`revision`, `sha256`, `bytes`), update
-the model row in `models/README.md`, and open a PR. No code changes are required
-for a weight swap.
+unseen seeds (eval JSONs now record `model_sha256` and the `contract`), write
+`CARD.md` + `metrics.json` including the contract block, upload `model.pt` to
+the HF repo, update `models/registry.json` (`revision`, `sha256`, `bytes`),
+update the model row in `models/README.md`, and open a PR. Publish through the
+workflow (or `scripts/publish_model.py` with `--min-client-version`) so the
+manifest contract, tensor list and released-client compatibility gate are
+validated; a changed obs/action/env schema, architecture or required feature
+needs a `CONTRACTS.md` bump and client support first
+(`CONTRACTS.md` §Model/client compatibility protocol). No code changes are
+required for a same-contract weight swap.
 
 ## 6. Live game
 

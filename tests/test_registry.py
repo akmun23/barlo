@@ -10,6 +10,8 @@ from barlo.models import registry as reg
 
 
 def test_registry_entries_valid():
+    from barlo.models.contracts import BASELINE_CONTRACT
+
     raw = reg.load_registry()
     assert raw["version"] == 1
     assert raw["hf_repo"] == "nickzltk/barlo"
@@ -21,6 +23,13 @@ def test_registry_entries_valid():
         assert e.bytes > 60_000_000
         assert e.file.endswith(".pt")
         assert "nickzltk/barlo" in e.url and e.revision in e.url
+        assert e.format == "barlo-safetensors-v1"
+        assert e.min_client_version == "0.1.0"
+        assert e.contract == BASELINE_CONTRACT
+        assert len(e.safetensors_sha256) == 64
+        assert e.safetensors_bytes > 0
+        assert len(e.model_json_sha256) == 64
+        assert e.model_json_bytes > 0
 
 
 def test_resolve_alias():

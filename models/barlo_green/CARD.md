@@ -4,6 +4,10 @@ Green Deck, Gold Stake model. Fine-tuned from Barlo General on Green/Gold only;
 the weights are an equal-weight average (soup) of the last five fine-tune
 checkpoints (`u600`–`u1000`).
 
+Contract: obs `barlo-obs-v1`, actions `barlo-actions-v1`, env `barlo-env-v1`,
+sim `4475dadc…`, arch `policy/1`, runtime `candle-policy-v1`, format
+`barlo-safetensors-v1`, min client `0.1.0`.
+
 ## Results
 
 Greedy play, no search, hidden cards masked, stops at the ante-8 win.

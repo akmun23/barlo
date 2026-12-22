@@ -101,6 +101,7 @@ jobs:
       - name: Export model.safetensors + model.json
         env:
           MODEL_ID: ${{ steps.meta.outputs.model_id }}
+          MIN_CLIENT_VERSION: ${{ steps.meta.outputs.min_client_version }}
         run: |
           uv run --no-sync python - <<'PY'
           import json, os, subprocess, sys
@@ -118,6 +119,8 @@ jobs:
                   model_id,
                   "--source-name",
                   entry["file"],
+                  "--min-client-version",
+                  os.environ["MIN_CLIENT_VERSION"],
               ],
               check=True,
           )
