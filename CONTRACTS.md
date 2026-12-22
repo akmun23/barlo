@@ -32,6 +32,121 @@ file and coordinating `barlo-internal` and `barlo-client` before merging.**
 - Backward-compatible additions still get a version entry (a minor bump, e.g.
   v1 → v1.1); breaking or semantic changes are a major bump.
 
+## Model/client compatibility protocol (non-negotiable)
+
+The red line: **a client must never run a model whose contract it does not
+fully understand, and a model must never silently receive a different
+observation/action/environment than it was trained on.** A faulty or
+misleading recommendation is worse than a clear "update required" message.
+
+### Compatibility matrix
+
+| Client vs model | Rule |
+|---|---|
+| **Old client + new model** | Cannot be made reliably forward-compatible for new required inputs, new actions, or changed legality/semantics. The old client must **reject the model before download/load** and show an update prompt. |
+| **New client + old model** | Must either run it through the old declared schema/encoder/simulator/decoder (versioned backward support, parity-tested) or explicitly refuse it. Never reinterpret an old model under new semantics. |
+| **Same schema, new config** | Allowed only when the client is config-driven for that `arch` (e.g. smaller `d_model`/`layers`/`heads`), validates all tensor shapes/config, and parity tests cover the variant. |
+| **New obs/action/env schema or architecture** | Contract bump + new/updated model manifest + client support released **first**; old clients gate via already-shipped checks; only then publish the model. |
+
+### How old clients are protected
+
+Clients shipped today already enforce two gates from the registry entry:
+`format == "barlo-safetensors-v1"` and `min_client_version <= CLIENT_VERSION`
+(plus `model.json` manifest/hash checks and fixed observation/action sizes).
+New manifest fields are ignored by old clients. Therefore:
+
+- **Any incompatible model must fail an already-shipped gate**: use a new
+  `format` value and/or set `min_client_version` above every previously
+  released client. Never rely only on a new manifest field that old clients
+  ignore.
+- The registry/UI must not auto-select or auto-activate an incompatible model;
+  keep the last cached compatible revision usable and tell the user to update.
+- New clients must validate the full manifest before inference: supported
+  format/arch/runtime/schemas/features, tensor names/shapes/dtypes,
+  observation length/layout, action count/names/mask length, and decoder
+  agreement. Unknown action ID or mismatched length = hard error, never a
+  fallback mapping or padding/truncation.
+- Raw game dumps may gain fields freely: the client's model-specific encoder
+  builds exactly the model's declared observation schema. Extra raw data is
+  fine; extra/truncated model input tensors are not.
+
+### What must be versioned when
+
+- **Observation layout / features / encoding** (e.g. add
+  `last_tarot_planet` for The Fool, `deck_stats` 8,282 → 8,488, stone-card
+  masking, client-side observation parsing): bump C1 `obs_schema`, update the
+  simulator/observation encoder + client decoder, retrain/export models
+  against it. A model needs the exact schema it was trained with.
+- **Action IDs / names / card-picker protocol** (e.g. if `SKIP_PACK` were not
+  already present): bump C2 `action_schema`. Action IDs are append-only and
+  never renumbered; old clients reject schemas whose action set they don't
+  know.
+- **Legality/phase/environment semantics** (e.g. using tarot/planet cards at
+  cash-out before the shop, changed pack behavior, skip mechanics): bump the
+  simulator/env contract C5/C1/C2 as applicable, not just the model. An
+  existing action ID becoming legal in a new phase is still an env-schema
+  change. Retrain/export models for the new env version; old clients cannot
+  play the new rules and must reject.
+- **Checkpoint architecture/runtime** (e.g. smaller transformer, new encoder,
+  stateful/memory model): bump C3/`arch`/`arch_version`/`runtime` as needed;
+  manifest declares input/output/state tensor contract; client validates and
+  dispatches by arch. A stateful model (e.g. Amber Acorn memory) must declare
+  its state I/O and reset semantics; the client must pass/reset it explicitly.
+- **Optional features** (model works without them): only allowed when the
+  current schema already has an explicit missing/zero representation the old
+  client writes, and the model was trained to handle absence. Otherwise the
+  feature is required and gates the model. Never make a model treat garbage or
+  silently dropped data as valid input.
+
+### Formal manifest/registry fields to add before the first breaking model
+
+`model.json` (and mirrored/validated by the registry entry and publish
+pipeline):
+
+- `format` (packaging/tensor naming; bump on breaking changes),
+- `arch: {"id", "version"}`, `runtime` (e.g. safetensors arch module or graph),
+- `obs_schema`, `action_schema`, `env_schema` (or simulator commit),
+- `state` contract for stateful models (stateless/state I/O/reset),
+- `required_features` / `optional_features`,
+- `config` + full `tensors` manifest (name, shape, dtype),
+- existing `min_client_version` requirement.
+
+The client advertises its supported formats/architectures/schemas/features,
+filters incompatible models before download, and dispatches by these fields.
+`model.json` is a declarative contract/routing manifest, not executable code.
+
+### Release order and verification (mandatory)
+
+1. Bump the contract in this file and the code/config version stamps.
+2. Producer (`barlo-internal`): implement sim/obs/action/reward changes in a
+   named worktree/wheel (never edit installed wheels in place), train and
+   export with the complete manifest; record schema + simulator commit with
+   every eval result. Never compare win rates across schema versions.
+3. Consumer (`barlo-client`): land support for the new contract first. Include
+   fail-closed validation, clear unsupported/update messages, versioned
+   old-schema support or explicit refusal, and tests for both directions
+   (old client rejects new model; new client runs/refuses old model
+   correctly). Golden parity fixtures are required per architecture **and**
+   schema.
+4. Publish pipeline (`barlo`): validate manifest schema/arch/tensor shapes,
+   supported client matrix, `min_client_version`/format gate; refuse to
+   publish a model requiring an unreleased client. Publish client release
+   **before** the model/registry change; keep old HF revisions immutable.
+5. Post-publish: verify old-client rejection (or compatibility) and new-client
+   old-model behavior, plus normal fresh-download/parity/eval gates.
+6. Eval/play/training tooling: use manifest-driven model adapters and the
+   matching env/schema version; keep architecture-specific constants out of
+   shared eval scripts. Internal and public eval results must carry obs/action/
+   env schema + sim commit so incompatible panels are never mixed.
+
+This follows standard model-serving practice: versioned input/output/schema
+contracts, capability negotiation, fail-closed serving, N-1 backward support
+where feasible, no attempted forward compatibility for semantic changes,
+signed artifacts and release-order gating. Reference incident examples:
+`last_tarot_planet` (obs v2), a hypothetical new `SKIP_PACK` action (action
+v2), and cash-out tarot/planet plays (env/legality v2) — none may be shipped
+as a mere "new model" drop.
+
 ## Summary
 
 | # | Contract | Current version | Primary definition |
@@ -233,3 +348,4 @@ challenges, which are not simulated.
 | Date | Contract | Version | Change | Coordinating commits/notes |
 |---|---|---|---|---|
 | 2026-12-22 | C1–C6 | baseline | Initial canonical `CONTRACTS.md` capturing the current six contracts (T5). | `barlo` T5 commit; internal pinned sim `4475dadc…`. |
+| 2026-12-22 | C1–C6 | protocol | Added the non-negotiable model/client compatibility protocol (strict schema/arch gating, fail-closed validation, release ordering, future manifest fields). | Docs-only; no schema/runtime change yet. |

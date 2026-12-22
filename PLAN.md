@@ -46,6 +46,21 @@ Cross-repo contracts that must never be broken silently (bump versions in
 - **Model artifact format** (`model.pt` for torch users; `model.safetensors` +
   `model.json` for the client, task T1).
 
+**Model/client compatibility protocol (non-negotiable, full text in
+`CONTRACTS.md` §Model/client compatibility protocol):** an old client must
+never load or run a model whose obs/action/env schema, architecture, required
+features, or runtime it does not understand; new clients either support old
+schemas through versioned encoders/decoders/sim or refuse them explicitly.
+Breaking changes (new observation fields like `last_tarot_planet`, new actions,
+changed legality such as cash-out tarot plays, architecture/stateful models)
+require a contract bump, manifest/registry compatibility fields, fail-closed
+client validation, and release order **client support first → model publish
+second**. Old clients only enforce gates they already ship (`format` and
+`min_client_version` today), so incompatible models must bump `format` and/or
+raise `min_client_version`; never rely only on new fields old clients ignore.
+No agent may publish a model requiring an unreleased client or bypass
+`CONTRACTS.md`.
+
 ## 3. Current state (verified 2026-12-22)
 
 - **Registry** (`models/registry.json`, schema v1, signed with minisign —

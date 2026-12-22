@@ -70,6 +70,31 @@ it.
 The loader verifies `sha256` and `bytes` after download, so a stale cache or a
 mismatched revision fails loudly instead of silently loading the wrong model.
 
+## Compatibility gate (non-negotiable)
+
+Before publishing any model, apply the model/client compatibility protocol in
+[`../CONTRACTS.md`](../CONTRACTS.md) §Model/client compatibility protocol:
+
+- A model whose observation schema, action space, env/legality semantics,
+  architecture/runtime, required features, or state contract differs from what
+  released clients support MUST use a new `format` and/or a higher
+  `min_client_version` (shipped clients only enforce those gates) and MUST NOT
+  be published until a supporting client release is available.
+- New `model.json`/registry metadata (`arch`, `obs_schema`, `action_schema`,
+  `env_schema`, required/optional features, state) must be populated and
+  validated by the export/publish pipeline; never silently change observation
+  layout or action semantics. A model that requires data an old client cannot
+  encode (e.g. `last_tarot_planet`) or emits an action it cannot decode must be
+  rejected by old clients, not run with padded/truncated input.
+- Newer clients must either support old models via versioned encoders/decoders
+  or explicitly refuse them; keep cached compatible model revisions usable.
+- Eval/play scripts and model cards must record the obs/action/env schema and
+  simulator commit; never compare win rates across schema versions.
+- Existing baseline: C1 obs v1 (8,282), C2 action v1 (152 + picker), C3
+  architecture v1 (`policy`, d384/l8/h12), C5 sim `4475dadc…`, C6 format
+  `barlo-safetensors-v1`. The pending `deck_stats` observation (8,488) is a
+  v2 contract change, not a drop-in model update.
+
 ## Registry v1.1 fields
 
 Entries that clients can download include, in addition to the `.pt` metadata:

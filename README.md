@@ -99,6 +99,28 @@ binaries are committed to git. Model cards and raw results are in
 [`models/`](models/). To publish a better model, see
 [`models/README.md`](models/README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
 
+## Model/client compatibility (must-read for model or contract changes)
+
+A released client must **never** run a model whose contract it does not fully
+understand, and an old client cannot be expected to understand a newer
+observation schema, action id, architecture, or changed legality rules.
+
+- **Old client + new model:** must reject the model before download/load and
+  prompt to update. Because shipped clients only know existing gates, any
+  incompatible model must bump `format` and/or raise `min_client_version`
+  (never depend only on new manifest fields old clients ignore).
+- **New client + old model:** supported only through explicit versioned
+  obs/action/env decoders (parity-tested) or explicitly refused — never
+  silently reinterpreted under new semantics.
+- **Observation/action/env/architecture changes** (`last_tarot_planet`, new
+  action ids, cash-out tarot legality, stateful models, smaller/new
+  architectures) require a `CONTRACTS.md` version bump, matching model
+  manifest/registry metadata, client support released **first**, then the
+  model publish. Full rules and compatibility matrix:
+  [`CONTRACTS.md`](CONTRACTS.md) §Model/client compatibility protocol.
+- Do not publish a model requiring an unreleased client. Publish tooling and
+  review must enforce this gate alongside hashes/signatures/eval evidence.
+
 ## Repo layout
 
 ```
@@ -114,6 +136,7 @@ docs/                 architecture, reproducing, seed hygiene, roadmap, live gam
 
 ## Docs
 
+- [`CONTRACTS.md`](CONTRACTS.md) — cross-repo contracts + **model/client compatibility protocol (must-read before schema/model changes)**
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — observation, action and model layout
 - [`docs/REPRODUCING.md`](docs/REPRODUCING.md) — setup, evaluation, fine-tuning, publishing
 - [`docs/SEED-HYGIENE.md`](docs/SEED-HYGIENE.md) — evaluation protocol
