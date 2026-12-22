@@ -30,7 +30,8 @@ The bootstrap script:
 5. Installs `barlo` editable into `.venv-azm`, providing `barlo` in the venv.
 6. Downloads `barlo-green` (`barlo download barlo-green --yes`).
 
-Requirements: `git` and network access; Rust + a C compiler only if no
+Requirements: `git` and network access; `curl` on Linux/macOS if `uv` is
+missing (Windows uses PowerShell); Rust + a C compiler only if no
 prebuilt simulator wheel matches your platform (see `docs/PLATFORMS.md`). A CUDA
 GPU is optional (CPU works); `torch` from PyPI is used.
 

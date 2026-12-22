@@ -65,9 +65,10 @@ Green/Gold fine-tune.
 ## Quickstart
 
 Works on Linux, macOS and Windows. Requires `git`; `uv` is installed
-automatically if missing. Rust and a C compiler are only needed if no prebuilt
-simulator wheel is available for your platform (the setup script installs the
-matching wheel from the `sim-wheels` GitHub release first).
+automatically if missing (`curl` on Linux/macOS, PowerShell on Windows). Rust
+and a C compiler are only needed if no prebuilt simulator wheel is available
+for your platform (the setup script installs the matching wheel from the
+`sim-wheels` GitHub release first).
 
 **Linux / macOS / WSL:**
 
