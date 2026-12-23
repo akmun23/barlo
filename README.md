@@ -1,11 +1,12 @@
 # Barlo
 
-Balatro AI. A 16.4M-parameter transformer policy that reads the game state and
-chooses what to play, discard, buy or pick.
+is an AI that plays Balatro. It buys stuff in the shop, opens and chooses cards from packs, and plays and discards hands. It was trained using reinforcement learning to win the game of Balatro. It's small enough (16.4M-parameters) that you can run him locally on your computer.
 
-The video below is Barlo playing and winning gold-stake Zodiac deck (pair spamming, naturally) using [Barlo Client](https://github.com/nickzltk/barlo-client). 
+The video below is Barlo playing and winning gold-stake Black deck (pair spamming, naturally) using [Barlo Client](https://github.com/nickzltk/barlo-client). 
 
-https://github.com/user-attachments/assets/8c1e81ac-fe64-4440-ab30-7dd51b0bf375
+https://github.com/user-attachments/assets/f0567fb0-c882-43cc-91cb-566cacb7d1c7
+
+As far as we're aware, this is the first [Non-LLM](https://github.com/Attol8/balatro-ai) AI to beat black deck gold stake, and Barlo does it about 14% of the time on black deck gold-stake. About 38% winrate averaged across all decks gold-stake, with the highest winrate being ~50% on blue deck gold-stake. Barlo has close to 100% winrate on white stake.
 
 
 ## Results
@@ -13,11 +14,7 @@ https://github.com/user-attachments/assets/8c1e81ac-fe64-4440-ab30-7dd51b0bf375
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
 Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
 paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
-and **35.8% (5374/15000)** on a fresh 18B/1000 test panel. Barlo Blue publishes
-the same weights. Barlo Green: 36.2% on canonical 32M/500 and 37.1% on 8,000
-unseen. Routed specialists: Barlo Plasma 24.3% (243/1000) fresh vs 18.4% base
-(+5.9 pts, p=1e-5); Barlo Erratic 29.2% (380/1300) vs 26.2% base (+3.0 pts,
-p=.010; fresh 3B+15B +1.5 pts).
+and **35.8% (5374/15000)** on a fresh 18B/1000 test panel.
 
 Per-model cards, evaluation tables and raw result JSONs are in
 [`models/`](models/) (see [`models/README.md`](models/README.md) for the
