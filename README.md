@@ -3,6 +3,11 @@
 Balatro AI. A 16.4M-parameter transformer policy that reads the game state and
 chooses what to play, discard, buy or pick.
 
+The video below is Barlo playing and winning gold-stake Zodiac deck (pair spamming, naturally) using [Barlo Client](https://github.com/nickzltk/barlo-client). 
+
+https://github.com/user-attachments/assets/8c1e81ac-fe64-4440-ab30-7dd51b0bf375
+
+
 ## Results
 
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
