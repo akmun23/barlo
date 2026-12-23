@@ -1,0 +1,266 @@
+--- a/agent/src/antezero_agent/algorithms/collector.py
++++ b/agent/src/antezero_agent/algorithms/collector.py
+@@ -18,10 +18,29 @@
+     return obs
+ 
+ 
+-def policy_inputs(obs, o, info, dev):
++def sel_tensor(env, dev):
++    """Pinned selection buffer, same pattern as obs_tensor."""
++    if dev.type != "cuda":
++        return torch.from_numpy(env._sel)
++    sel = torch.zeros(env._sel.shape, dtype=torch.float32, pin_memory=True)
++    env._sel = sel.numpy()
++    return sel
++
++
++def policy_inputs(obs, sel, info, dev, x_buf=None):
+     """The policy's inputs after a step: (observation + selection features, action mask, card-pick specs, hand
+-    context) on dev, and the hand context on the host. obs: obs_tensor of the envs."""
+-    return (torch.cat([obs.to(dev), torch.from_numpy(o["selection"]).to(dev)], 1),
++    context) on dev, and the hand context on the host. obs: obs_tensor of the envs; sel: sel_tensor.
++
++    When x_buf is a pre-allocated GPU tensor, copies obs and sel into it
++    instead of allocating a new tensor each step."""
++    if x_buf is not None:
++        obs_dim = obs.shape[1]
++        x_buf[:, :obs_dim].copy_(obs, non_blocking=True)
++        x_buf[:, obs_dim:].copy_(sel, non_blocking=True)
++        x = x_buf
++    else:
++        x = torch.cat([obs.to(dev), sel.to(dev)], 1)
++    return (x,
+             torch.from_numpy(info["action_mask"]).to(dev), torch.from_numpy(info["sel_spec"]).to(dev).long(),
+             torch.from_numpy(info["hand_ctx"]).to(dev), info["hand_ctx"])
+ 
+@@ -32,6 +51,11 @@
+         self.cfg, self.env, self.net, self.dev, self.plan, self.tr, self.run = cfg, env, net, dev, plan, tally, run_dir
+         self.amp = dev.type == "cuda" and cfg.bf16
+         self.obs = obs_tensor(env, dev)
++        self.sel = sel_tensor(env, dev)
++        if dev.type == "cuda":
++            self._x_buf = torch.empty(env.n, env.obs_size + self.sel.shape[1], device=dev)
++        else:
++            self._x_buf = None
+         self.records = None
+         self.prev_round, self.prev_ante = np.zeros(env.n, np.int32), np.zeros(env.n, np.int32)
+ 
+@@ -72,7 +96,7 @@
+ 
+     def _inputs(self, o, info, state):
+         self._check_obs(o["selection"], state)
+-        return policy_inputs(self.obs, o, info, self.dev)
++        return policy_inputs(self.obs, self.sel, info, self.dev, x_buf=self._x_buf)
+ 
+     def collect(self, buffer, state):
+         """num_steps steps of every env into `buffer` (state: the RunState, read only); returns the rollout's counts."""
+@@ -84,9 +108,9 @@
+                 "timeouts": 0, "reorders_unneeded": 0}
+         for t in range(cfg.num_steps):
+             a, lp, v, pk, sp, pm = model.act(x, mask, spec_t, hctx_t, hctx_np, amp=self.amp, pick_fn=self.net.pick_roll)
++            a_np = a.to("cpu", dtype=torch.int32).numpy()
++            pk_np = pk.to("cpu", dtype=torch.int32).numpy()
+             buffer.store_step(t, x, mask, a, lp, v, pk, sp, pm)
+-            apk = torch.cat([a[:, None], pk], 1).cpu().numpy()
+-            a_np, pk_np = apk[:, 0], np.ascontiguousarray(apk[:, 1:], dtype=np.int32)
+             records.step(a_np, pk_np)
+             fresh = plan.fresh()
+             tr.before_step(o, a_np, fresh)
+--- a/agent/src/antezero_agent/algorithms/ppo.py
++++ b/agent/src/antezero_agent/algorithms/ppo.py
+@@ -66,6 +66,28 @@
+         update_ent_controller(self.cfg, state.update, m["ent"], self.state["ent_ctl"])
+         return {**m, "lr": self.lr, "kl_factor": self.state["kl_ctl"]["m"], "ent_coef": ent_coef}
+ 
++    def _rollout_lengths(self, x):
++        """Cache token lengths without allocating a long copy of the rollout.
++
++        No sorting is needed for an unsplit optimizer minibatch. Models
++        without token-length metadata keep the original random order.
++        """
++        c = self.cfg
++        row_lens = getattr(self.model, "row_lens", None)
++        if not callable(row_lens) or not 0 < c.microbatch_size < c.minibatch_size:
++            return None
++        try:
++            with torch.no_grad():
++                # row_lens creates integer deck features; bound its temporary
++                # size independently of rollout length and GPU microbatch size.
++                return torch.cat([row_lens(rows).to(self.dev) for rows in x.split(min(c.microbatch_size, 256))])
++        except torch.OutOfMemoryError:
++            pass
++        # Sorting is optional; the ordinary minibatch OOM recovery still works.
++        if self.dev.type == "cuda":
++            torch.cuda.empty_cache()
++        return None
++
+     def optimize(self, last_x, ent_coef, split=False):
+         """One PPO update on the full buffer. Returns the means over its minibatches of the policy loss (pg), value
+         loss (vl), entropy (ent) and approx KL before each step (kl, the KL controller's input), and:
+@@ -81,6 +103,7 @@
+             _, last_out = self.model(last_x)
+         b = self.buffer.gae(self.model.value(last_out), c.gamma, c.gae_lambda)
+         n = self.buffer.T * self.buffer.E
++        all_lens = self._rollout_lengths(b.x)
+         self.model.train()
+         nan = float("nan")
+         stats, norms, split_m = [], [], {"grad_pg": nan, "grad_v": nan, "grad_cos": nan}
+@@ -90,6 +113,10 @@
+                 jb = perm[i:i + c.minibatch_size]
+                 a_mb = b.adv[jb]
+                 a_mb = (a_mb - a_mb.mean()) / (a_mb.std() + 1e-8)
++                split_jb, split_adv = jb, a_mb
++                if all_lens is not None and 0 < c.microbatch_size < len(jb):
++                    order = all_lens[jb].argsort(stable=True)
++                    jb, a_mb = jb[order], a_mb[order]
+                 while True:
+                     # Out of GPU memory: use less (out_of_memory) and redo this minibatch (and the split). The
+                     # microbatch only splits the gradient accumulation (losses are summed / the minibatch size), so
+@@ -97,7 +124,7 @@
+                     cs = c.microbatch_size or len(jb)
+                     try:
+                         if split and not stats:
+-                            split_m = self._grad_split(b, jb[:cs], a_mb[:cs], ent_coef)
++                            split_m = self._grad_split(b, split_jb[:cs], split_adv[:cs], ent_coef)
+                         acc = self._minibatch(jb, a_mb, b, ent_coef)
+                         break
+                     except torch.OutOfMemoryError:
+@@ -140,16 +167,17 @@
+             torch.cuda.empty_cache()
+         print(f"out of GPU memory at microbatch {cs}: rollout buffer moved to the CPU", flush=True)
+ 
+-    def _losses(self, b, j, a_, nb):
++    def _losses(self, b, j, a_, nb, j_cpu=None):
+         """Rows j of the batch b (a_: their normalised advantages): the policy loss, value loss and entropy, each
+         summed over the rows / nb, and the rows' log-prob change since the rollout."""
+         c = self.cfg
+         if self.buf_dev.type == self.dev.type:
+             xb = b.x[j]
+         elif self.pgather is not None:
+-            xb = self.pgather(b.x, j)
++            xb = self.pgather(b.x, j, j_cpu=j_cpu)
+         else:
+-            xb = b.x[j.cpu()].to(self.dev, non_blocking=True)
++            jc = j_cpu if j_cpu is not None else j.cpu()
++            xb = b.x[jc].to(self.dev, non_blocking=True)
+         lp, vout, ent_sum = self.model.evaluate_actions(xb, b.mask[j], b.actions[j], b.specs[j], b.picks[j],
+                                                         b.pick_masks[j], amp=self.amp, pick_fn=self.pick_train)
+         d = lp - b.logp[j]
+@@ -165,8 +193,10 @@
+         nb, cs = len(jb), c.microbatch_size or len(jb)
+         self.opt.zero_grad()
+         acc = torch.zeros(5, device=self.dev)
++        jb_cpu = jb.cpu() if self.buf_dev.type != self.dev.type else None
+         for c0 in range(0, nb, cs):
+-            pg, vl, ent, d = self._losses(b, jb[c0:c0 + cs], a_mb[c0:c0 + cs], nb)
++            j_slice = jb_cpu[c0:c0 + cs] if jb_cpu is not None else None
++            pg, vl, ent, d = self._losses(b, jb[c0:c0 + cs], a_mb[c0:c0 + cs], nb, j_cpu=j_slice)
+             loss = pg + c.vf_coef * vl - ent_coef * ent
+             loss.backward()
+             with torch.no_grad():
+--- a/agent/src/antezero_agent/algorithms/rollout.py
++++ b/agent/src/antezero_agent/algorithms/rollout.py
+@@ -34,7 +34,8 @@
+         self.pm = torch.zeros(T, E, 5, dtype=torch.int32, device=dev)
+ 
+     def store_step(self, t, x, mask, a, lp, v, pk, sp, pm):
+-        self.x[t], self.m[t], self.a[t], self.lp[t], self.v[t] = x, mask, a, lp, v
++        self.x[t].copy_(x, non_blocking=True)
++        self.m[t], self.a[t], self.lp[t], self.v[t] = mask, a, lp, v
+         self.pk[t], self.sp[t], self.pm[t] = pk, sp, pm
+ 
+     def store_outcome(self, t, r, done):
+@@ -53,6 +54,8 @@
+             g = delta + gamma * lam * nd * g
+             adv[t] = g
+         ret = adv + self.v
++        if self.x.device != self.dev and self.dev.type == "cuda":
++            torch.cuda.synchronize(self.dev)
+         flat = lambda b: b.reshape(T * E, *b.shape[2:])   # noqa: E731
+         return Batch(flat(self.x), flat(self.m), flat(self.a), flat(self.lp), adv.reshape(-1), ret.reshape(-1),
+                      flat(self.pk), flat(self.sp), flat(self.pm))
+--- a/agent/src/antezero_agent/evaluation.py
++++ b/agent/src/antezero_agent/evaluation.py
+@@ -9,7 +9,7 @@
+ import numpy as np
+ import torch
+ 
+-from .algorithms.collector import obs_tensor, policy_inputs
++from .algorithms.collector import obs_tensor, policy_inputs, sel_tensor
+ from .config import as_dict
+ from .env import BalatroVecEnv, env_kwargs
+ 
+@@ -24,6 +24,7 @@
+         self.env = BalatroVecEnv(min(cfg.num_envs, cfg.eval_games), threads=cfg.env_threads,
+                                  **env_kwargs({**as_dict(cfg), "endless_ante": 8}))
+         self.obs = obs_tensor(self.env, dev)
++        self.sel = sel_tensor(self.env, dev)
+ 
+     def run(self, net, combos, amp):
+         """Play every game with the network (a models.Net) over `combos` (Combos.played). Returns {"combos": {combo:
+@@ -47,7 +48,7 @@
+                 raise RuntimeError(f"non-finite observation features in the greedy evaluation: games "
+                                    f"{cur[~ok][:8].tolist()} (game k: seed {SEED0} + k, combo {combos} [k % "
+                                    f"{len(combos)}])")
+-            x, mask, spec_t, hctx_t, hctx_np = policy_inputs(self.obs, o, info, self.dev)
++            x, mask, spec_t, hctx_t, hctx_np = policy_inputs(self.obs, self.sel, info, self.dev)
+             a, _, _, pk, _, _ = net.model.act(x, mask, spec_t, hctx_t, hctx_np, amp=amp, pick_fn=net.pick_roll,
+                                               greedy=True)
+             apk = torch.cat([a[:, None], pk], 1).cpu().numpy()
+--- a/agent/src/antezero_agent/speed.py
++++ b/agent/src/antezero_agent/speed.py
+@@ -176,13 +176,16 @@
+ 
+ 
+ class PinnedGather:
+-    """x = src[j] on dev for a host-side src (pinned, buf_device=cpu)."""
++    """x = src[j] on dev for a host-side src (pinned, buf_device=cpu).
++
++    Pass ``j_cpu`` (pre-computed ``j.cpu()``) to skip the implicit GPU
++    synchronisation that ``j.cpu()`` forces every microbatch."""
+ 
+     def __init__(self, dev):
+         self.dev, self.buf, self.ev = dev, None, None
+ 
+-    def __call__(self, src, j):
+-        jc = j.cpu()
++    def __call__(self, src, j, j_cpu=None):
++        jc = j_cpu if j_cpu is not None else j.cpu()
+         n = len(jc)
+         if self.buf is None or self.buf.shape[0] < n or self.buf.shape[1:] != src.shape[1:] or self.buf.dtype != src.dtype:
+             if self.ev is not None:
+--- a/agent/tests/test_evaluation.py
++++ b/agent/tests/test_evaluation.py
+@@ -7,7 +7,7 @@
+ import torch
+ 
+ from antezero_agent import models
+-from antezero_agent.algorithms.collector import obs_tensor, policy_inputs
++from antezero_agent.algorithms.collector import obs_tensor, policy_inputs, sel_tensor
+ from antezero_agent.config import as_dict, parse
+ from antezero_agent.env import BalatroVecEnv, env_kwargs
+ from antezero_agent.evaluation import GreedyEval
+@@ -33,7 +33,7 @@
+     o, info = env.reset(seeds=np.arange(8))
+     picks = 0
+     for _ in range(12):
+-        inputs = policy_inputs(obs, o, info, CPU)
++        inputs = policy_inputs(obs, ev.sel, info, CPU)
+         a, _, _, pk, _, _ = model.act(*inputs, greedy=True)
+         with monkeypatch.context() as m:   # the sampling path with every draw replaced by the most likely item
+             m.setattr(torch, "multinomial", lambda p, n, replacement=False: p.argmax(-1, keepdim=True))
+@@ -48,12 +48,12 @@
+     cfg, ev, net = tiny("eval_games=5", "num_envs=4")   # (more games than envs: the hand-off to the next game)
+     combos = [("b_red", 8), ("b_blue", 8)]
+     one = BalatroVecEnv(1, threads=2, **env_kwargs({**as_dict(cfg), "endless_ante": 8}))
+-    obs, ref = obs_tensor(one, CPU), []
++    obs, sel, ref = obs_tensor(one, CPU), sel_tensor(one, CPU), []
+     for k in range(5):   # each game alone
+         one.set_deck(0, *combos[k % 2])
+         o, info = one.reset(seeds=[900_000_000 + k])   # (TODO.md's greedy games)
+         while True:
+-            a, _, _, pk, _, _ = net.model.act(*policy_inputs(obs, o, info, CPU), greedy=True)
++            a, _, _, pk, _, _ = net.model.act(*policy_inputs(obs, sel, info, CPU), greedy=True)
+             o, _, term, trunc, info = one.step(a.numpy(), np.ascontiguousarray(pk.numpy(), dtype=np.int32))
+             if term[0] or trunc[0]:
+                 ref.append((bool(info["won"][0]), int(info["ante"][0]), int(info["steps"][0])))
