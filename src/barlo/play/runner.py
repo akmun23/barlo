@@ -9,6 +9,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ..eval import DEFAULTS as EVAL_DEFAULTS
 from ..models.contracts import (
     BASELINE_CONTRACT,
     ContractError,
@@ -45,24 +46,6 @@ STAKES = {
     "purple": 6,
     "orange": 7,
     "gold": 8,
-}
-
-# Evaluation defaults (same as scripts/eval_master_canonical.py).
-EVAL_DEFAULTS: dict[str, Any] = {
-    "max_steps": 3000,
-    "max_free_actions": 10,
-    "endless_ante": 8,
-    "disable_softlocks": True,
-    "obs_hide_face_down": True,
-    "reward_win_log": True,
-    "reward_skip_deferred": True,
-    "reward_money": False,
-    "money_per_reward": 15.0,
-    "reward_best_score": False,
-    "reward_blind": 1.0,
-    "reward_win": 10.0,
-    "reward_deckfix": 0.0,
-    "reorder_mask": False,
 }
 
 
@@ -146,6 +129,31 @@ def load_policy_for_env(model_path: Path, env, device: str = "auto"):
     return model, mc, dev
 
 
+def _greedy_cpu_step(model, x, mask, spec, hctx_t, hctx_np):
+    """Single-game greedy inference without unused picker work.
+
+    The pinned policy's picker emits only -1 picks for non-selection
+    actions (negative verb or upper bound). Sampled and GPU inference
+    continue to use the backend's complete act() path.
+    """
+    from antezero_agent.models.hand_select import HandMasker
+
+    out = model(x, extra=True)
+    a = model.action_dist(out[0], out[3], mask)[0].argmax(1)
+    vi = model.sel_vmap[a]
+    lo, hi, elig = spec.gather(1, vi.clamp(min=0)[:, None, None].expand(-1, 1, 3)).squeeze(1).unbind(1)
+    picks = []
+    if int(vi[0]) >= 0 and int(hi[0]) >= 0:
+        masker = HandMasker(hctx_t, model.sel_ht[vi], boss=True, ctx_host=hctx_np)
+        pk, _, _ = model.pick_cards(
+            out[2].float(), out[3].float(), vi, lo, hi, elig, hand_info=out[4],
+            masker=masker, record=False, joker_h=out[5].float(), greedy=True,
+        )
+        picks = [int(c) for c in pk[0].tolist() if c >= 0]
+    return int(a[0]), picks, float(model.value(out[1])[0])
+
+
+
 def _policy_step(model, env, obs, info, dev, greedy: bool = True):
     """One greedy (or sampled) policy decision; mirrors eval_master_canonical.py."""
     import numpy as np
@@ -159,6 +167,8 @@ def _policy_step(model, env, obs, info, dev, greedy: bool = True):
     hctx_t = torch.from_numpy(hctx).unsqueeze(0).to(dev).long()
     hctx_np = np.asarray(hctx, dtype=np.int32)[None, :]
     with torch.no_grad():
+        if greedy and dev.type == "cpu":
+            return _greedy_cpu_step(model, x, mask, spec, hctx_t, hctx_np)
         a, lp, val, pk, sp, pm = model.act(
             x, mask, spec, hctx_t, hctx_np, amp=False, pick_fn=model.pick_cards, greedy=greedy
         )

@@ -15,6 +15,9 @@ Used by Barlo:
   (`antezero_agent`: observation/action layout, `Policy` architecture,
   evaluator helpers, trainer) are installed from the upstream repository by
   `scripts/setup_antezero_master.sh`; they are not vendored here.
+- `scripts/patches/antezero-training-compute.patch` contains MIT-licensed
+  upstream code context and compute-only modifications for a separate training
+  checkout of the same pinned revision.
 - `src/barlo/play/ids.json` is copied from upstream
   `agent/src/antezero_agent/ids.json` (center/blind ids used to decode
   observations).

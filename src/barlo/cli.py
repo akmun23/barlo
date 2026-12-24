@@ -10,6 +10,7 @@ from . import __version__
 from .models.contracts import ContractError
 from .models.registry import (
     cache_dir,
+    default_model_for,
     download_model,
     get_entry,
     load_registry,
@@ -46,10 +47,9 @@ def _cmd_download(args: argparse.Namespace) -> None:
 
 
 def _run_replay(args: argparse.Namespace):
-    from .play.runner import run_game
+    from .play.runner import normalize_deck, normalize_stake, run_game
 
-    if args.model is None:
-        raise SystemExit("--model is required (e.g. --model barlo-green)")
+    model = args.model or default_model_for(normalize_deck(args.deck), normalize_stake(args.stake))
     on_step = None
     if not args.quiet:
         from .play.terminal import format_step
@@ -58,7 +58,7 @@ def _run_replay(args: argparse.Namespace):
             print(format_step(step), flush=True)
 
     replay = run_game(
-        args.model,
+        model,
         deck=args.deck,
         stake=args.stake,
         seed=args.seed,
@@ -126,7 +126,7 @@ def _cmd_eval(argv: list[str]) -> None:
 def _add_play_args(p: argparse.ArgumentParser) -> None:
     from .play.runner import DECKS, STAKES
 
-    p.add_argument("--model", "-m", default="barlo-green", help="model id (e.g. barlo-green), or path to model.pt")
+    p.add_argument("--model", "-m", help="model id or path to model.pt (default: matching specialist, otherwise general)")
     p.add_argument("--deck", default="b_green", help=f"deck key or name: {', '.join(DECKS)}")
     p.add_argument("--stake", default="8", help=f"1-8 or name: {', '.join(STAKES)}")
     p.add_argument("--seed", default="32000000", help="seed string (literal mode) or integer (canonical mode)")

@@ -92,3 +92,27 @@ def test_committed_registry_signature_verifies():
         (models_dir / "registry.json.pub").read_text(encoding="utf-8")
     )
     verify_signature(message, signature, public_key)
+
+
+def test_play_defaults_match_declared_deck_and_stake(monkeypatch):
+    from barlo import cli
+    from barlo.play import runner
+
+    calls = []
+
+    def capture(model, **kwargs):
+        calls.append(model)
+        return {}
+
+    monkeypatch.setattr(runner, "run_game", capture)
+    for args, expected in [
+        ([], "barlo-green"),
+        (["--deck", "red"], "barlo-general"),
+        (["--deck", "plasma", "--stake", "gold"], "barlo-plasma"),
+        (["--deck", "erratic"], "barlo-erratic"),
+        (["--deck", "blue"], "barlo-blue"),
+        (["--deck", "green", "--stake", "white"], "barlo-general"),
+        (["--deck", "red", "--model", "barlo-green"], "barlo-green"),
+    ]:
+        cli.main(["play", "--quiet", *args])
+        assert calls[-1] == expected
