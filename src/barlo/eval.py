@@ -144,6 +144,7 @@ def _canonical_panel(model, dev, opts, threads, deck, stake, seed_base, episodes
     """
     import torch
     from antezero_agent.env import BalatroVecEnv
+
     from .cpu_eval import greedy_eval_step
 
     n = min(batch, episodes)
@@ -220,7 +221,7 @@ def main(argv: list[str] | None = None) -> None:
 
     try:
         import torch
-        from antezero_agent.env import BalatroEnv, BalatroVecEnv, env_kwargs
+        from antezero_agent.env import BalatroEnv, env_kwargs
         from antezero_agent.models import load as load_model
     except ImportError as exc:
         raise SystemExit(

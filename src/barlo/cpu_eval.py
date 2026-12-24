@@ -5,12 +5,15 @@ MLPs are token-local. Keep the original attention layout/mask, compact only
 real-token linear/normalization work. This is not a training/runtime format.
 """
 from __future__ import annotations
+
 import hashlib
 import inspect
 from pathlib import Path
+
 import torch
 from torch import nn
 from torch.nn import functional as F
+
 _LAYER_SHA = '1feec512e2008273c442dddb2d3fa5f71ece3cc4d182a83081d48459bae6a636'
 _POLICY_SHA = 'e2f0a4143a0895581be2f422019c3aeb07661b4800ecc22bb321190c3fe2b1f1'
 
@@ -57,8 +60,8 @@ def enable_cpu_eval_compaction(model, device):
     if device.type != 'cpu' or model.training:
         return False
     try:
-        from antezero_agent.models.policy import Policy
         from antezero_agent.models.layers import FastEncoder, FastEncoderLayer, FastSelfAttention
+        from antezero_agent.models.policy import Policy
         def source_sha(obj):
             return hashlib.sha256(Path(inspect.getsourcefile(obj)).read_text(encoding='utf-8').encode()).hexdigest()
         if source_sha(Policy) != _POLICY_SHA or source_sha(FastEncoder) != _LAYER_SHA:

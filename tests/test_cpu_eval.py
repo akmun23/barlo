@@ -1,11 +1,15 @@
 """Preserve valid-token math, parameter identity and the stock gradient path."""
 import pytest
+
 torch=pytest.importorskip('torch')
 pytest.importorskip('antezero_agent.models.policy')
-from antezero_agent.models.layers import FastEncoder, FastEncoderLayer
-from barlo.cpu_eval import CompactCPUEncoder
+
 
 def test_compact_valid_tokens_and_parameter_identity():
+    from antezero_agent.models.layers import FastEncoder, FastEncoderLayer
+
+    from barlo.cpu_eval import CompactCPUEncoder
+
     torch.manual_seed(8)
     stock=FastEncoder(FastEncoderLayer(32,4),2).eval()
     wrapper=CompactCPUEncoder(stock)
@@ -14,7 +18,8 @@ def test_compact_valid_tokens_and_parameter_identity():
     x=torch.randn(4,9,32)
     pad=torch.tensor([[False]*9,[False]*4+[True]*5,[False]*7+[True]*2,[False]*2+[True]*7])
     with torch.no_grad():
-        expected=stock(x,pad); actual=wrapper(x,pad)
+        expected=stock(x,pad)
+        actual=wrapper(x,pad)
         torch.testing.assert_close(actual[~pad],expected[~pad],rtol=1e-6,atol=1e-6)
         torch.testing.assert_close(wrapper(x[:1],pad[:1]),stock(x[:1],pad[:1]),rtol=0,atol=0)
     torch.testing.assert_close(wrapper(x,pad),stock(x,pad),rtol=0,atol=0)
@@ -25,12 +30,14 @@ def test_greedy_eval_real_model_parity():
     import hashlib
     import json
     from pathlib import Path
+
     import numpy as np
     from antezero_agent.env import BalatroEnv, env_kwargs
     from antezero_agent.models import load as load_model
-    from barlo.models.registry import get_entry, resolve_cache_path
+
     from barlo.cpu_eval import enable_cpu_eval_compaction, greedy_eval_step
     from barlo.eval import DEFAULTS
+    from barlo.models.registry import get_entry, resolve_cache_path
     entry = get_entry('barlo-general')
     weights = resolve_cache_path(entry)
     if not weights.is_file() or hashlib.sha256(weights.read_bytes()).hexdigest() != entry.sha256:
@@ -66,4 +73,5 @@ def test_greedy_eval_real_model_parity():
                     env.reset(options={'seed_str':str(46440300+i)})
         assert picked and unpicked
     finally:
-        for env in envs: env.close()
+        for env in envs:
+            env.close()

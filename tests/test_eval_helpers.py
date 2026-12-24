@@ -55,6 +55,7 @@ def test_canonical_refill_fixed_seed_queues(monkeypatch):
     """Uneven game lengths and final partial slot queues cannot drop seeds."""
     import sys
     import types
+
     import numpy as np
     torch = pytest.importorskip("torch")
     from barlo.eval import _canonical_panel

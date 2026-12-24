@@ -10,8 +10,8 @@ from . import __version__
 from .models.contracts import ContractError
 from .models.registry import (
     cache_dir,
-    download_model,
     default_model_for,
+    download_model,
     get_entry,
     load_registry,
     resolve_cache_path,
