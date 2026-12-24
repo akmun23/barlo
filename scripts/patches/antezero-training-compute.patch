@@ -170,8 +170,28 @@
          self.pk[t], self.sp[t], self.pm[t] = pk, sp, pm
  
      def store_outcome(self, t, r, done):
-@@ -53,6 +54,8 @@
-             g = delta + gamma * lam * nd * g
+@@ -44,15 +45,22 @@
+     def gae(self, last_v, gamma, lam):
+         """The flattened buffer with its advantages and returns (a Batch of T * E rows)."""
+         T, E = self.T, self.E
+-        adv = torch.zeros_like(self.r)
++        adv = torch.empty_like(self.r)
+         g = torch.zeros(E, device=self.dev)
+-        for t in reversed(range(T)):
+-            nv = last_v if t == T - 1 else self.v[t + 1]
+-            nd = 1 - self.d[t]
+-            delta = self.r[t] + gamma * nv * nd - self.v[t]
+-            g = delta + gamma * lam * nd * g
++        nd = 1 - self.d
++        # The TD errors and discount factors do not depend on the GAE scan.
++        # Compute them in one batch; retain the exact reverse recurrence.
++        delta = self.r[:-1] + gamma * self.v[1:] * nd[:-1] - self.v[:-1]
++        decay = gamma * lam * nd
++        if T:
++            g = self.r[-1] + gamma * last_v * nd[-1] - self.v[-1] + decay[-1] * g
++            adv[-1] = g
++        for t in reversed(range(T - 1)):
++            g = delta[t] + decay[t] * g
              adv[t] = g
          ret = adv + self.v
 +        if self.x.device != self.dev and self.dev.type == "cuda":
@@ -179,6 +199,34 @@
          flat = lambda b: b.reshape(T * E, *b.shape[2:])   # noqa: E731
          return Batch(flat(self.x), flat(self.m), flat(self.a), flat(self.lp), adv.reshape(-1), ret.reshape(-1),
                       flat(self.pk), flat(self.sp), flat(self.pm))
+--- a/agent/src/antezero_agent/env.py
++++ b/agent/src/antezero_agent/env.py
+@@ -237,6 +237,8 @@
+         self._core = antezero_sim.BalatroCoreVecEnv(self.n, self.threads, **options)
+         self._obs = np.zeros((self.n, self.obs_size), dtype=np.float32)
+         self._sel = np.zeros((self.n, len(SEL_FEATURES)), dtype=np.float32)
++        self._obs_views_buffer = None
++        self._obs_views_layout = None
+         self._masks = np.zeros((self.n, self.n_actions), dtype=np.uint8)
+         self._specs = np.zeros((self.n, len(self.sel_verbs), 3), dtype=np.int32)
+         self._hctx = np.zeros((self.n, HS_CTX), dtype=np.int32)
+@@ -256,7 +258,15 @@
+         self._core.set_start(int(i), pool._p if pool is not None else None, int(k) if pool is not None else -1, bool(reseed))
+ 
+     def _obs_dict(self):
+-        obs = _split(self._obs, self.groups)
++        # CUDA training can replace the observation buffer with pinned memory.
++        layout = (self._obs.shape, self._obs.strides, self._obs.dtype,
++                  self._obs.flags.writeable, tuple(self.groups))
++        if self._obs is not self._obs_views_buffer or layout != self._obs_views_layout:
++            self._obs_views = _split(self._obs, self.groups)
++            self._obs_views_buffer = self._obs
++            self._obs_views_layout = layout
++        # Return fresh views: callers can change their metadata independently.
++        obs = {name: a.view() for name, a in self._obs_views.items()}
+         obs["selection"] = self._sel
+         return obs
+ 
 --- a/agent/src/antezero_agent/evaluation.py
 +++ b/agent/src/antezero_agent/evaluation.py
 @@ -9,7 +9,7 @@
@@ -264,3 +312,67 @@
              o, _, term, trunc, info = one.step(a.numpy(), np.ascontiguousarray(pk.numpy(), dtype=np.int32))
              if term[0] or trunc[0]:
                  ref.append((bool(info["won"][0]), int(info["ante"][0]), int(info["steps"][0])))
+@@ -116,3 +116,63 @@
+     main([*args, "deck=b_blue", "stake=1", f"total_steps={3 * 8 * 16}"])
+     assert [(r["deck"], r["stake"]) for r in rows(tmp_path / "f" / "eval.csv")] == [
+         ("b_red", "8"), ("b_red", "8"), ("b_blue", "1")]
++
++
++def test_views_match_fresh_splits_and_survive_buffer_replacement():
++    from antezero_agent.env import _split
++    n = 2
++    env = BalatroVecEnv(n, threads=1, deck='b_red', stake=8)
++    old, info = env.reset()
++    saved = old['hand']
++    assert np.shares_memory(saved, env.obs_buffer)
++    old['scalars'].shape = (n, 1, 48)
++    old['hand_levels'].flags.writeable = False
++    old.pop('deck')
++    fresh = env._obs_dict()
++    assert fresh['scalars'].shape == (n, 48)
++    assert fresh['hand_levels'].flags.writeable
++    assert 'deck' in fresh
++    assert fresh['selection'] is old['selection']
++    # The collector's CUDA path replaces this NumPy buffer with a Torch tensor view.
++    raw = torch.zeros(env.obs_buffer.shape, dtype=torch.float32)
++    env._obs = raw.numpy()
++    new, *_ = env.step(np.full(n, 2, np.int32))
++    expected = _split(env.obs_buffer, env.groups)
++    for key, a in expected.items():
++        b=new[key]
++        assert np.array_equal(a,b) and a.strides == b.strides and b.dtype == a.dtype
++        assert np.shares_memory(b, raw.numpy())
++    assert not np.shares_memory(saved, env.obs_buffer)
++    env._obs = env._obs.copy()
++    env._obs.flags.writeable = False
++    fresh = env._obs_dict()
++    assert not fresh['hand'].flags.writeable
++    env._obs.flags.writeable = True
++    assert env._obs_dict()['hand'].flags.writeable
++    env.groups = env.groups[::-1]
++    assert list(env._obs_dict()) == [x[0] for x in env.groups]+['selection']
++
++
++
++def test_gae_batched_terms_match_original_recurrence():
++    from antezero_agent.algorithms.rollout import RolloutBuffer
++
++    generator = torch.Generator().manual_seed(631)
++    for T, E in ((1, 8), (32, 64), (128, 512)):
++        b = RolloutBuffer(T, E, 2, 2, CPU, CPU)
++        b.r.copy_(torch.randn(T, E, generator=generator))
++        b.v.copy_(torch.randn(T, E, generator=generator))
++        b.d.copy_((torch.rand(T, E, generator=generator) < .1).float())
++        last = torch.randn(E, generator=generator)
++        for gamma, lam in ((1., .95), (.99, .97), (1., 1.), (.9, 0.)):
++            adv = torch.zeros_like(b.r)
++            g = torch.zeros(E)
++            for t in reversed(range(T)):
++                nv = last if t == T - 1 else b.v[t + 1]
++                nd = 1 - b.d[t]
++                delta = b.r[t] + gamma * nv * nd - b.v[t]
++                g = delta + gamma * lam * nd * g
++                adv[t] = g
++            result = b.gae(last, gamma, lam)
++            assert torch.equal(result.adv, adv.reshape(-1))
++            assert torch.equal(result.ret, (adv + b.v).reshape(-1))

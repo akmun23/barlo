@@ -1,6 +1,6 @@
 {
   "upstream_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
-  "patch_sha256": "1f5e70abd6465a9e0345aa80ad55e9b723cb9abb13b90a444f55ded3b79469cd",
+  "patch_sha256": "acebc443cb6be09c8b63d78fffddc0d9f5670f412be9ec20c037b8bb1f3e0632",
   "files": {
     "agent/src/antezero_agent/algorithms/collector.py": {
       "before_sha256": "27b3e6e58130105bb8cea5732dc4abecaa5d1fee49de4a2492d6cc8c3318c6a1",
@@ -12,7 +12,11 @@
     },
     "agent/src/antezero_agent/algorithms/rollout.py": {
       "before_sha256": "81986e2ec648b49f43fedadcf8c42691d87a214ad6cd6c2efdadc0247e039173",
-      "after_sha256": "02e05934bd96928336e41b81a2ef6949b87267e90ffa890c7828ffc9ccba5f96"
+      "after_sha256": "e709e55db8cf811218bd9627389c94d5f6516bd3bff8f0d67a584495d1ec768e"
+    },
+    "agent/src/antezero_agent/env.py": {
+      "before_sha256": "d125a351fe4b3d9d692be455c9e8f5462c5963d930994b5cfd69320bb38fda41",
+      "after_sha256": "e933ce23825dc929eef8651968040fb6bcaee664a1130a2f554c4498dc7a7917"
     },
     "agent/src/antezero_agent/evaluation.py": {
       "before_sha256": "dd01b53f895b20a2ebedb987963e671cb5a5ca94d44ce0860e43ec39a08ad796",
@@ -24,7 +28,7 @@
     },
     "agent/tests/test_evaluation.py": {
       "before_sha256": "a25fe6079eb02f30b7106b5e5ebae7daa23118d752b90eec1aae3494e2f463a6",
-      "after_sha256": "05b76ae17727497bd861faa850f366ffd02908d690b1981c249e8386c67c0b43"
+      "after_sha256": "b06007972a47bb7d04f7f8a9ea103af23ebe050dc46ea8a401b39fd03cf7f1bb"
     }
   }
 }

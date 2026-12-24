@@ -202,3 +202,46 @@ all sampled actions and episode counts, and produced final parameter relative
 L2 disagreement 4.721e-7. The small differences are not evidence of bitwise
 identical training or improved gameplay. No observation, action, environment,
 model architecture, checkpoint format, or published registry is changed.
+
+### Additional semantics-preserving CPU improvements
+
+The verified training checkout batches the independent TD-error and discount
+terms of GAE before its unchanged reverse recurrence. It also caches the
+vector observation layout while returning fresh views of the current native
+buffer, including after pinned-memory replacement. On one CPU thread,
+512 environments × 128 rollout steps reduced GAE from 3.23 ms to 0.99 ms
+(median of alternating benchmark repetitions), with bitwise identical
+advantages and returns. Observation-view construction fell from roughly
+10–12 μs to 2–3 μs per vector step; end-to-end larger-batch wrapper timing
+was inconclusive. The additional changes preserve model and optimizer
+tensors, training counters and curriculum state over four tiny native PPO
+updates on the published simulator wheel. These component measurements are
+not a claimed GPU or full-training throughput gain.
+
+CPU FP32 batched `barlo eval` on the exact pinned policy backend now
+compacts only unmasked-token linear and normalization work. The original
+attention dimensions, masks, parameter names, model format and stock picker
+remain unchanged. Single-game, other backends, GPU and gradient-enabled
+calls retain the original path.
+
+On CPU FP32 with the released General v2 weights, alternating batches of
+348 observations at sizes 16 and 64 reduced measured inference time by
+13.3% and 33.5%, respectively, with exact actions, ordered picks and
+values. A six-game matched run using the published native wheel preserved
+all 1,354 actual decisions and terminal outcomes and took 18.56 s versus
+16.47 s. These are local CPU measurements, not guaranteed improvements
+on every backend or batch size.
+
+Greedy CPU evaluation also avoids constructing card-pick masks for a batch
+when no action needs card selection, and otherwise retains the stock picker
+without recording unused training masks. Isolated post-encoder timing for
+homogeneous no-selection batches fell roughly 98%; mixed selection batches
+were effectively unchanged. The optimization is automatic based on the
+actual selected verbs, not a configurable threshold.
+
+Final public `barlo eval` entry-point parity also passed with the published
+wheel: three fixed literal games (24.60→20.10 s) and three fixed canonical
+games (35.68→27.33 s) reproduced every deterministic report field. These
+single paired wall times were measured under concurrent workload, not
+isolated throughput benchmarks. All 45 public tests and 126 upstream
+agent CPU tests passed with the combined edits.

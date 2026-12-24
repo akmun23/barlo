@@ -144,6 +144,7 @@ def _canonical_panel(model, dev, opts, threads, deck, stake, seed_base, episodes
     """
     import torch
     from antezero_agent.env import BalatroVecEnv
+    from .cpu_eval import greedy_eval_step
 
     n = min(batch, episodes)
     queues = [range(i, episodes, n) for i in range(n)]
@@ -172,11 +173,7 @@ def _canonical_panel(model, dev, opts, threads, deck, stake, seed_base, episodes
             mask = torch.from_numpy(np.ascontiguousarray(info["action_mask"])).to(dev)
             spec = torch.from_numpy(np.ascontiguousarray(info["sel_spec"])).to(dev).long()
             hctx = torch.from_numpy(np.ascontiguousarray(info["hand_ctx"])).to(dev).long()
-            with torch.no_grad():
-                a, _, _, pk, _, _ = model.act(
-                    x, mask, spec, hctx, info["hand_ctx"], amp=False,
-                    pick_fn=model.pick_cards, greedy=True,
-                )
+            a, pk, _ = greedy_eval_step(model, x, mask, spec, hctx, info["hand_ctx"])
             apk = torch.cat([a[:, None], pk], 1).cpu().numpy()
             o, _, term, trunc, info = env.step(
                 apk[:, 0], np.ascontiguousarray(apk[:, 1:], dtype=np.int32), reset_seeds=reset,
@@ -251,6 +248,8 @@ def main(argv: list[str] | None = None) -> None:
     model, _ = load_model(model_path, probe.groups, str(dev))
     probe.close()
     model.float().eval()
+    from .cpu_eval import enable_cpu_eval_compaction, greedy_eval_step
+    enable_cpu_eval_compaction(model, dev)
     max_steps = int(opts_src["max_steps"])
     if max_steps < 1:
         raise ValueError("max_steps must be positive")
@@ -301,10 +300,7 @@ def main(argv: list[str] | None = None) -> None:
                 spec_t = torch.from_numpy(np.stack(specs)).to(dev).long()
                 hctx_t = torch.from_numpy(np.stack(hctxs)).to(dev).long()
                 hctx_n = np.stack(hctxs).astype(np.int32)
-                with torch.no_grad():
-                    a, lp, val, pk, sp, pm = model.act(
-                        x, mask, spec_t, hctx_t, hctx_n, amp=False, pick_fn=model.pick_cards, greedy=True
-                    )
+                a, pk, _ = greedy_eval_step(model, x, mask, spec_t, hctx_t, hctx_n)
                 a = a.cpu().numpy()
                 pk = pk.cpu().numpy()
                 nxt = []
