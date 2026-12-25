@@ -1,0 +1,14 @@
+{
+  "upstream_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+  "patch_sha256": "05d8e02a30a12371296af4053ae30cac16000cd812af0b8f680727303b1a5827",
+  "files": {
+    "sim/src/balatro/hand_eval.rs": {
+      "before_sha256": "c5625ec8dd9f0fcde146e7e7119a646eb671d6304a70eedafc5e04f84fdf3289",
+      "after_sha256": "adcbb349db9f829a2802604b36c83e29b8ac53c286cd9074ab7eac961d22d202"
+    },
+    "sim/src/balatro/obs.rs": {
+      "before_sha256": "36c478a5f58c6dc16370d777e891b344f8c7ce44a97918f3220fb17e4ce47803",
+      "after_sha256": "bab9eef254fbf0d6321aeb0470acdc62f45a6649c1a91e61f3ec2fb5f4ab670a"
+    }
+  }
+}

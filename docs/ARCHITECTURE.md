@@ -245,3 +245,50 @@ games (35.68→27.33 s) reproduced every deterministic report field. These
 single paired wall times were measured under concurrent workload, not
 isolated throughput benchmarks. All 45 public tests and 126 upstream
 agent CPU tests passed with the combined edits.
+
+
+### Optional native observation cache
+
+The native-only patch reuses exact root card-selection masks during a single
+unchanged hand state, and reuses the sorted deck observation rows when every
+input to their encoding and order is identical. The cache key includes the
+card's observable properties, the boss/joker-dependent feature context and
+whether face-down cards are hidden. The original sorting, legality, scoring,
+RNG, observation dimensions and action protocol are unchanged.
+
+The published wheel and simulator pin remain unchanged. After normal setup,
+prepare and build the optional cache variant in its own checkout (requires
+Rust and `maturin`). Never
+overwrite the installed wheel or use it as publication evidence.
+
+```bash
+BARLO_ROOT="$PWD"
+.venv-azm/bin/python scripts/prepare_fast_training.py --native-cache
+CACHE="$BARLO_ROOT/.third_party/antezero-native-cache"
+maturin build --release --manifest-path "$CACHE/sim/py/Cargo.toml" --out "$CACHE/wheel"
+.venv-azm/bin/python -m zipfile -e "$CACHE"/wheel/*.whl "$CACHE/site"
+```
+
+Prepend `$CACHE/site` to `PYTHONPATH` for local tests or runs; omit it to use
+the released stock wheel. The preparation helper verifies the patch digest,
+before/after source hashes and exact changed-file set. The native cache
+regression tests check both cache hits and invalidation under card,
+visibility and Joker context changes. For an independent measurement, use
+`scripts/verify_native_cache.py`: run `record` with the same local checkpoint
+on each wheel, comparing the digest and per-game outcomes. Then run `replay`
+with the same saved trace on each wheel to time native steps without model
+inference or hashing.
+
+On a Ryzen 9 5900HS, using two CPU threads and the same compiler for both
+locally built wheels, a fixed 18,000-step trace from 30 Gold Stake games
+took a median of 0.14121 s without the caches and 0.13071 s with them (24
+repetitions per wheel, alternating A-B-B-A, **7.4% less native step time**).
+An earlier run under heavier concurrent workload measured a 12.2% reduction
+(0.23535 s to 0.20662 s, six repetitions per wheel).
+The published stock wheel and cached build also reproduced the complete
+independent policy trajectories: 9 wins each, identical actions, ordered
+picks, observations, selection/legality arrays, values and outcome records.
+These timings were obtained under concurrent system workload and exclude
+model inference; they are not a full-training or win-rate gain. The
+evaluation used the locally cached General model verified against the signed
+registry, 30 games across all 15 decks, seed base `84210000000`.

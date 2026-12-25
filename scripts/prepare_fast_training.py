@@ -6,6 +6,7 @@ are reinstalled, and the original source checkout is not modified.
 """
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import os
@@ -15,7 +16,7 @@ from pathlib import Path
 from bootstrap import ROOT, UPSTREAM_COMMIT
 
 PATCH = ROOT / "scripts" / "patches" / "antezero-training-compute.patch"
-MANIFEST = PATCH.with_suffix(".json")
+NATIVE_CACHE_PATCH = ROOT / "scripts" / "patches" / "antezero-native-cache.patch"
 
 
 def git(path: Path, *args: str) -> str:
@@ -32,11 +33,11 @@ def verify_files(root: Path, files: dict, key: str) -> None:
             raise RuntimeError(f"unexpected source hash: {name}")
 
 
-def prepare(source: Path, target: Path) -> Path:
+def prepare(source: Path, target: Path, patch: Path = PATCH) -> Path:
     source, target = source.resolve(), target.resolve()
-    manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+    manifest = json.loads(patch.with_suffix(".json").read_text(encoding="utf-8"))
     pin = manifest["upstream_commit"]
-    if pin != UPSTREAM_COMMIT or digest(PATCH) != manifest["patch_sha256"]:
+    if pin != UPSTREAM_COMMIT or digest(patch) != manifest["patch_sha256"]:
         raise RuntimeError("training patch does not match the current pinned upstream")
     if target == source or source in target.parents:
         raise RuntimeError("training checkout must be outside the original source")
@@ -59,8 +60,8 @@ def prepare(source: Path, target: Path) -> Path:
         check=True,
     )
     verify_files(target, manifest["files"], "before_sha256")
-    subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(target), "apply", "--check", str(PATCH)], check=True)
-    subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(target), "apply", str(PATCH)], check=True)
+    subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(target), "apply", "--check", str(patch)], check=True)
+    subprocess.run(["git", "-c", "core.autocrlf=false", "-C", str(target), "apply", str(patch)], check=True)
     verify_files(target, manifest["files"], "after_sha256")
     if set(git(target, "diff", "HEAD", "--name-only").splitlines()) != set(manifest["files"]):
         raise RuntimeError("training patch changed an unexpected file")
@@ -68,13 +69,20 @@ def prepare(source: Path, target: Path) -> Path:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native-cache", action="store_true", help="prepare isolated native cache source instead")
+    args = parser.parse_args()
     source = Path(os.environ.get("BARLO_UPSTREAM_DIR", ROOT / ".third_party" / "antezero")).expanduser()
-    target = ROOT / ".third_party" / "antezero-fast-training"
+    patch, name = (NATIVE_CACHE_PATCH, "antezero-native-cache") if args.native_cache else (PATCH, "antezero-fast-training")
+    target = ROOT / ".third_party" / name
     try:
-        path = prepare(source, target)
+        path = prepare(source, target, patch)
     except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise SystemExit(f"cannot prepare training checkout: {exc}") from exc
-    print(f"Verified training checkout: {path}\nPython source: {path / 'agent' / 'src'}")
+    if args.native_cache:
+        print(f"Verified native cache checkout: {path}\nNative source: {path / 'sim' / 'py' / 'Cargo.toml'}")
+    else:
+        print(f"Verified training checkout: {path}\nPython source: {path / 'agent' / 'src'}")
 
 
 if __name__ == "__main__":
