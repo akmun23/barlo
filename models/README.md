@@ -47,7 +47,7 @@ it.
 ## Replacing a model with a better one
 
 1. Evaluate the new checkpoint on fresh unseen seeds with
-   `barlo eval` / `scripts/eval_master_canonical.py` and write its
+   `barlo eval` and write its
    `metrics.json` and `CARD.md` under `models/<name>/`.
 2. Update the `.pt` fields in `models/registry.json` (`file`, `revision`,
    `sha256`, `bytes`, `headline`) and open a PR. No code changes are required.

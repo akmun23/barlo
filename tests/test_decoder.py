@@ -84,3 +84,7 @@ def test_decode_action_labels():
     assert decode_action("SELL_JOKER_0", [], st)["label"] == "Sell joker: Blueprint"
     assert decode_action("BUY_0", [], st)["label"] == "Buy #1: Mercury"
     assert decode_action("END_SHOP", [], st)["label"] == "Leave shop"
+    # A reorder names the cards it moves to the front: jokers or hand cards.
+    st["jokers"].append({"label": "Baron"})
+    assert decode_action("REORDER_JOKERS", [1, 0], st)["label"] == "Reorder jokers: Baron Blueprint"
+    assert decode_action("REORDER_HAND", [1], st)["label"] == "Reorder hand: K♥"

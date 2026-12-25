@@ -245,12 +245,12 @@ def decode_state(obs: dict[str, np.ndarray], groups, info: dict[str, Any] | None
 
 
 def decode_action(action_name: str, picks: list[int], state: dict[str, Any]) -> dict[str, Any]:
-    """Describe an action and the hand cards it picked."""
-    hand = state.get("hand", [])
+    """Describe an action and the cards it picked (jokers for REORDER_JOKERS, else hand cards)."""
+    cards = state.get("jokers" if action_name == "REORDER_JOKERS" else "hand", [])
     picked = []
     for i in picks:
-        if 0 <= i < len(hand):
-            picked.append(hand[i].get("label", "?"))
+        if 0 <= i < len(cards):
+            picked.append(cards[i].get("label", "?"))
     data: dict[str, Any] = {"action": action_name, "picked": picked, "picks": list(picks)}
     if action_name == "SELECT_BLIND":
         data["label"] = f"Select blind: {state.get('blind') or 'current'}"
@@ -312,6 +312,7 @@ def decode_action(action_name: str, picks: list[int], state: dict[str, Any]) -> 
             "REROLL": "Reroll shop",
             "SKIP_PACK": "Skip pack",
             "REORDER_JOKERS": "Reorder jokers" + (f": {' '.join(picked)}" if picked else ""),
+            "REORDER_HAND": "Reorder hand" + (f": {' '.join(picked)}" if picked else ""),
         }
         data["label"] = mapping.get(action_name, action_name)
     return data

@@ -14,7 +14,7 @@ Used by Barlo:
 - The Rust Balatro simulator (`antezero_sim`) and the agent package
   (`antezero_agent`: observation/action layout, `Policy` architecture,
   evaluator helpers, trainer) are installed from the upstream repository by
-  `scripts/setup_antezero_master.sh`; they are not vendored here.
+  `scripts/bootstrap.py`; they are not vendored here.
 - `src/barlo/play/ids.json` is copied from upstream
   `agent/src/antezero_agent/ids.json` (center/blind ids used to decode
   observations).

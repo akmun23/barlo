@@ -1,0 +1,286 @@
+"""Paired terminal rollouts of our own policy, from verified public strategic roots.
+
+No external demonstrations. Discovery and confirmation use different future worlds.
+All branches use the same local continuation policy, and a timeout is never a loss.
+"""
+
+from __future__ import annotations
+
+import argparse
+import gzip
+import json
+import time
+from pathlib import Path
+
+import experiment_multihorizon as mh
+import numpy as np
+import torch
+from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv, StartPool
+from computed import Buffers, forward, greedy, load_policy, on_device
+from imitate import cool, gpu
+from puzzle_rollout_compute import action_logp
+from puzzle_snapshots import checkpoint_plan
+
+BASE = Path("artifacts/imitate")
+MODEL = BASE / "b_25_last.pt"
+
+
+def roots(n, seed):
+    data = [json.loads(x) for x in gzip.open(BASE / "own_harvest_69000.jsonl.gz", "rt")]
+    rng = np.random.default_rng(seed)
+    buckets = {}
+    for ep in data:
+        if not ep["outcome"]["terminated"]:
+            continue
+        for r in ep["roots"]:
+            if r["picks"]:
+                continue
+            buckets.setdefault((r["deck"], r["ante"], r["family"]), []).append(r)
+    keys = [(d, a, f) for d in DECKS for a in range(1, 9) for f in ("blind", "shop")]
+    # Round-robin across all decks and ante strata; independent source game per root.
+    keys = [keys[i] for i in rng.permutation(len(keys))]
+    used, out = set(), []
+    for key in keys:
+        for i in rng.permutation(len(buckets.get(key, []))):
+            r = buckets[key][i]
+            identity = (r["deck"], r["seed"])
+            if identity not in used:
+                out.append(r)
+                used.add(identity)
+                break
+        if len(out) >= n:
+            break
+    return out
+
+
+def action_index(arm):
+    return arm if isinstance(arm, int) else arm[0]
+
+
+def action_cards(arm):
+    return () if isinstance(arm, int) else arm[1]
+
+
+class Native:
+    def __init__(self, rows, slots):
+        self.rows = rows
+        self.pool = StartPool()
+        self.ids = [-1] * len(rows)
+        for script, req in checkpoint_plan(rows):
+            counts = sorted({c for _, c in req})
+            ids = dict(zip(counts, self.pool.add(script, counts), strict=True))
+            for i, count in req:
+                self.ids[i] = ids[count]
+        self.env = BalatroVecEnv(slots, threads=6, **mh.options())
+        self.core = self.env._core
+        self.buf = (self.env._obs, self.env._sel, self.env._masks, self.env._specs, self.env._hctx)
+        self.computed = Buffers(self.core, slots)
+        self.n = slots
+        self.public_computed = {}
+
+    def reset(self, requests, reseed):
+        active = np.zeros(self.n, np.uint8)
+        seeds = np.zeros(self.n, np.uint64)
+        for lane, (r, seed) in enumerate(requests):
+            if self.ids[r] < 0:
+                raise ValueError("unreplayable root")
+            self.env.set_start(lane, self.pool, self.ids[r], reseed)
+            active[lane] = 1
+            seeds[lane] = seed
+        self.core.reset_active(seeds, active, *self.buf)
+        return active
+
+    def input_rows(self, active):
+        on = np.flatnonzero(active)
+        return on, [a[on] for a in self.buf], self.computed.rows(active, on)
+
+    def verify(self, on, r):
+        fingerprints = self.core.policy_fingerprints(np.asarray(on, np.int64), *self.buf)
+        return [list(fp) == self.rows[i]["fingerprint"] for fp, i in zip(fingerprints, r, strict=True)]
+
+    @torch.no_grad()
+    def shortlist(self, model, dev):
+        res = {}
+        for start in range(0, len(self.rows), self.n):
+            inds = [i for i in range(start, min(start + self.n, len(self.rows))) if self.ids[i] >= 0]
+            if not inds:
+                continue
+            active = self.reset([(i, 69_991_000_000) for i in inds], False)
+            on, b, comp = self.input_rows(active)
+            ok = self.verify(on, inds)
+            obs, sel, mask, spec, hctx = b
+            x = torch.from_numpy(np.concatenate([obs, sel], 1)).to(dev)
+            legal = torch.from_numpy(mask).to(dev).bool()
+            c = on_device(dev, comp, hctx)
+            o = forward(model, x, obs, c, amp=False)
+            scores = action_logp(model, o[0], o[3].float(), legal).cpu().numpy()
+            vmap = model.sel_vmap.cpu().numpy()
+            for j, i in enumerate(inds):
+                if not ok[j]:
+                    continue
+                incumbent = self.rows[i]["action"]
+                allowed = [int(a) for a in np.flatnonzero(mask[j]) if vmap[a] < 0 or spec[j, vmap[a], 1] < 0]
+                if incumbent not in allowed:
+                    continue
+                ranked = sorted(allowed, key=lambda a: scores[j, a], reverse=True)
+                # Retain high-policy candidates plus the structurally different exit/select action.
+                exits = [a for a in ranked if ACTIONS[a] in ("SELECT_BLIND", "SKIP_BLIND", "END_SHOP")]
+                candidates = list(dict.fromkeys([incumbent] + exits + ranked[:3]))[:4]
+                if len(candidates) > 1:
+                    res[i] = candidates
+                    self.public_computed[i] = tuple(arr[j].copy() for arr in comp)
+        return res
+
+    @torch.no_grad()
+    def grade(self, model, dev, tasks):
+        # A task is (root, candidate, shared future-seed).
+        results = {}
+        for start in range(0, len(tasks), self.n):
+            batch = tasks[start : start + self.n]
+            active = self.reset([(i, s) for i, _, s in batch], True)
+            on, b, comp = self.input_rows(active)
+            valid = self.verify(on, [i for i, _, _ in batch])
+            # Hidden resampling must not change ANY computed actor observation either.
+            for j, (i, a, s) in enumerate(batch):
+                if (
+                    not valid[j]
+                    or not b[2][j, action_index(a)]
+                    or not all(
+                        np.array_equal(arr[j], ref) for arr, ref in zip(comp, self.public_computed[i], strict=True)
+                    )
+                ):
+                    active[j] = 0
+                    results[i, a, s] = None
+            first = True
+            steps = 0
+            while active.any():
+                on = np.flatnonzero(active)
+                act = np.full(self.n, -1, np.int32)
+                picks = np.full((self.n, 5), -1, np.int32)
+                if first:
+                    act[on] = [action_index(batch[j][1]) for j in on]
+                    for j in on:
+                        cards = action_cards(batch[j][1])
+                        picks[j, : len(cards)] = cards
+                else:
+                    comp = self.computed.rows(active, on)
+                    if getattr(self, "ranker", None) is None:
+                        act[on], picks[on] = greedy([model], dev, *(a[on] for a in self.buf), comp)
+                    else:
+                        decks = [DECKS.index(self.rows[batch[j][0]]["deck"]) for j in on]
+                        act[on], picks[on] = self.ranker.act(model, dev, *(a[on] for a in self.buf), comp, decks)
+                info = self.core.step_active(act, picks, active, *self.buf)
+                bad = on[info["illegal"][on].astype(bool)]
+                if len(bad):
+                    if not first:
+                        raise RuntimeError("continuation proposed illegal action")
+                    for j in bad:
+                        results[batch[j]] = None
+                    active[bad] = 0
+                    on = on[~info["illegal"][on].astype(bool)]
+                over = on[(info["terminated"] | info["truncated"])[on].astype(bool)]
+                for lane in over:
+                    i, a, s = batch[lane]
+                    results[i, a, s] = (
+                        [bool(info["won"][lane]), int(info["ante"][lane])] if info["terminated"][lane] else None
+                    )
+                active[over] = 0
+                first = False
+                steps += 1
+                if steps > 10000:
+                    raise RuntimeError("native termination bound did not trigger")
+            print(json.dumps(dict(progress=min(start + self.n, len(tasks)), total=len(tasks))), flush=True)
+        return results
+
+    def close(self):
+        self.env.close()
+
+
+def worlds(i, stage, n):
+    return [72_000_000_000 + stage * 100_000_000 + i * 100 + k for k in range(n)]
+
+
+def score(rows, i, a, seeds):
+    return [rows.get((i, a, s)) for s in seeds]
+
+
+def choose_confirm(discovery, candidates, n):
+    out = {}
+    for i, arms in candidates.items():
+        w = worlds(i, 0, n)
+        vals = [score(discovery, i, a, w) for a in arms]
+        if any(any(x is None for x in r) for r in vals):
+            continue
+        # Terminal clears are primary; do not promote a non-winning arm only for a later ante.
+        wins = [sum(x[0] for x in r) for r in vals]
+        j = int(np.argmax(wins))
+        if wins[j] > wins[0]:
+            out[i] = [arms[0], arms[j]]
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--roots", type=int, default=120)
+    p.add_argument("--discovery", type=int, default=4)
+    p.add_argument("--confirm", type=int, default=8)
+    p.add_argument("--slots", type=int, default=384)
+    p.add_argument("--seed", type=int, default=731)
+    p.add_argument("--out", default=str(BASE / "own_terminal_teacher.json"))
+    args = p.parse_args()
+    t0 = time.monotonic()
+    selected = roots(args.roots, args.seed)
+    native = Native(selected, args.slots)
+    dev = torch.device("cuda")
+    cool()
+    torch.set_num_threads(2)
+    with gpu():
+        model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
+        model.eval()
+        arms = native.shortlist(model, dev)
+        print(json.dumps(dict(roots=len(selected), eligible=len(arms), arms=sum(map(len, arms.values())))), flush=True)
+        todo = [(i, a, w) for i, choices in arms.items() for w in worlds(i, 0, args.discovery) for a in choices]
+        discovery = native.grade(model, dev, todo)
+        finalist = choose_confirm(discovery, arms, args.discovery)
+        todo = [(i, a, w) for i, choices in finalist.items() for w in worlds(i, 1, args.confirm) for a in choices]
+        confirmation = native.grade(model, dev, todo)
+    native.close()
+    report = []
+    for i, cs in finalist.items():
+        s = worlds(i, 1, args.confirm)
+        x, y = [score(confirmation, i, a, s) for a in cs]
+        if any(v is None for v in x + y):
+            continue
+        plus = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
+        minus = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
+        report.append(
+            dict(
+                root=selected[i],
+                actions=cs,
+                names=[ACTIONS[a] for a in cs],
+                discovery=[score(discovery, i, a, worlds(i, 0, args.discovery)) for a in cs],
+                confirmation=[x, y],
+                plus=plus,
+                minus=minus,
+            )
+        )
+    out = dict(
+        args=vars(args),
+        selected=len(selected),
+        eligible=len(arms),
+        finalists=len(finalist),
+        confirmed=len(report),
+        gains=sum(r["plus"] for r in report),
+        harms=sum(r["minus"] for r in report),
+        seconds=time.monotonic() - t0,
+        roots=report,
+    )
+    dest = Path(args.out)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out))
+    tmp.replace(dest)
+    print(json.dumps({k: v for k, v in out.items() if k != "roots"}), flush=True)
+
+
+if __name__ == "__main__":
+    main()

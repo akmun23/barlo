@@ -75,13 +75,11 @@ count, code commit, and a 95% Wilson interval.
   --out /tmp/blue_3b_1000.json
 ```
 
-`scripts/eval_master_canonical.py` is a backwards-compatible wrapper around the
-same evaluator (`barlo eval`). All evaluation runs use greedy play, no search,
+All evaluation runs use greedy play, no search,
 no hidden information, `endless_ante=8`, `max_steps=3000`,
 `obs_hide_face_down=true`, `disable_softlocks=true`.
 
-The deployable evaluator for a single deck is
-`scripts/eval_master_canonical.py`; for the full 15-deck × 8-stake matrix use:
+The deployable evaluator for a single deck is `barlo eval`; for the full 15-deck × 8-stake matrix use:
 
 ```bash
 .venv-azm/bin/python scripts/sweep_all_decks_stakes.py \

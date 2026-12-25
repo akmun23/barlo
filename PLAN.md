@@ -16,7 +16,7 @@ anyone can:
 1. install it (`./setup.sh` / `setup.ps1` / `python scripts/bootstrap.py`),
 2. **download** published models (`barlo download <name>`) with SHA-256 +
    pinned-revision verification from `huggingface.co/nickzltk/barlo`,
-3. **evaluate** them (`barlo eval ...`, `scripts/eval_master_canonical.py`),
+3. **evaluate** them (`barlo eval ...`),
 4. **watch** it play (`barlo play`, HTML replay viewer),
 5. **reproduce** training (pinned AnteZero simulator + documented recipe),
 6. **publish** new model revisions through a signed, verified pipeline.

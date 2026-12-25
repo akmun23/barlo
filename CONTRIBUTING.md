@@ -64,7 +64,7 @@ Pure-package tests (registry, decoder, replay HTML) run in either environment.
    exported manifest. A changed contract (obs/action/env schema, arch, runtime,
    required feature) requires a `CONTRACTS.md` bump and client support first.
 6. Verify: `barlo models`, `barlo download <name>`, `barlo doctor`, and
-   `.venv-azm/bin/python scripts/eval_master_canonical.py --model <name> ...`
+   `.venv-azm/bin/barlo eval --model <name> ...`
    on a small panel; confirm the SHA check passes.
 7. Add the model row to `models/README.md` and update `README.md` results
    highlights if the headline changed, then open a PR using the checklist

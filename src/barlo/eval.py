@@ -2,7 +2,8 @@ r"""Evaluate a Barlo policy on literal or canonical seed panels.
 
 Greedy play, no search, no hidden information, stopping at the ante-8 win
 (``endless_ante=8``). Reports win rate with a 95% Wilson interval and mean
-ante. Mirrors the observation/action layout of the AnteZero-master simulator.
+ante. Uses FP32 inference for both seed modes; every requested seed contributes
+to the denominator, even if truncated or unfinished. Mirrors the observation/action layout of the AnteZero-master simulator.
 
 Examples:
   barlo eval --model barlo-green --deck b_green --stake 8 \
@@ -37,11 +38,10 @@ DEFAULTS = {
     "endless_ante": 8,
     "disable_softlocks": True,
     "obs_hide_face_down": True,
-    "reward_win_log": True,
+    "win_log": True,
     "reward_skip_deferred": True,
-    "reward_money": False,
+    "reward_mode": "blinds",
     "money_per_reward": 15.0,
-    "reward_best_score": False,
     "reward_blind": 1.0,
     "reward_win": 10.0,
     "reward_deckfix": 0.0,
@@ -93,6 +93,49 @@ def _resolve_model(model: str, config: str | None) -> tuple[Path, Path | None, d
     return path, cfg if cfg and cfg.exists() else None, entry.contract, entry.sha256
 
 
+def _episode_record(seed: int, info: dict, terminated: bool, truncated: bool, steps: int, **extra) -> dict:
+    dead_end = bool(info.get("dead_end", False))
+    won = bool(info.get("won", False)) and terminated and not truncated and not dead_end
+    outcome = (
+        "truncated" if truncated else
+        "dead_end" if dead_end else
+        "won" if won else
+        "lost" if terminated else "unfinished"
+    )
+    return {
+        "seed": str(seed),
+        "won": won,
+        "ante": int(info.get("ante", 0) or 0),
+        "steps": int(info.get("steps", steps)),
+        "trunc": bool(truncated),
+        "terminated": bool(terminated),
+        "dead_end": dead_end,
+        "illegal": bool(info.get("illegal", False)),
+        "outcome": outcome,
+        **extra,
+    }
+
+
+def _panel_stats(rows: list[dict], episodes: int, seed_base: int) -> dict:
+    if [r["seed"] for r in rows] != [str(seed_base + i) for i in range(episodes)]:
+        raise RuntimeError("evaluation did not record exactly one result per requested seed")
+    wins = sum(r["won"] for r in rows)
+    antes = [r["ante"] for r in rows]
+    outcomes = {status: sum(r["outcome"] == status for r in rows)
+                for status in ("won", "lost", "truncated", "dead_end", "unfinished")}
+    lo, hi = wilson(wins, episodes)
+    return {
+        "episodes": episodes,
+        "wins": wins,
+        "win_rate": wins / episodes,
+        "win_ci95": [lo, hi],
+        "outcomes": outcomes,
+        "softlocks_avoided": sum(r.get("softlocks_avoided", 0) for r in rows),
+        "mean_ante": float(np.mean(antes)),
+        "ante_hist": {str(k): antes.count(k) for k in sorted(set(antes))},
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="registry id/name, or path to model.pt")
@@ -107,6 +150,10 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--out", default=None)
     ap.add_argument("--records", default=None)
     args = ap.parse_args(argv)
+    if args.episodes < 1 or args.batch < 1:
+        ap.error("--episodes and --batch must be positive")
+    if args.seed_mode == "canonical" and not 0 <= args.seed_base <= 2**64 - args.episodes:
+        ap.error("canonical seed panel must fit in uint64")
 
     try:
         import torch
@@ -114,7 +161,7 @@ def main(argv: list[str] | None = None) -> None:
         from antezero_agent.models import load as load_model
     except ImportError as exc:
         raise SystemExit(
-            "The Barlo simulator backend is not installed. Run `bash scripts/setup_antezero_master.sh` "
+            "The Barlo simulator backend is not installed. Run `./setup.sh` "
             "and use `.venv-azm/bin/barlo eval ...`."
         ) from exc
 
@@ -130,30 +177,37 @@ def main(argv: list[str] | None = None) -> None:
     if args.device == "auto":
         args.device = "cuda" if torch.cuda.is_available() else "cpu"
     dev = torch.device(args.device)
+    # Evaluation evidence must use FP32 independently of the training precision.
+    torch.set_float32_matmul_precision("highest")
+    if dev.type == "cuda":
+        torch.backends.cudnn.allow_tf32 = False
     probe = BalatroEnv(**opts)
-    model, mc = load_model(model_path, probe.groups, str(dev))
-    model.eval()
+    model, _ = load_model(model_path, probe.groups, str(dev))
+    probe.close()
+    model.float().eval()
+    max_steps = int(opts_src["max_steps"])
+    if max_steps < 1:
+        raise ValueError("max_steps must be positive")
 
     if args.seed_mode == "canonical":
         t0 = time.time()
         G = args.episodes
         E = min(args.batch, G)
-        wins = 0
-        antes: list[int] = []
         rows: list[dict] = []
         for start in range(0, G, E):
             n = min(E, G - start)
-            env = BalatroVecEnv(n, threads=int(cfg.get("env_threads", 8)), **env_kwargs(opts_src))
+            env = BalatroVecEnv(n, threads=int(cfg.get("env_threads", 8)), **opts)
             for i in range(n):
                 env.set_deck(i, args.deck, args.stake)
-            o, info = env.reset(seeds=np.arange(args.seed_base + start, args.seed_base + start + n, dtype=np.uint64))
-            cur = np.arange(n)
-            nxt = np.arange(n, 2 * n)
-            queue = 2 * n
+            seeds = np.asarray([args.seed_base + start + i for i in range(n)], dtype=np.uint64)
+            o, info = env.reset(seeds=seeds)
+            # Slots auto-reset on termination; ignore everything after their first game.
+            # Reuse the initial seed for padding rather than choosing an order-dependent seed.
             rec: dict[int, dict] = {}
-            left = n
+            pending = np.ones(n, dtype=bool)
             steps = 0
-            while left > 0 and steps <= int(opts_src.get("max_steps", 3000)) + 10:
+            softlocks_avoided = np.zeros(n, dtype=np.int64)
+            while pending.any() and steps < max_steps:
                 x = torch.cat(
                     [
                         torch.from_numpy(np.ascontiguousarray(env.obs_buffer)).to(dev),
@@ -163,7 +217,7 @@ def main(argv: list[str] | None = None) -> None:
                 )
                 mask = torch.from_numpy(np.ascontiguousarray(info["action_mask"])).to(dev)
                 spec = torch.from_numpy(np.ascontiguousarray(info["sel_spec"])).to(dev).long()
-                hctx = torch.from_numpy(np.ascontiguousarray(info["hand_ctx"])).to(dev)
+                hctx = torch.from_numpy(np.ascontiguousarray(info["hand_ctx"])).to(dev).long()
                 with torch.no_grad():
                     a, lp, val, pk, sp, pm = model.act(
                         x,
@@ -171,122 +225,97 @@ def main(argv: list[str] | None = None) -> None:
                         spec,
                         hctx,
                         info["hand_ctx"],
-                        amp=(dev.type == "cuda" and bool(cfg.get("bf16", False))),
+                        amp=False,
                         pick_fn=model.pick_cards,
                         greedy=True,
                     )
                 apk = torch.cat([a[:, None], pk], 1).cpu().numpy()
                 o, _, term, trunc, info = env.step(
-                    apk[:, 0], np.ascontiguousarray(apk[:, 1:], dtype=np.int32), reset_seeds=args.seed_base + nxt
+                    apk[:, 0], np.ascontiguousarray(apk[:, 1:], dtype=np.int32), reset_seeds=seeds
                 )
                 steps += 1
-                fin = np.flatnonzero(term | trunc)
+                softlocks_avoided += info["softlocks_avoided"] * pending
+                fin = np.flatnonzero((term | trunc) & pending)
                 for i in fin:
-                    if cur[i] < n:
-                        won = bool(info["won"][i])
-                        ante = int(info["ante"][i] or 0)
-                        rec[int(cur[i])] = {"won": won, "ante": ante, "steps": int(info["steps"][i]) if "steps" in info else steps}
-                        left -= 1
-                        wins += won
-                        antes.append(ante)
-                    cur[i], nxt[i], queue = nxt[i], queue, queue + 1
-            rows += [{"batch": start, "slot": k, **v} for k, v in rec.items()]
-        n = len(antes)
-        lo, hi = wilson(wins, n)
-        out = {
-            "model": str(model_path),
-            "model_sha256": model_sha256,
-            "contract": model_contract,
-            "deck": args.deck,
-            "stake": args.stake,
-            "seed_base": args.seed_base,
-            "seed_mode": "canonical",
-            "episodes": n,
-            "wins": wins,
-            "win_rate": wins / max(1, n),
-            "win_ci95": [lo, hi],
-            "mean_ante": float(np.mean(antes)) if antes else 0.0,
-            "ante_hist": {str(k): int(sum(1 for x in antes if x == k)) for k in sorted(set(antes))},
-            "seconds": round(time.time() - t0, 1),
-        }
-        print(json.dumps(out, indent=2))
-        if args.out:
-            Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1), encoding="utf-8")
-        return
-
-    seeds = [str(args.seed_base + i) for i in range(args.episodes)]
-    results: dict[str, dict] = {}
-    t0 = time.time()
-    done = 0
-    batch_size = min(args.batch, len(seeds))
-    for start in range(0, len(seeds), batch_size):
-        batch = seeds[start : start + batch_size]
-        envs = []
-        obs = []
-        infos = []
-        for s in batch:
-            e = BalatroEnv(**opts)
-            e.set_deck(args.deck, args.stake)
-            o, info = e.reset(options={"seed_str": s})
-            envs.append(e)
-            obs.append(o)
-            infos.append(info)
-        active = list(range(len(envs)))
-        steps = 0
-        while active:
-            xs = []
-            masks = []
-            specs = []
-            hctxs = []
-            for idx in active:
-                e = envs[idx]
-                o = obs[idx]
-                info = infos[idx]
-                xs.append(np.concatenate([e.obs_buffer, o["selection"]]))
-                masks.append(info["action_mask"])
-                specs.append(e.sel_specs())
-                hctxs.append(e.hand_ctx())
-            x = torch.from_numpy(np.stack(xs)).to(dev)
-            mask = torch.from_numpy(np.stack(masks)).to(dev)
-            spec_t = torch.from_numpy(np.stack(specs)).to(dev).long()
-            hctx_t = torch.from_numpy(np.stack(hctxs)).to(dev).long()
-            hctx_n = np.stack(hctxs).astype(np.int32)
-            with torch.no_grad():
-                a, lp, val, pk, sp, pm = model.act(
-                    x, mask, spec_t, hctx_t, hctx_n, amp=False, pick_fn=model.pick_cards, greedy=True
-                )
-            a = a.cpu().numpy()
-            pk = pk.cpu().numpy()
-            nxt = []
-            for j, idx in enumerate(active):
-                e = envs[idx]
-                cards = [int(c) for c in pk[j] if int(c) >= 0]
-                o, r, term, trunc, info = e.step((int(a[j]), cards))
-                steps += 1
-                if term or trunc:
-                    s = batch[idx]
-                    won = bool(info.get("won", False))
-                    ante = int(info.get("ante", 0) or 0)
-                    results[s] = {
-                        "seed": s,
-                        "won": won,
-                        "ante": ante,
-                        "steps": steps,
-                        "trunc": bool(trunc),
-                        "illegal": bool(info.get("illegal", False)),
-                    }
-                    done += 1
-                else:
-                    nxt.append(idx)
-                    obs[idx] = o
-                    infos[idx] = info
-            active = nxt
-        if start == 0 or done % 100 < batch_size:
-            print("batch done", done, "/", len(seeds), "wins", sum(v["won"] for v in results.values()), "t", round(time.time() - t0, 1), flush=True)
-    rows = list(results.values())
-    n = len(rows)
-    wins = sum(r["won"] for r in rows)
-    lo, hi = wilson(wins, n)
+                    item = {key: info[key][i] for key in ("won", "ante", "steps", "dead_end", "illegal")}
+                    rec[int(i)] = _episode_record(
+                        int(seeds[i]), item, bool(term[i]), bool(trunc[i]), steps, batch=start, slot=int(i),
+                        softlocks_avoided=int(softlocks_avoided[i]),
+                    )
+                pending[fin] = False
+            for i in range(n):
+                if i not in rec:
+                    item = {key: info[key][i] for key in ("won", "ante", "steps", "dead_end", "illegal")}
+                    rec[i] = _episode_record(int(seeds[i]), item, False, False, steps, batch=start, slot=i,
+                                             softlocks_avoided=int(softlocks_avoided[i]))
+            rows.extend(rec[i] for i in range(n))
+            env.close()
+    else:
+        seeds = [str(args.seed_base + i) for i in range(args.episodes)]
+        results: dict[str, dict] = {}
+        t0 = time.time()
+        done = 0
+        batch_size = min(args.batch, len(seeds))
+        for start in range(0, len(seeds), batch_size):
+            batch = seeds[start : start + batch_size]
+            envs = []
+            obs = []
+            infos = []
+            for s in batch:
+                e = BalatroEnv(**opts)
+                e.set_deck(args.deck, args.stake)
+                o, info = e.reset(options={"seed_str": s})
+                envs.append(e)
+                obs.append(o)
+                infos.append(info)
+            active = list(range(len(envs)))
+            steps = [0] * len(envs)
+            softlocks_avoided = [0] * len(envs)
+            while active:
+                xs = []
+                masks = []
+                specs = []
+                hctxs = []
+                for idx in active:
+                    e = envs[idx]
+                    o = obs[idx]
+                    info = infos[idx]
+                    xs.append(np.concatenate([e.obs_buffer, o["selection"]]))
+                    masks.append(info["action_mask"])
+                    specs.append(e.sel_specs())
+                    hctxs.append(e.hand_ctx())
+                x = torch.from_numpy(np.stack(xs)).to(dev)
+                mask = torch.from_numpy(np.stack(masks)).to(dev)
+                spec_t = torch.from_numpy(np.stack(specs)).to(dev).long()
+                hctx_t = torch.from_numpy(np.stack(hctxs)).to(dev).long()
+                hctx_n = np.stack(hctxs).astype(np.int32)
+                with torch.no_grad():
+                    a, lp, val, pk, sp, pm = model.act(
+                        x, mask, spec_t, hctx_t, hctx_n, amp=False, pick_fn=model.pick_cards, greedy=True
+                    )
+                a = a.cpu().numpy()
+                pk = pk.cpu().numpy()
+                nxt = []
+                for j, idx in enumerate(active):
+                    e = envs[idx]
+                    cards = [int(c) for c in pk[j] if int(c) >= 0]
+                    o, r, term, trunc, info = e.step((int(a[j]), cards))
+                    steps[idx] += 1
+                    softlocks_avoided[idx] += int(info["softlocks_avoided"])
+                    if term or trunc or steps[idx] >= max_steps:
+                        s = batch[idx]
+                        results[s] = _episode_record(int(s), info, bool(term), bool(trunc), steps[idx],
+                                                     softlocks_avoided=softlocks_avoided[idx])
+                        e.close()
+                        done += 1
+                    else:
+                        nxt.append(idx)
+                        obs[idx] = o
+                        infos[idx] = info
+                active = nxt
+            if start == 0 or done % 100 < batch_size:
+                print("batch done", done, "/", len(seeds), "wins", sum(v["won"] for v in results.values()), "t", round(time.time() - t0, 1), flush=True)
+        rows = [results[s] for s in seeds]
     out = {
         "model": str(model_path),
         "model_sha256": model_sha256,
@@ -295,12 +324,12 @@ def main(argv: list[str] | None = None) -> None:
         "stake": args.stake,
         "seed_base": args.seed_base,
         "seed_mode": args.seed_mode,
-        "episodes": n,
-        "wins": wins,
-        "win_rate": wins / max(1, n),
-        "win_ci95": [lo, hi],
-        "mean_ante": float(np.mean([r["ante"] for r in rows])) if rows else 0.0,
-        "ante_hist": {str(k): sum(1 for r in rows if r["ante"] == k) for k in sorted(set(r["ante"] for r in rows))},
+        "precision": "fp32",
+        "device": str(dev),
+        "batch": args.batch,
+        "max_steps": max_steps,
+        "disable_softlocks": bool(opts_src["disable_softlocks"]),
+        **_panel_stats(rows, args.episodes, args.seed_base),
         "seconds": round(time.time() - t0, 1),
     }
     print(json.dumps(out, indent=2))
@@ -308,5 +337,5 @@ def main(argv: list[str] | None = None) -> None:
         Path(args.out).write_text(json.dumps({**out, "rows": rows}, indent=1), encoding="utf-8")
     if args.records:
         with open(args.records, "w", encoding="utf-8") as f:
-            for r in sorted(rows, key=lambda r: r["seed"]):
+            for r in rows:
                 f.write(json.dumps(r) + "\n")

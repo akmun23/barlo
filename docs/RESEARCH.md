@@ -1,0 +1,50 @@
+# Local fork research
+
+This is an experimental, local-only workflow. It does not publish models, change
+the released registry or imply client compatibility. Read [CONTRACTS.md](../CONTRACTS.md).
+Generated data, checkpoints, logs, native build outputs and wheels remain ignored;
+source recipes and patches are tracked. Do not remove active run dependencies.
+
+## Native simulator
+
+The released AnteZero pin is `4475dadcdebca50653143f1a6d8185f82c69ddc3`.
+`patches/antezero-computed-v5-joker-research.patch` reconstructs the separate
+native research source, including public-only face-down card/Joker beliefs and
+computed candidate inputs. It is not the released environment contract.
+Apply it only to an isolated copy. The patch has been checked against the clean
+pin and reconstructs all 45 changed/new files byte-for-byte.
+
+```bash
+./artifacts/computed/build.sh v5-joker-rebuild
+source artifacts/computed/env.sh
+export PYTHONPATH="$PWD/artifacts/computed/hidden-wheel/v5-joker-rebuild/site:$PYTHONPATH"
+```
+
+The build does not overwrite existing wheels. Keep `v4` frozen while comparing
+new versions. To reproduce an evaluation, use its exact native/checkpoint hashes,
+seed panel, selection settings and recorded output.
+
+## Current own-policy experiments
+
+The user-authorized incumbent is `artifacts/imitate/b_25_last.pt` plus the
+`own_blind_ranker_extended_last.pt` rescue selector. The starting checkpoint
+was trained from the original Barlo plus imitation; ongoing experiments collect
+only our own simulator trajectories. No external weights, new external
+demonstrations, hidden-state policy inputs or LLM gameplay wrappers.
+
+| Purpose | Existing entry point under `artifacts/imitate/` |
+|---|---|
+| Full-game paired evaluation | `fresh_eval.py`, `compare_rankers.py` |
+| Own trajectory harvesting | `harvest_own.py`, `harvest_risk.py` |
+| Blind and terminal labels | `own_blind_teacher.py`, `own_terminal_teacher.py` |
+| Recover losing trajectories | `backtrack_teacher.py` |
+| Strategic decisions | `strategic_pairs.py`, `strategic_racing.py`, `opus_strategic_ranker.py` |
+| Discard curriculum | `discard_curriculum.py`, `discard_features.py`, `discard_ranker.py` |
+| Rescue disagreement | `rescue_disagreement.py`, `rescue_gate.py` |
+
+Keep the current paths until ongoing jobs finish. The simulator patch, model
+recipes and evaluation scripts are local fork changes, not a public release.
+Do not force-add checkpoints or data. Test new selectors against unchanged
+incumbents on independent, deck-balanced Gold panels before retaining them.
+The objective is a higher than 70% full-game win rate across all decks, not
+improvement on a particular seed or on puzzle accuracy alone.

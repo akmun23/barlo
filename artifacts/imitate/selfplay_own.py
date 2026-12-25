@@ -1,0 +1,396 @@
+"""Own-data curriculum PPO, with terminal-win supervision; research only.
+
+Uses the user-authorized locally trained starting checkpoint and exclusively local
+own-policy self-play / replay-verified own starts thereafter. No external BC.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import experiment_multihorizon as mh
+import numpy as np
+import torch
+from antezero_agent.algorithms.optim import build_optimizer
+from antezero_agent.env import DECKS, BalatroVecEnv
+from computed import Buffers, choose, forward, load_policy, on_device
+from imitate import cool, gpu
+from own_curriculum import OwnCurriculum
+from puzzle_rollout_compute import action_logp
+from selfplay import spec_rows
+from torch import nn
+
+
+def add_win_head(m, path):
+    m.terminal_win = nn.Sequential(nn.Linear(m.d, 128), nn.GELU(), nn.Linear(128, 1))
+    nn.init.zeros_(m.terminal_win[-1].weight)
+    nn.init.zeros_(m.terminal_win[-1].bias)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    if "terminal_head" in ck:
+        m.terminal_win.load_state_dict(ck["terminal_head"])
+    return m
+
+
+def forward_dual(m, x, obs, c):
+    captured = []
+    handle = m.v.register_forward_pre_hook(lambda _module, args: captured.append(args[0]))
+    try:
+        o = forward(m, x, obs, c, amp=False)
+    finally:
+        handle.remove()
+    if len(captured) != 1:
+        raise RuntimeError("expected exactly one shared value readout")
+    ro = captured[0].float()
+    return o, m.terminal_win(ro).squeeze(-1), ro
+
+
+class Arena:
+    def __init__(self, n, steps, seed, start_frac, threads=6, focus_deck=None):
+        self.n, self.T = n, steps
+        self.next = 70_000_000_000 + seed * 100_000_000
+        self.curriculum = OwnCurriculum(seed, start_frac, focus_deck)
+        self.env = env = BalatroVecEnv(n, threads=threads, **mh.options())
+        self.core, self.seen = env._core, Buffers(env._core, n)
+        self.buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+        self.all = np.ones(n, np.uint8)
+        self.deck = np.zeros(n, np.int32)
+        self.start_ante = np.zeros(n, np.int32)
+        self.pending = [[] for _ in range(n)]
+        self.done = []
+        self.start(np.arange(n))
+        keep = [np.concatenate(self.buf[:2], 1), *self.buf[2:], *self.seen.all]
+        self.store = [np.zeros((steps, *z.shape), z.dtype) for z in keep]
+
+    def start(self, free):
+        if not len(free):
+            return
+        fresh, seeds = np.zeros(self.n, np.uint8), np.zeros(self.n, np.uint64)
+        fresh[free] = 1
+        for i in free:
+            d, a = self.curriculum.choose(self.env, int(i))
+            self.deck[i], self.start_ante[i] = d, a
+            self.pending[i].clear()
+        seeds[free] = np.arange(self.next, self.next + len(free))
+        self.next += len(free)
+        self.core.reset_active(seeds, fresh, *self.buf)
+
+    def now(self):
+        comp = self.seen.rows(self.all, slice(None))
+        return [np.concatenate(self.buf[:2], 1), *self.buf[2:], *comp]
+
+    @torch.no_grad()
+    def play(self, m, dev):
+        T, n = self.T, self.n
+        act = np.zeros((T, n), np.int32)
+        picks = np.zeros((T, n, 5), np.int32)
+        lp, rew = (np.zeros((T, n), np.float32) for _ in range(2))
+        end, term, trunc = (np.zeros((T, n), bool) for _ in range(3))
+        val, win_val = (np.zeros((T + 1, n), np.float32) for _ in range(2))
+        won_reward, win_target = (np.zeros((T, n), np.float32) for _ in range(2))
+        known = np.zeros((T, n), bool)
+        valid_adv = np.ones((T, n), bool)
+        starts = np.zeros(n, int)
+        completed = []
+        m.eval()
+        for t in range(T + 1):
+            z = self.now()
+
+            def to(q):
+                return torch.from_numpy(q).to(dev)
+
+            c = on_device(dev, z[4:], z[3])
+            o, w, ro = forward_dual(m, to(z[0]), z[0], c)
+            val[t] = m.value(o[1]).cpu().numpy()
+            win_val[t] = w.sigmoid().cpu().numpy()
+            if t == T:
+                break
+            for s, q in zip(self.store, z):
+                s[t] = q
+            # Stored detached low-dimensional readouts allow complete-episode terminal supervision
+            # across rollout boundaries without retaining all high-dimensional observations.
+            host_ro = ro.to(torch.float16).cpu().numpy()
+            for i in range(n):
+                self.pending[i].append(host_ro[i].copy())
+            la = action_logp(m, o[0], o[3].float(), to(z[1]).bool())
+            a = (la - torch.empty_like(la).exponential_().log()).argmax(1)
+            logp = la.gather(1, a[:, None])[:, 0]
+            r, vi, lo, hi, el = spec_rows(m, a, to(z[2]))
+            pk = torch.full((n, 5), -1, dtype=torch.long, device=dev)
+            if len(r):
+                pk[r], extra = choose(
+                    [m], [1.0], [o], c, r, a[r], vi[r], lo[r], hi[r], el[r], to(z[3]).long()[r], z[3], sample=True
+                )
+                logp = logp.index_add(0, r, extra)
+            act[t], picks[t], lp[t] = a.cpu().numpy(), pk.cpu().numpy(), logp.cpu().numpy()
+            info = self.core.step_active(act[t], picks[t], self.all, *self.buf)
+            if info["illegal"].any():
+                raise RuntimeError("illegal native action")
+            term[t], trunc[t] = info["terminated"], info["truncated"]
+            end[t] = term[t] | trunc[t]
+            rew[t] = info["reward"]
+            over = np.flatnonzero(end[t])
+            for i in over:
+                won = bool(info["won"][i])
+                if term[t, i]:
+                    win_target[starts[i] : t + 1, i] = won
+                    known[starts[i] : t + 1, i] = True
+                    won_reward[t, i] = won
+                    completed.append((np.stack(self.pending[i]), won))
+                else:
+                    # No value of the native final timeout observation is available.
+                    # Never bootstrap a timeout from the next reset, or supervise it as a loss.
+                    valid_adv[starts[i] : t + 1, i] = False
+                self.curriculum.outcome(self.deck[i], self.start_ante[i], int(info["ante"][i]), won, term[t, i])
+                self.done.append(
+                    (
+                        won,
+                        min(8, int(info["ante"][i])),
+                        int(self.deck[i]),
+                        int(self.start_ante[i]),
+                        bool(term[t, i]),
+                        bool(trunc[t, i]),
+                    )
+                )
+                starts[i] = t + 1
+            self.start(over)
+        adv, wa = (np.zeros((T, n), np.float32) for _ in range(2))
+        g, wg = np.zeros(n, np.float32), np.zeros(n, np.float32)
+        for t in reversed(range(T)):
+            cont = ~end[t]
+            g = rew[t] + val[t + 1] * cont - val[t] + 0.95 * cont * g
+            wg = won_reward[t] + win_val[t + 1] * cont - win_val[t] + 0.95 * cont * wg
+            adv[t], wa[t] = g, wg
+
+        # The shaped critic also excludes current-rollout timeout segments from the update.
+        def flat(q):
+            return q.reshape(T * n, *q.shape[2:])
+
+        return (
+            [flat(s) for s in self.store],
+            [flat(q) for q in (act, picks, lp, adv, adv + val[:-1], val[:-1], wa, win_target, known, valid_adv)],
+            completed,
+        )
+
+
+def evaluate(m, dev, inp, act, picks):
+    def to(q):
+        return torch.from_numpy(np.ascontiguousarray(q)).to(dev, non_blocking=True)
+
+    c = on_device(dev, inp[4:], inp[3])
+    o, w, _ = forward_dual(m, to(inp[0]), inp[0], c)
+    a, pk = to(act).long(), to(picks).long()
+    la = action_logp(m, o[0], o[3].float(), to(inp[1]).bool())
+    lp, ent = la.gather(1, a[:, None])[:, 0], -(la.exp() * la.clamp(min=-1e4)).sum(1)
+    r, vi, lo, hi, el = spec_rows(m, a, to(inp[2]))
+    if len(r):
+        x, e = choose(
+            [m], [1.0], [o], c, r, a[r], vi[r], lo[r], hi[r], el[r], to(inp[3]).long()[r], inp[3], order=pk[r]
+        )
+        lp, ent = lp.index_add(0, r, x), ent.index_add(0, r, e)
+    return lp, ent, o[1].float(), w
+
+
+def checkpoint(path, m, config, update, args):
+    # Keep the research extra terminal head separate from policy state so the existing
+    # computed evaluator consumes exactly the checkpoint's declared policy tensors.
+    model = {k: v.detach().cpu() for k, v in m.state_dict().items() if not k.startswith("terminal_win.")}
+    head = {k: v.detach().cpu() for k, v in m.terminal_win.state_dict().items()}
+    output = Path(path)
+    tmp = output.with_suffix(output.suffix + ".tmp")
+    torch.save(
+        dict(
+            model=model,
+            config=config,
+            terminal_head=head,
+            update=update,
+            args=vars(args),
+            provenance="own simulator self-play and own replay starts only",
+        ),
+        tmp,
+    )
+    tmp.replace(output)
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--start", default="artifacts/imitate/b_25_last.pt")
+    p.add_argument("--out", required=True)
+    p.add_argument("--updates", type=int, default=5)
+    p.add_argument("--lr", type=float, default=1e-5)
+    p.add_argument("--lanes", type=int, default=256)
+    p.add_argument("--steps", type=int, default=64)
+    p.add_argument("--batch", type=int, default=2048)
+    p.add_argument("--micro", type=int, default=256)
+    p.add_argument("--start-frac", type=float, default=0.35)
+    p.add_argument("--terminal-mix", type=float, default=0.2)
+    p.add_argument("--warm", type=int, default=1)
+    p.add_argument("--every", type=int, default=5)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--focus-deck", choices=DECKS, default=None)
+    p.add_argument("--head-only", action="store_true")
+    args = p.parse_args()
+    torch.manual_seed(args.seed)
+    torch.set_num_threads(2)
+    cool()
+    torch.backends.cuda.matmul.allow_tf32 = False
+    dev = torch.device("cuda")
+    arena = Arena(args.lanes, args.steps, args.seed, args.start_frac, focus_deck=args.focus_deck)
+    m, config = load_policy(args.start, arena.env.groups)
+    m = add_win_head(m, args.start)
+    if not m.v_bins:
+        raise ValueError("binned shaped critic required")
+    rng = np.random.default_rng(args.seed)
+    opt = None
+    lr = args.lr
+    print(json.dumps(dict(args=vars(args), curriculum=arena.curriculum.info())), flush=True)
+    policy_heads = (
+        "glob_head.",
+        "verb_head.",
+        "sel_q.",
+        "sel_k.",
+        "sel_cond.",
+        "sel_verb.",
+        "sel_stop",
+        "sel_he",
+        "hand_emb.",
+        "jmove_gate.",
+        "computed.pick.",
+    )
+
+    def set_trainable(policy):
+        for name, q in m.named_parameters():
+            critic = name.startswith(("v.", "terminal_win."))
+            q.requires_grad_(critic or (policy and (not args.head_only or name.startswith(policy_heads))))
+
+    set_trainable(True)
+    print(json.dumps(dict(trainable_parameters=sum(q.numel() for q in m.parameters() if q.requires_grad))), flush=True)
+    for u in range(1, args.updates + 1):
+        with gpu():
+            t0 = time.perf_counter()
+            m.to(dev)
+            if opt is None:
+                opt, _ = build_optimizer(
+                    m, SimpleNamespace(embed_adam=True, fast_opt=True, optimizer="muon", muon_wd=0.05, lr=args.lr), dev
+                )
+            inp, (act, picks, old, adv, ret, val, wa, target, known, valid), complete = arena.play(m, dev)
+            t1 = time.perf_counter()
+            # Before any update, re-evaluate stored action log probabilities on a sample.
+            ck = np.flatnonzero(valid)[:256]
+            with torch.no_grad():
+                if len(ck):
+                    lp, _, _, _ = evaluate(m, dev, [z[ck] for z in inp], act[ck], picks[ck])
+                    ratio_error = float((lp - torch.from_numpy(old[ck]).to(dev)).abs().max())
+                else:
+                    ratio_error = 0.0
+            m.train()
+            set_trainable(u > args.warm)
+            for g in opt.param_groups:
+                g["lr"] = lr
+            order = rng.permutation(np.flatnonzero(valid))
+            logs = []
+            for s in range(0, len(order), args.batch):
+                j = order[s : s + args.batch]
+                nb = len(j)
+                if nb < 2:
+                    continue
+                sa = (adv[j] - adv[j].mean()) / (adv[j].std() + 1e-8)
+                ta = (wa[j] - wa[j].mean()) / (wa[j].std() + 1e-8)
+                ad = (1 - args.terminal_mix) * sa + args.terminal_mix * ta if u > args.warm else sa
+                acc = torch.zeros(5, device=dev)
+                n_known = int(known[j].sum())
+                for q in range(0, nb, args.micro):
+                    i = j[q : q + args.micro]
+                    A = torch.from_numpy(ad[q : q + args.micro]).to(dev)
+                    lp, ent, vo, w = evaluate(m, dev, [z[i] for z in inp], act[i], picks[i])
+                    d = lp - torch.from_numpy(old[i]).to(dev)
+                    ratio = d.exp()
+                    pg = torch.max(-A * ratio, -A * ratio.clamp(0.8, 1.2)).sum() / nb
+                    vl = m.value_loss(vo, torch.from_numpy(ret[i]).to(dev)).sum() / nb
+                    mask = torch.from_numpy(known[i]).to(dev)
+                    if mask.any():
+                        y = torch.from_numpy(target[i]).to(dev)
+                        wl = nn.functional.binary_cross_entropy_with_logits(w[mask], y[mask], reduction="sum") / max(
+                            1, n_known
+                        )
+                    else:
+                        wl = w.sum() * 0
+                    loss = vl + 0.25 * wl + (pg - 0.01 * ent.sum() / nb) * float(u > args.warm)
+                    loss.backward()
+                    acc += torch.stack(
+                        [
+                            pg.detach(),
+                            vl.detach(),
+                            wl.detach(),
+                            (ratio - 1 - d).detach().sum() / nb,
+                            ((ratio - 1).abs() > 0.2).sum() / nb,
+                        ]
+                    )
+                nn.utils.clip_grad_norm_(m.parameters(), 0.5)
+                opt.step()
+                opt.zero_grad()
+                logs.append(acc)
+            # One equal-weight sample of readouts per completed episode, including prior rollouts.
+            # Detached features supervise the terminal head, without treating unresolved episodes as losses.
+            if complete:
+                rows = []
+                labels = []
+                for x, won in complete:
+                    take = rng.choice(len(x), size=min(8, len(x)), replace=False)
+                    rows.append(x[take])
+                    labels.extend([float(won)] * len(take))
+                x = np.concatenate(rows)
+                y = np.asarray(labels, np.float32)
+                for j in np.array_split(rng.permutation(len(x)), max(1, (len(x) + 511) // 512)):
+                    feat = torch.from_numpy(x[j].astype(np.float32)).to(dev)
+                    yy = torch.from_numpy(y[j]).to(dev)
+                    loss = nn.functional.binary_cross_entropy_with_logits(m.terminal_win(feat).squeeze(-1), yy)
+                    (0.25 * loss).backward()
+                    nn.utils.clip_grad_norm_(m.terminal_win.parameters(), 0.5)
+                    opt.step()
+                    opt.zero_grad()
+            pg, vl, wl, kl, clip = torch.stack(logs).mean(0).tolist() if logs else (0.0,) * 5
+            # Adaptive small KL correction; no policy changes during warmup.
+            if u > args.warm:
+                lr *= 0.97 if kl > 0.0015 else 1.03 if kl < 0.0009 else 1.0
+                lr = min(args.lr * 2, max(args.lr * 0.25, lr))
+            recent = arena.done[-1000:]
+            fresh = [x for x in recent if x[3] == 0 and x[4]]
+            all_term = [x for x in recent if x[4]]
+            torch.cuda.empty_cache()
+        arena.curriculum.refresh()
+        print(
+            json.dumps(
+                dict(
+                    update=u,
+                    games=len(arena.done),
+                    fresh_games=len(fresh),
+                    fresh_win_pct=100 * np.mean([x[0] for x in fresh]) if fresh else None,
+                    all_terminal_win_pct=100 * np.mean([x[0] for x in all_term]) if all_term else None,
+                    fresh_ante=float(np.mean([x[1] for x in fresh])) if fresh else None,
+                    terminal_labels=int(known.sum()),
+                    completed_replay=len(complete),
+                    censored_rows=int((~valid).sum()),
+                    ratio_error=ratio_error,
+                    kl=kl,
+                    clip=clip,
+                    shaped_loss=vl,
+                    win_loss=wl,
+                    play_s=t1 - t0,
+                    learn_s=time.perf_counter() - t1,
+                    lr=lr,
+                    cuda_peak_mb=torch.cuda.max_memory_allocated() // 2**20,
+                )
+            ),
+            flush=True,
+        )
+        if u % args.every == 0 or u == args.updates:
+            checkpoint(args.out, m, config, u, args)
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

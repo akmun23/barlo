@@ -138,6 +138,27 @@ def get_entry(name: str) -> ModelEntry:
     return _entries()[resolve_name(name)]
 
 
+def default_model_for(deck: str, stake: int) -> str:
+    """Choose a specialist only for its declared deck and stake."""
+    entries = _entries()
+    specialists = [
+        entry.id for entry in entries.values()
+        if entry.role == "specialist"
+        and isinstance(entry.decks, list)
+        and deck in entry.decks
+        and stake in entry.stakes
+    ]
+    if len(specialists) == 1:
+        return specialists[0]
+    generalists = [
+        entry.id for entry in entries.values()
+        if entry.role == "generalist" and entry.decks == "all"
+    ]
+    if len(generalists) == 1:
+        return generalists[0]
+    raise SystemExit("No unambiguous default model; specify --model explicitly.")
+
+
 def validate_entry_supported(entry: ModelEntry) -> None:
     """Fail closed when the local runner cannot execute the entry's contract."""
     ensure_supported_contract(entry.contract)

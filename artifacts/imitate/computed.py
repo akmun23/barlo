@@ -1,0 +1,236 @@
+"""A policy that is given what can be computed: play scores, clear chances, what each item does for the build.
+
+RESEARCH ONLY: new inputs are a new observation contract. The added layers start at zero, so a policy with
+them is exactly the old one until training finds a use for them.
+"""
+
+import numpy as np
+import torch
+from antezero_agent.models import _make
+from antezero_agent.models import hand_select as hs
+from puzzle_extras import N_STEP, step_features
+from puzzle_gpu_backend import PackedEncoder
+from puzzle_rollout_compute import action_logp, host_token_lengths
+from torch import nn
+
+GLOB, FOOL, ROWS, COLS, PLAYS = (
+    34,
+    32,
+    78,
+    4,
+    64,
+)  # column FOOL of the whole-game values is an id: what The Fool would copy
+GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
+
+
+def zero_last(*layers):
+    nn.init.zeros_(layers[-1].weight)
+    nn.init.zeros_(layers[-1].bias)
+    return nn.Sequential(*layers)
+
+
+class Computed(nn.Module):
+    def __init__(self, d, width=128):
+        super().__init__()
+        self.glob = zero_last(nn.Linear(GLOB, width), nn.GELU(), nn.Linear(width, d))
+        self.fool = nn.Embedding(64, d)
+        nn.init.zeros_(self.fool.weight)
+        self.item = zero_last(nn.Linear(COLS + len(GROUPS), width), nn.GELU(), nn.Linear(width, d))
+        self.pick = zero_last(nn.Linear(N_STEP + GLOB, 64), nn.GELU(), nn.Linear(64, 1))
+        kind = torch.cat([torch.full((n,), k) for k, (_, n) in enumerate(GROUPS)])
+        self.register_buffer("kind", nn.functional.one_hot(kind, len(GROUPS)).float(), persistent=False)
+
+    def tokens(self, seq, present, c):
+        """Adds to the policy's input tokens: 1 is the whole-game token, cards follow from 4 in packed order."""
+        with torch.autocast("cuda", enabled=False):
+            item = self.item(torch.cat([c["items"], self.kind.expand(len(present), -1, -1)], -1))
+            item = item * (c["items"][..., 3] > 0)[..., None]
+            at = (3 + present.long().cumsum(1)).clamp(max=seq.shape[1] - 1)
+            add = torch.zeros(seq.shape, device=seq.device).scatter_add(
+                1, at[..., None].expand_as(item), item * present[..., None]
+            )
+            add[:, 1] = add[:, 1] + self.glob(c["glob"]) + self.fool(c["fool"])
+        return seq + add
+
+    def step(self, c, r, chosen, play, toss):
+        """(R, P, 25) terms for the next pick after `chosen` (R, P, 24) at rows r."""
+        f = step_features(chosen, c["forced"][r], c["plays"][r], c["values"][r, :, 0], c["values"][r, :, 1], play, toss)
+        g = c["glob"][r][:, None, None].expand(*f.shape[:3], -1)
+        return self.pick(torch.cat([f, g], -1)).squeeze(-1) * (play + toss)[:, None, None]
+
+
+class WithTokens(PackedEncoder):
+    def __init__(self, encoder, add):
+        super().__init__(encoder)
+        self.add = add
+
+    def forward(self, x, src_key_padding_mask):
+        return super().forward(self.add(x) if self.add is not None else x, src_key_padding_mask)
+
+
+def load_policy(path, groups, dev="cpu"):
+    ck = torch.load(path, map_location="cpu", weights_only=True)
+    m = _make(ck["config"], groups)
+    if any(k.startswith("computed.") for k in ck["model"]):
+        m.computed = Computed(m.d)
+    m.load_state_dict(ck["model"])
+    return m.float().to(dev), ck["config"]
+
+
+def forward(m, x, obs, c, amp=True):
+    """The policy's outputs; c: the computed inputs, not used by a policy without the added layers."""
+    comp, stock, length = getattr(m, "computed", None), m.enc, 0
+    lens = host_token_lengths(m, obs)
+    length = int(lens.max())
+    add = None
+    if comp is not None:
+        f = x[:, m.card_off : m.card_off + m.card_rows * m.cf].reshape(len(x), m.card_rows, m.cf)
+        add = lambda seq: comp.tokens(seq, f[..., 0] > 0, c)  # noqa: E731
+    m.enc = enc = WithTokens(stock, add)
+    enc.configure(lens, length, x.device)
+    try:
+        with torch.autocast("cuda", torch.bfloat16, enabled=amp):
+            return m._rows(x, True, length)
+    finally:
+        m.enc = stock
+
+
+def on_device(dev, comp, hctx):
+    c = {
+        k: torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True)
+        for k, v in zip(("glob", "items", "plays", "values"), comp)
+    }
+    c["fool"] = c["glob"][:, FOOL].long()
+    c["glob"][:, FOOL] = 0
+    bits = ((np.asarray(hctx)[:, :24] >> 9) & 1) << np.arange(24)
+    c["forced"] = torch.from_numpy(bits.sum(1).astype(np.int32)).to(dev)
+    return c
+
+
+class Buffers:
+    """The computed inputs of a vector environment, refreshed for the lanes in play."""
+
+    def __init__(self, core, n):
+        self.core = core
+        self.all = (
+            np.zeros((n, GLOB), np.float32),
+            np.zeros((n, ROWS, COLS), np.float32),
+            np.zeros((n, PLAYS), np.int32),
+            np.zeros((n, PLAYS, 2), np.float32),
+        )
+
+    def rows(self, live, on):
+        self.core.computed(live, *self.all)
+        return [z[on] for z in self.all]
+
+
+@torch.no_grad()
+def greedy(models, dev, obs, sel, mask, spec, hctx, comp, weights=None):
+    """The best action and cards by the (weighted) mean log-probability of one or more policies."""
+    T = lambda z: torch.from_numpy(np.ascontiguousarray(z)).to(dev)  # noqa: E731
+    x, legal, c, w = (
+        T(np.concatenate([obs, sel], 1)),
+        T(mask).bool(),
+        on_device(dev, comp, hctx),
+        weights or [1 / len(models)] * len(models),
+    )
+    outs = [forward(m, x, obs, c) for m in models]
+    with torch.autocast("cuda", enabled=False):
+        a = sum(k * action_logp(m, o[0], o[3].float(), legal) for k, m, o in zip(w, models, outs)).argmax(1)
+        m = models[0]
+        vi = m.sel_vmap[a]
+        lo, hi, el = T(spec).long().gather(1, vi.clamp(min=0)[:, None, None].expand(-1, 1, 3)).squeeze(1).unbind(1)
+        picks = torch.full((len(obs), 5), -1, dtype=torch.long, device=dev)
+        r = torch.where((vi >= 0) & (hi >= 0))[0]
+        if len(r):
+            picks[r] = choose(models, w, outs, c, r, a[r], vi[r], lo[r], hi[r], el[r], T(hctx).long()[r], hctx)
+    return a.cpu().numpy().astype(np.int32), picks.cpu().numpy().astype(np.int32)
+
+
+def is_kind(m, act):
+    if not hasattr(m, "_kinds"):
+        names = m.actions
+        m._kinds = (torch.tensor([n.startswith("PLAY") for n in names]), torch.tensor([n == "DISCARD" for n in names]))
+    return tuple(k.to(act.device)[act].float() for k in m._kinds)
+
+
+def choose(models, w, outs, c, r, act, vi, lo, hi, el, hc, hctx, order=None, free=None, sample=False):
+    """Card by card, the most likely legal choice.
+
+    With order (N, 5; -1 after the last card): takes those cards instead, and returns the log-probability of
+    doing so, with gradients. Where free, they are a set: each step counts the probability of any card still
+    missing from it, so nothing is learnt about an order that does not matter. The entropy of the steps is
+    returned with it. With sample: draws the cards, and returns them with their log-probability.
+    """
+    n, dev = len(r), r.device
+    m0 = models[0]
+    masker = hs.HandMasker(hc, m0.sel_ht[vi], boss=True, ctx_host=hctx)
+    play, toss = is_kind(m0, act)
+    st = []
+    for m, o in zip(models, outs):
+        hand, ro, jok = o[2][r].float(), o[3][r].float(), o[5][r].float()
+        vh = ro[torch.arange(n, device=dev), vi] if ro.dim() == 3 else ro
+        q0, t = m.sel_q(torch.cat([vh, m.sel_verb(vi)], 1)), m.sel_ht[vi]
+        q0 = q0 + m.hand_emb(t.clamp(0, 11)) * ((t >= 0) & (t < 12))[:, None]
+        items = torch.where(
+            (vi == m.sel_verb_reorder_jokers)[:, None, None],
+            nn.functional.pad(jok, (0, 0, 0, hs.MAX_HAND - jok.shape[1])),
+            hand,
+        )
+        st.append([m, q0, items, m.sel_k(items), m._prep_hand_info(tuple(z[r] for z in o[4])), torch.zeros_like(q0)])
+    ok = ((el[:, None] >> torch.arange(hs.MAX_HAND, device=dev)) & 1).bool()
+    chosen, count, done, out = (
+        torch.zeros(n, hs.MAX_HAND, dtype=torch.bool, device=dev),
+        torch.zeros(n, dtype=torch.long, device=dev),
+        torch.zeros(n, dtype=torch.bool, device=dev),
+        [],
+    )
+    logp, ent = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
+    if order is not None:
+        whole = (nn.functional.one_hot(order.clamp(min=0), hs.MAX_HAND).bool() & (order >= 0)[..., None]).any(1)
+    for k in range(5):
+        allow = torch.cat([ok & ~chosen & (count < hi)[:, None], (count >= lo)[:, None]], 1)
+        card_ok, stop_ok = masker.card_stop(chosen)
+        allow = torch.where(masker.active[:, None], torch.cat([card_ok, stop_ok[:, None]], 1), allow)
+        allow[:, hs.MAX_HAND] |= done | ~allow[:, : hs.MAX_HAND].any(1)
+        total = 0
+        for kw, s in zip(w, st):
+            m, q0, items, keys, prep, cond = s
+            he = m.hand_emb.weight[12] if k == 0 else m.hand_emb(m._eval_hand(chosen, prep))
+            q = q0 + m.sel_cond(cond) + he * m.sel_he[vi][:, None]
+            lg = (
+                torch.cat([(keys * q[:, None, :]).sum(-1), (q * m.sel_stop).sum(-1, keepdim=True)], 1).float()
+                * m.d**-0.5
+            )
+            if hasattr(m, "computed"):
+                lg = lg + m.computed.step(c, r, chosen[:, None], play, toss)[:, 0]
+            total = total + kw * torch.log_softmax(lg.masked_fill(~allow, -1e9), -1)
+        if order is None:
+            p = total.masked_fill(~allow, -torch.inf)
+            p = (p - torch.empty_like(p).exponential_().log() if sample else p).argmax(1)
+            logp = logp + total.gather(1, p[:, None])[:, 0] * ~done
+        else:
+            exact = nn.functional.one_hot(
+                torch.where(order[:, k] >= 0, order[:, k], hs.MAX_HAND), hs.MAX_HAND + 1
+            ).bool()
+            aim = (
+                exact
+                if free is None
+                else torch.where(
+                    free[:, None], torch.cat([whole & ~chosen, (whole == chosen).all(1)[:, None]], 1), exact
+                )
+            )
+            ent = ent - (total.exp() * total.clamp(min=-1e4)).sum(1) * ~done
+            aimed = total.masked_fill(~aim, -1e9)
+            logp = logp + torch.logsumexp(aimed, 1) * ~done
+            p = aimed.detach().argmax(1)
+        card = ~done & (p < hs.MAX_HAND)
+        out.append(torch.where(card, p, -1))
+        cc = p.clamp(max=hs.MAX_HAND - 1)
+        chosen = chosen | (nn.functional.one_hot(cc, hs.MAX_HAND).bool() & card[:, None])
+        count = count + card.long()
+        for s in st:
+            s[5] = s[5] + s[2].gather(1, cc[:, None, None].expand(-1, 1, s[2].shape[2])).squeeze(1) * card[:, None]
+        done = done | (p == hs.MAX_HAND)
+    out = torch.stack(out, 1)
+    return (logp, ent) if order is not None else (out, logp) if sample else out

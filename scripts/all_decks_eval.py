@@ -1,6 +1,6 @@
 """Evaluate one AnteZero-master checkpoint across all 15 decks on one fresh seed panel.
 
-Runs ``scripts/eval_master_canonical.py`` once per deck (using the current Python
+Runs ``barlo eval`` once per deck (using the current Python
 interpreter, so invoke this script with the `.venv-azm` Python), then aggregates
 the per-deck JSONs into ``summary.json`` and ``summary.md`` with Wilson CIs,
 mean ante, and the pooled all-deck win rate.
@@ -67,7 +67,7 @@ def resolve_decks(spec: str) -> list[str]:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", required=True)
-    ap.add_argument("--config", default=None, help="run config.json passed to eval_master_canonical.py")
+    ap.add_argument("--config", default=None, help="run config.json passed to barlo eval")
     ap.add_argument("--stake", type=int, default=8)
     ap.add_argument("--episodes", type=int, default=500)
     ap.add_argument("--seed-base", type=int, default=2_000_000_000)
@@ -78,10 +78,6 @@ def main() -> None:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--tag", default="")
     ap.add_argument("--python", default=sys.executable)
-    ap.add_argument(
-        "--eval-script",
-        default=str(Path(__file__).with_name("eval_master_canonical.py")),
-    )
     ap.add_argument("--skip-existing", action="store_true")
     ap.add_argument("--aggregate-only", action="store_true")
     args = ap.parse_args()
@@ -96,7 +92,8 @@ def main() -> None:
             continue
         cmd = [
             args.python,
-            args.eval_script,
+            "-c",
+            "from barlo.eval import main; main()",
             "--model",
             args.model,
             "--deck",

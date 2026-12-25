@@ -23,15 +23,13 @@ import json
 from pathlib import Path
 
 from barlo.models.contracts import (
-    BASELINE_CONTRACT,
-    FORMAT_V1,
+    FORMAT_CONTRACTS,
     ContractError,
+    format_for_selection_verbs,
     validate_manifest,
     validate_policy_config,
     validate_safetensors_manifest,
 )
-
-FORMAT = FORMAT_V1
 
 
 def sha256_file(path: Path) -> str:
@@ -60,6 +58,7 @@ def export(
     config["value_range"] = list(config.get("value_range", (-2.0, 78.0)))
     try:
         validate_policy_config(config)
+        model_format = format_for_selection_verbs(len(state["sel_verb.weight"]))
     except ContractError as exc:
         raise SystemExit(f"{model_pt}: {exc}") from exc
 
@@ -75,9 +74,9 @@ def export(
     save_file(tensors, str(safetensors_path))
 
     manifest = {
-        "format": FORMAT,
+        "format": model_format,
         "min_client_version": min_client_version,
-        "contract": copy.deepcopy(BASELINE_CONTRACT),
+        "contract": copy.deepcopy(FORMAT_CONTRACTS[model_format]),
         "arch": config.get("arch", "policy"),
         "config": config,
         "source": {
