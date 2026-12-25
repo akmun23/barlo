@@ -48,3 +48,17 @@ Do not force-add checkpoints or data. Test new selectors against unchanged
 incumbents on independent, deck-balanced Gold panels before retaining them.
 The objective is a higher than 70% full-game win rate across all decks, not
 improvement on a particular seed or on puzzle accuracy alone.
+
+## Cooperative overnight labeling
+
+`label_journal.py` checkpoints every native batch in the local SQLite journal.
+Task identity includes the source replay, native wheel, policy and ranker hashes.
+The GPU lock and model VRAM are released between saved batches. Restart the
+same command to resume, or create `artifacts/imitate/pause_labeling` to hold
+the longer jobs at their next checkpoint; remove it to continue.
+
+`harvest_coverage.py` collects 3,600 fresh deck-balanced Gold games with
+unique seeds, including less frequent available actions. Completed games are
+transactional SQLite records; `--export-only` exports completed records without
+new gameplay. `coverage_teacher.py` labels rare choices using independent
+full-game continuations. Raw data and journals are ignored by Git.

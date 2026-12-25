@@ -16,6 +16,7 @@ import torch
 from blind_ranker import BlindRanker
 from computed import load_policy
 from imitate import cool, gpu
+from label_journal import run_batched
 from own_terminal_teacher import BASE, MODEL, worlds
 from strategic_pairs import PairNative, sample
 
@@ -52,63 +53,83 @@ def main():
         model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
         model.eval()
         arms = native.shortlist_pairs(model, dev)
-        active = {i: cs[:] for i, cs in arms.items()}
-        history = {i: {a: [] for a in cs} for i, cs in arms.items()}
-        # Each successive block uses different random worlds. At least
-        # 8 initial worlds; more only where the comparison remains meaningful.
-        for stage, block in enumerate((8, 8, 16, 32)):
-            if not active:
-                break
-            future = {i: worlds(i, 7892 + stage, block) for i in active}
-            tasks = [(i, a, w) for i, cs in active.items() for w in future[i] for a in cs]
-            d = native.paired(model, dev, tasks, ranker)
-            discovered += len(tasks)
-            next_active = {}
-            for i, cs in active.items():
-                common = future[i]
-                for a in cs:
-                    history[i][a].extend(d.get((i, a, w)) for w in common)
-                base = cs[0]
-                scores = {a: paired_stats(history[i][base][: len(history[i][a])], history[i][a]) for a in cs[1:]}
-                if not scores:
-                    continue
-                # A candidate must remain competitive against zero and the
-                # current best lower interval to receive the next block.
-                best_lower = max(0, max(s["mean"] - 2 * s["se"] for s in scores.values()))
-                keep = [a for a, s in scores.items() if s["n"] and s["mean"] + 2 * s["se"] >= best_lower]
-                if keep:
-                    next_active[i] = [base, *keep]
-                # All eliminated arms still contribute labels.
-            active = next_active
-            print(
-                json.dumps(
-                    dict(
-                        stage=stage,
-                        discovery_worlds=discovered,
-                        active_roots=len(active),
-                        active_arms=sum(map(len, active.values())),
-                    )
-                ),
-                flush=True,
-            )
-        finalist = {}
-        for i, cs in arms.items():
+        model.to("cpu")
+        torch.cuda.empty_cache()
+    active = {i: cs[:] for i, cs in arms.items()}
+    history = {i: {a: [] for a in cs} for i, cs in arms.items()}
+    # Each successive block uses different random worlds. At least
+    # 8 initial worlds; more only where the comparison remains meaningful.
+    for stage, block in enumerate((8, 8, 16, 32)):
+        if not active:
+            break
+        future = {i: worlds(i, 7892 + stage, block) for i in active}
+        tasks = [(i, a, w) for i, cs in active.items() for w in future[i] for a in cs]
+        d = run_batched(
+            f"strategic-racing-{stage}",
+            native,
+            model,
+            dev,
+            tasks,
+            "paired",
+            MODEL,
+            BASE / "own_blind_ranker_extended_last.pt",
+            extra=(ranker,),
+        )
+        discovered += len(tasks)
+        next_active = {}
+        for i, cs in active.items():
+            common = future[i]
+            for a in cs:
+                history[i][a].extend(d.get((i, a, w)) for w in common)
             base = cs[0]
-            stats = {a: paired_stats(history[i][base][: len(history[i][a])], history[i][a]) for a in cs[1:]}
-            valid = [a for a, s in stats.items() if s["n"]]
-            if not valid:
+            scores = {a: paired_stats(history[i][base][: len(history[i][a])], history[i][a]) for a in cs[1:]}
+            if not scores:
                 continue
-            best = max(valid, key=lambda a: stats[a]["mean"] - stats[a]["se"])
-            # Preserve a random comparator as a control, including negative actions.
-            random = int(rng.choice(valid))
-            finalist[i] = list(dict.fromkeys([base, best, random]))
-            report[i] = dict(
-                root=rows[i], actions=cs, discovery={str(a): history[i][a] for a in cs}, discovery_stats=stats
-            )
-        dest = BASE / "strategic_racing.json"
-        dest.with_suffix(".discovery.json").write_text(json.dumps(list(report.values())))
-        tasks = [(i, a, w) for i, cs in finalist.items() for w in worlds(i, 7900, 24) for a in cs]
-        d = native.paired(model, dev, tasks, ranker)
+            # A candidate must remain competitive against zero and the
+            # current best lower interval to receive the next block.
+            best_lower = max(0, max(s["mean"] - 2 * s["se"] for s in scores.values()))
+            keep = [a for a, s in scores.items() if s["n"] and s["mean"] + 2 * s["se"] >= best_lower]
+            if keep:
+                next_active[i] = [base, *keep]
+            # All eliminated arms still contribute labels.
+        active = next_active
+        print(
+            json.dumps(
+                dict(
+                    stage=stage,
+                    discovery_worlds=discovered,
+                    active_roots=len(active),
+                    active_arms=sum(map(len, active.values())),
+                )
+            ),
+            flush=True,
+        )
+    finalist = {}
+    for i, cs in arms.items():
+        base = cs[0]
+        stats = {a: paired_stats(history[i][base][: len(history[i][a])], history[i][a]) for a in cs[1:]}
+        valid = [a for a, s in stats.items() if s["n"]]
+        if not valid:
+            continue
+        best = max(valid, key=lambda a: stats[a]["mean"] - stats[a]["se"])
+        # Preserve a random comparator as a control, including negative actions.
+        random = int(rng.choice(valid))
+        finalist[i] = list(dict.fromkeys([base, best, random]))
+        report[i] = dict(root=rows[i], actions=cs, discovery={str(a): history[i][a] for a in cs}, discovery_stats=stats)
+    dest = BASE / "strategic_racing.json"
+    dest.with_suffix(".discovery.json").write_text(json.dumps(list(report.values())))
+    tasks = [(i, a, w) for i, cs in finalist.items() for w in worlds(i, 7900, 24) for a in cs]
+    d = run_batched(
+        "strategic-racing-confirm",
+        native,
+        model,
+        dev,
+        tasks,
+        "paired",
+        MODEL,
+        BASE / "own_blind_ranker_extended_last.pt",
+        extra=(ranker,),
+    )
     native.close()
     gains = harms = 0
     for i, cs in finalist.items():

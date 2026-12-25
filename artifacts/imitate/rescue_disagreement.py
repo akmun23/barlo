@@ -19,6 +19,7 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import Buffers, greedy, load_policy
 from imitate import cool, gpu
+from label_journal import run_batched
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
 from train_blind_preferences import canonical, macro
 
@@ -179,14 +180,22 @@ def label(path, n, slots):
     world_counts = (8, 16)
     all_stages = []
     for stage, count in zip(stages, world_counts, strict=True):
-        # Release the thermal GPU lock between independent label cohorts.
-        with gpu():
-            model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
-            model.eval()
-            tasks = [(i, a, w) for i, cs in arms.items() for w in worlds(i, stage, count) for a in cs]
-            all_stages.append(native.grade(model, dev, tasks))
-            del model
-            torch.cuda.empty_cache()
+        model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
+        model.eval()
+        tasks = [(i, a, w) for i, cs in arms.items() for w in worlds(i, stage, count) for a in cs]
+        all_stages.append(
+            run_batched(
+                f"rescue-disagreement-{stage}",
+                native,
+                model,
+                dev,
+                tasks,
+                "grade",
+                MODEL,
+                BASE / "own_blind_ranker_extended_last.pt",
+            )
+        )
+        del model
     native.close()
     roots = []
     gains = harms = 0

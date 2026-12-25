@@ -19,6 +19,7 @@ from antezero_agent.env import ACTIONS
 from blind_ranker import BlindRanker
 from computed import load_policy
 from imitate import cool, gpu
+from label_journal import run_batched
 from own_action_teacher import allowed
 from own_blind_teacher import RiskTeacher
 from own_terminal_teacher import BASE, MODEL, score, worlds
@@ -119,46 +120,73 @@ def main():
         model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
         model.eval()
         arms = native.all_arms(model)
-        print(
-            json.dumps(dict(roots=len(rows), eligible=len(arms), legal_arms=sum(map(len, arms.values())))), flush=True
-        )
-        d = native.grade_blind(model, dev, todo(arms, 0, args.discovery))
-        dest = BASE / "discard_curriculum.json"
-        records, confirm = [], {}
-        for i, cs in arms.items():
-            w = worlds(i, stages[0], args.discovery)
-            v = [score(d, i, a, w) for a in cs]
-            valid = [j for j in range(1, len(cs)) if all(x is not None for x in v[j])]
-            if not valid or any(x is None for x in v[0]):
-                continue
+        model.to("cpu")
+        torch.cuda.empty_cache()
+    print(json.dumps(dict(roots=len(rows), eligible=len(arms), legal_arms=sum(map(len, arms.values())))), flush=True)
+    d = run_batched(
+        "discard-discovery",
+        native,
+        model,
+        dev,
+        todo(arms, 0, args.discovery),
+        "grade_blind",
+        MODEL,
+        BASE / "own_blind_ranker_extended_last.pt",
+    )
+    dest = BASE / "discard_curriculum.json"
+    records, confirm = [], {}
+    for i, cs in arms.items():
+        w = worlds(i, stages[0], args.discovery)
+        v = [score(d, i, a, w) for a in cs]
+        valid = [j for j in range(1, len(cs)) if all(x is not None for x in v[j])]
+        if not valid or any(x is None for x in v[0]):
+            continue
 
-            def objective(j):
-                return sum(x[0] for x in v[j]), sum(x[1] for x in v[j])
+        def objective(j):
+            return sum(x[0] for x in v[j]), sum(x[1] for x in v[j])
 
-            ranked = sorted(valid, key=objective, reverse=True)
-            selected = list(dict.fromkeys([0, *ranked[:3], int(rng.choice(valid))]))
-            confirm[i] = [cs[j] for j in selected]
-            records.append(dict(root_index=i, root=rows[i], actions=cs, seeds=w, discovery=v))
-        dest.with_suffix(".discovery.json").write_text(json.dumps(records))
-        c = native.grade_blind(model, dev, todo(confirm, 1, args.confirm))
-        finalists, reports = {}, []
-        for i, cs in confirm.items():
-            w = worlds(i, stages[1], args.confirm)
-            v = [score(c, i, a, w) for a in cs]
-            if any(x is None for x in v[0]):
+        ranked = sorted(valid, key=objective, reverse=True)
+        selected = list(dict.fromkeys([0, *ranked[:3], int(rng.choice(valid))]))
+        confirm[i] = [cs[j] for j in selected]
+        records.append(dict(root_index=i, root=rows[i], actions=cs, seeds=w, discovery=v))
+    dest.with_suffix(".discovery.json").write_text(json.dumps(records))
+    c = run_batched(
+        "discard-confirm",
+        native,
+        model,
+        dev,
+        todo(confirm, 1, args.confirm),
+        "grade_blind",
+        MODEL,
+        BASE / "own_blind_ranker_extended_last.pt",
+    )
+    finalists, reports = {}, []
+    for i, cs in confirm.items():
+        w = worlds(i, stages[1], args.confirm)
+        v = [score(c, i, a, w) for a in cs]
+        if any(x is None for x in v[0]):
+            continue
+        x = v[0]
+        for a, y in zip(cs[1:], v[1:], strict=True):
+            if any(z is None for z in y):
                 continue
-            x = v[0]
-            for a, y in zip(cs[1:], v[1:], strict=True):
-                if any(z is None for z in y):
-                    continue
-                p = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
-                m = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
-                reports.append(
-                    dict(root_index=i, root=rows[i], actions=[cs[0], a], confirmation=[x, y], seeds=w, plus=p, minus=m)
-                )
-                if p >= m + 3:
-                    finalists.setdefault(i, [cs[0]]).append(a)
-        t = native.grade(model, dev, todo(finalists, 2, args.terminal))
+            p = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
+            m = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
+            reports.append(
+                dict(root_index=i, root=rows[i], actions=[cs[0], a], confirmation=[x, y], seeds=w, plus=p, minus=m)
+            )
+            if p >= m + 3:
+                finalists.setdefault(i, [cs[0]]).append(a)
+    t = run_batched(
+        "discard-terminal",
+        native,
+        model,
+        dev,
+        todo(finalists, 2, args.terminal),
+        "grade",
+        MODEL,
+        BASE / "own_blind_ranker_extended_last.pt",
+    )
     native.close()
     for r in reports:
         i = r["root_index"]

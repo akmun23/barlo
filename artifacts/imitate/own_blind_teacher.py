@@ -13,6 +13,7 @@ import torch
 from antezero_agent.env import ACTIONS, DECKS
 from computed import choose, forward, greedy, load_policy, on_device
 from imitate import cool, gpu
+from label_journal import run_batched
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, action_cards, action_index, score, worlds
 
@@ -244,49 +245,71 @@ def main():
         model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
         model.eval()
         candidates = native.shortlist(model, dev)
-        print(
-            json.dumps(
-                dict(
-                    roots=len(rows),
-                    eligible=len(candidates),
-                    arms=sum(map(len, candidates.values())),
-                    decks={d: sum(rows[i]["deck"] == d for i in candidates) for d in DECKS},
-                )
-            ),
-            flush=True,
-        )
-        discovery = native.grade_blind(model, dev, todo(candidates, 0, args.discovery))
-        finalists = {}
-        all_rows = []
-        for i, arms in candidates.items():
-            w = worlds(i, stages[0], args.discovery)
-            vals = [score(discovery, i, a, w) for a in arms]
-            all_rows.append(dict(root_index=i, root=rows[i], actions=arms, discovery=vals, seeds=w))
-            wins = [sum(v[0] for v in x) if all(v is not None for v in x) else -1 for x in vals]
-            if wins[0] < 0:
-                continue
-            j = int(np.argmax(wins))
-            if wins[j] >= wins[0] + 2:
-                finalists[i] = [arms[0], arms[j]]
-        dest = Path(args.out)
-        partial = dest.with_suffix(".discovery.json")
-        partial.write_text(json.dumps(all_rows))
-        confirms = native.grade_blind(model, dev, todo(finalists, 1, args.confirm))
-        report = []
-        terminal = {}
-        for i, arms in finalists.items():
-            w = worlds(i, stages[1], args.confirm)
-            x, y = [score(confirms, i, a, w) for a in arms]
-            if any(v is None for v in x + y):
-                continue
-            gains = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
-            harms = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
-            report.append(
-                dict(root_index=i, root=rows[i], actions=arms, confirmation=[x, y], plus=gains, minus=harms, seeds=w)
+        model.to("cpu")
+        torch.cuda.empty_cache()
+    print(
+        json.dumps(
+            dict(
+                roots=len(rows),
+                eligible=len(candidates),
+                arms=sum(map(len, candidates.values())),
+                decks={d: sum(rows[i]["deck"] == d for i in candidates) for d in DECKS},
             )
-            if gains >= harms + 3:
-                terminal[i] = arms
-        all_terminal = native.grade(model, dev, todo(terminal, 2, args.terminal))
+        ),
+        flush=True,
+    )
+    discovery = run_batched(
+        f"blind-{args.seed}-discovery",
+        native,
+        model,
+        dev,
+        todo(candidates, 0, args.discovery),
+        "grade_blind",
+        MODEL,
+        args.ranker,
+    )
+    finalists = {}
+    all_rows = []
+    for i, arms in candidates.items():
+        w = worlds(i, stages[0], args.discovery)
+        vals = [score(discovery, i, a, w) for a in arms]
+        all_rows.append(dict(root_index=i, root=rows[i], actions=arms, discovery=vals, seeds=w))
+        wins = [sum(v[0] for v in x) if all(v is not None for v in x) else -1 for x in vals]
+        if wins[0] < 0:
+            continue
+        j = int(np.argmax(wins))
+        if wins[j] >= wins[0] + 2:
+            finalists[i] = [arms[0], arms[j]]
+    dest = Path(args.out)
+    partial = dest.with_suffix(".discovery.json")
+    partial.write_text(json.dumps(all_rows))
+    confirms = run_batched(
+        f"blind-{args.seed}-confirm",
+        native,
+        model,
+        dev,
+        todo(finalists, 1, args.confirm),
+        "grade_blind",
+        MODEL,
+        args.ranker,
+    )
+    report = []
+    terminal = {}
+    for i, arms in finalists.items():
+        w = worlds(i, stages[1], args.confirm)
+        x, y = [score(confirms, i, a, w) for a in arms]
+        if any(v is None for v in x + y):
+            continue
+        gains = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
+        harms = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
+        report.append(
+            dict(root_index=i, root=rows[i], actions=arms, confirmation=[x, y], plus=gains, minus=harms, seeds=w)
+        )
+        if gains >= harms + 3:
+            terminal[i] = arms
+    all_terminal = run_batched(
+        f"blind-{args.seed}-terminal", native, model, dev, todo(terminal, 2, args.terminal), "grade", MODEL, args.ranker
+    )
     native.close()
     for rec in report:
         i = rec["root_index"]

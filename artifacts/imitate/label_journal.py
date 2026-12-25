@@ -1,0 +1,169 @@
+"""Resumable native labeling with durable per-batch results and cooperative GPU access."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import time
+from pathlib import Path
+
+import antezero_sim
+import torch
+from imitate import gpu
+
+ROOT = Path("artifacts/imitate")
+JOURNAL = ROOT / "label_journal.sqlite3"
+PAUSE = ROOT / "pause_labeling"
+
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def signature(tasks, roots, model_path, ranker_path, method, version):
+    """Root replay identity and simulator/checkpoint hashes, not just row count."""
+    h = hashlib.sha256()
+    for t in tasks:
+        h.update(encode(t).encode())
+        h.update(b"\n")
+    for r in roots:
+        h.update(encode([r.get("deck"), r.get("seed"), r.get("fingerprint"), r["script"]]).encode())
+        h.update(b"\n")
+    wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
+    meta = dict(
+        tasks=h.hexdigest(),
+        model=sha(model_path),
+        ranker=sha(ranker_path) if ranker_path else None,
+        native=sha(wheel),
+        method=method,
+        version=version,
+    )
+    return encode(meta)
+
+
+class Journal:
+    def __init__(self, path, name, metadata):
+        self.db = sqlite3.connect(path, timeout=60)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("PRAGMA synchronous=FULL")
+        self.db.execute("CREATE TABLE IF NOT EXISTS runs(name TEXT PRIMARY KEY, metadata TEXT NOT NULL)")
+        self.db.execute("CREATE TABLE IF NOT EXISTS results(name TEXT, task TEXT, value TEXT, PRIMARY KEY(name, task))")
+        self.name = name + ":" + hashlib.sha256(metadata.encode()).hexdigest()[:20]
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO runs VALUES (?,?)", (self.name, metadata))
+            saved = self.db.execute("SELECT metadata FROM runs WHERE name=?", (self.name,)).fetchone()[0]
+            if saved != metadata:
+                raise ValueError("checkpoint belongs to incompatible tasks")
+
+    def load(self, tasks):
+        saved = dict(self.db.execute("SELECT task,value FROM results WHERE name=?", (self.name,)))
+        return {t: json.loads(saved[encode(t)]) for t in tasks if encode(t) in saved}
+
+    def write(self, batch, results):
+        if any(t not in results for t in batch):
+            raise RuntimeError("native batch did not account for every task")
+        with self.db:
+            self.db.executemany(
+                "INSERT OR REPLACE INTO results VALUES (?,?,?)",
+                [(self.name, encode(t), encode(results[t])) for t in batch],
+            )
+
+    def close(self):
+        self.db.close()
+
+
+def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path=None, *, extra=(), version=1):
+    """Release GPU memory/lock and fsync results after each complete batch.
+
+    Touch artifacts/imitate/pause_labeling to hold these long jobs at their next
+    completed batch. Remove it to resume; Ctrl-C or a process restart also
+    preserves the completed chunks. No unfinished game receives a fake loss.
+    """
+    if not tasks:
+        return {}
+    meta = signature(tasks, native.rows, model_path, ranker_path, method, version)
+    j = Journal(JOURNAL, name, meta)
+    try:
+        result = j.load(tasks)
+        pending = [t for t in tasks if t not in result]
+        print(encode(dict(journal=name, resumed=len(result), total=len(tasks))), flush=True)
+        for start in range(0, len(pending), native.n):
+            while PAUSE.exists():
+                time.sleep(2)
+            batch = pending[start : start + native.n]
+            with gpu():
+                model.to(dev).eval()
+                try:
+                    values = getattr(native, method)(model, dev, batch, *extra)
+                finally:
+                    model.to("cpu")
+                    torch.cuda.empty_cache()
+            j.write(batch, values)
+            result.update(values)
+            print(encode(dict(journal=name, completed=len(result), total=len(tasks))), flush=True)
+            # Other waiting GPU jobs have an opportunity between saved chunks.
+            time.sleep(0.25)
+        return result
+    finally:
+        j.close()
+
+
+def _selftest():
+    import tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "j.sqlite"
+        tasks = [(1, (2, (3, 4)), 10), (1, (2, (3, 4)), 11)]
+        j = Journal(path, "stage", "metadata")
+        j.write(tasks[:1], {tasks[0]: [True, 8]})
+        j.close()
+        j = Journal(path, "stage", "metadata")
+        assert j.load(tasks) == {tasks[0]: [True, 8]}
+        j.write(tasks[1:], {tasks[1]: None})
+        j.close()
+        j = Journal(path, "stage", "metadata")
+        assert j.load(tasks) == {tasks[0]: [True, 8], tasks[1]: None}
+        j.close()
+        j = Journal(path, "stage", "different metadata")
+        assert not j.load(tasks)
+        j.close()
+    # Exercise the batch entry point without touching the actual GPU lock.
+    import contextlib
+    from unittest.mock import patch
+
+    class Model:
+        def to(self, dev):
+            return self
+
+        def eval(self):
+            return self
+
+    class Native:
+        n = 2
+        rows = [dict(deck="red", seed=1, script="start")]
+        called = []
+
+        def grade(self, model, dev, batch):
+            self.called.extend(batch)
+            return {t: [True, 8] for t in batch}
+
+    with tempfile.TemporaryDirectory() as d:
+        path = Path(d) / "j.sqlite"
+        model_path = Path(d) / "model"
+        model_path.write_bytes(b"fixture")
+        tasks = [(0, 1, i) for i in range(5)]
+        native = Native()
+        with patch(__name__ + ".JOURNAL", path), patch(__name__ + ".gpu", contextlib.nullcontext):
+            a = run_batched("fixture", native, Model(), "cpu", tasks, "grade", model_path)
+            b = run_batched("fixture", native, Model(), "cpu", tasks, "grade", model_path)
+        assert a == b and native.called == tasks
+    print("checkpoint/resume and task-identity tests passed")
+
+
+if __name__ == "__main__":
+    _selftest()

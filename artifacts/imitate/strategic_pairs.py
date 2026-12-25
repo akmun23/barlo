@@ -18,6 +18,7 @@ from antezero_agent.env import ACTIONS, DECKS
 from blind_ranker import BlindRanker
 from computed import forward, greedy, load_policy, on_device
 from imitate import cool, gpu
+from label_journal import run_batched
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, worlds
 from preview_accuracy import item_index
@@ -159,32 +160,38 @@ def main():
         model, _ = load_policy(str(MODEL), native.env.groups, str(dev))
         model.eval()
         arms = native.shortlist_pairs(model, dev)
-        print(json.dumps(dict(roots=len(rows), eligible=len(arms), arms=sum(map(len, arms.values())))), flush=True)
-        tasks = [(i, a, w) for i, cs in arms.items() for w in worlds(i, s0, args.worlds) for a in cs]
-        d = native.paired(model, dev, tasks, ranker)
-        records, confirm = [], {}
-        for i, cs in arms.items():
-            w = worlds(i, s0, args.worlds)
-            v = [[d.get((i, a, s)) for s in w] for a in cs]
-            if any(x is None for x in v[0]):
-                continue
-            valid = [j for j in range(1, len(cs)) if all(x is not None for x in v[j])]
-            if not valid:
-                continue
+        model.to("cpu")
+        torch.cuda.empty_cache()
+    print(json.dumps(dict(roots=len(rows), eligible=len(arms), arms=sum(map(len, arms.values())))), flush=True)
+    tasks = [(i, a, w) for i, cs in arms.items() for w in worlds(i, s0, args.worlds) for a in cs]
+    d = run_batched(
+        "strategic-pairs-discovery", native, model, dev, tasks, "paired", MODEL, args.ranker, extra=(ranker,)
+    )
+    records, confirm = [], {}
+    for i, cs in arms.items():
+        w = worlds(i, s0, args.worlds)
+        v = [[d.get((i, a, s)) for s in w] for a in cs]
+        if any(x is None for x in v[0]):
+            continue
+        valid = [j for j in range(1, len(cs)) if all(x is not None for x in v[j])]
+        if not valid:
+            continue
 
-            def count(j):
-                return sum(x[0] for x in v[j])
+        def count(j):
+            return sum(x[0] for x in v[j])
 
-            best = max(valid, key=count)
-            # Even negative and tied actions get labels; do not filter by eventual win.
-            random = int(rng.choice(valid))
-            chosen = list(dict.fromkeys([0, best, random]))
-            confirm[i] = [cs[j] for j in chosen]
-            records.append(dict(root_index=i, root=rows[i], actions=cs, seeds=w, discovery=v))
-        dest = BASE / "strategic_pairs.json"
-        dest.with_suffix(".discovery.json").write_text(json.dumps(records))
-        tasks = [(i, a, w) for i, cs in confirm.items() for w in worlds(i, s1, args.confirm) for a in cs]
-        c = native.paired(model, dev, tasks, ranker)
+        best = max(valid, key=count)
+        # Even negative and tied actions get labels; do not filter by eventual win.
+        random = int(rng.choice(valid))
+        chosen = list(dict.fromkeys([0, best, random]))
+        confirm[i] = [cs[j] for j in chosen]
+        records.append(dict(root_index=i, root=rows[i], actions=cs, seeds=w, discovery=v))
+    dest = BASE / "strategic_pairs.json"
+    dest.with_suffix(".discovery.json").write_text(json.dumps(records))
+    tasks = [(i, a, w) for i, cs in confirm.items() for w in worlds(i, s1, args.confirm) for a in cs]
+    c = run_batched(
+        "strategic-pairs-confirmation", native, model, dev, tasks, "paired", MODEL, args.ranker, extra=(ranker,)
+    )
     native.close()
     gains = harms = pairs = 0
     for r in records:
