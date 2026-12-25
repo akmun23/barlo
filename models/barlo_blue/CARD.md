@@ -17,8 +17,9 @@ sim `4475dadc…`, arch `policy/1`, runtime `candle-policy-v1`, format
 | 3B/500 canonical (paired) | 259/500 (51.8%) | 264/500 (52.8%) |
 | 18B/1000 canonical (test) | — | 544/1000 (54.4%, 95% CI 51.3–57.5%) |
 
-Full 15-deck results and per-deck tables are in `models/barlo_general/CARD.md`
-(same weights). Earlier Blue verification of the Run95 base (2B/500 + 3B/1000
+Full 15-deck tables and the shared raw v2 evaluation evidence are in
+[Barlo General](../barlo_general/CARD.md) and its [results directory](../barlo_general/results/).
+The remaining Blue result files are distinct historical evidence. Earlier Blue verification of the Run95 base (2B/500 + 3B/1000
 = 51.0%) remains in git history of this card.
 
 ## Usage
