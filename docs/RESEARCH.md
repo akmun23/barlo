@@ -62,3 +62,21 @@ unique seeds, including less frequent available actions. Completed games are
 transactional SQLite records; `--export-only` exports completed records without
 new gameplay. `coverage_teacher.py` labels rare choices using independent
 full-game continuations. Raw data and journals are ignored by Git.
+
+## Capacity and consumable decisions
+
+The old build preview multiplies a sampled best hand by the available hands.
+The research budget estimator (`capacity_budget.py`) instead executes native
+sequential hands, draws and discards. `ante_capacity.py` compares the build's
+ability to clear the remaining ante without additional purchases.
+`death_capacity.py` compares ordered source/target transformations, allowing
+an explicit reorder before Death. The best sampled hand is an optimistic
+feasible sample, not a proof of the global perfect-draw ceiling.
+
+On 240 verified own-policy build states using the v5 wheel, independent
+clear-probability MAE was 15.61% for the repeated-hand proxy and 2.81% for
+the sequential reference estimate. These are calibration results, not
+full-game model gains. On an earlier own-native 80-shop panel, ranking
+against the whole remaining ante instead of the next blind changed 21
+choices and produced 157 gained versus 27 lost independent ante clears.
+All raw results remain local ignored artifacts.
