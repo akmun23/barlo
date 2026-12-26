@@ -41,6 +41,7 @@ STEMS = (
     "boss_reroll_teacher",
     "sticker_economy_teacher",
     "seal_terminal_teacher",
+    "shop_joint_followup_teacher",
     "consumable_terminal_teacher",
     "coverage_teacher",
     "strategic_racing",
