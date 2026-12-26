@@ -11,9 +11,13 @@ from __future__ import annotations
 
 import argparse
 import collections
+import contextlib
+import fcntl
+import hashlib
 import itertools
 import json
 import math
+import sqlite3
 from pathlib import Path
 
 import antezero_sim as sim
@@ -23,7 +27,7 @@ from antezero_agent.env import ACTIONS
 from blind_ranker import BlindRanker
 from computed import greedy, load_policy
 from imitate import cool
-from label_journal import run_batched, sha
+from label_journal import JOURNAL, encode, run_batched, sha, signature
 from mechanic_coverage_audit import SPECTRALS, family, group, touched_item
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
@@ -296,13 +300,192 @@ def preflight(native, model):
     return ret, evidence
 
 
+# Prepared curricula use explicit owned world namespaces. Legacy wrappers keep
+# their historical seed function and journal version unchanged.
+PREPARED = {
+    "nebula_loss_shop_teacher": (8394, 8395),
+    "scaling_terminal_teacher": (8410, 8411),
+    "chance_consumable_teacher": (8420, 8421),
+    "last_blind_rescue_teacher": (8430, 8431),
+}
+
+
+def stage_tasks(arms, stage, count, seed_fn=worlds):
+    return [(i, a, w) for i, cs in arms.items() for w in seed_fn(i, stage, count) for a in cs]
+
+
+def prepared_plan(stem, args):
+    if stem not in PREPARED:
+        raise ValueError(f"unknown prepared curriculum {stem}")
+    if args.slots is None or args.slots <= 0 or not (0 < args.discovery <= 100 and 0 < args.confirm <= 100):
+        raise ValueError("prepared curricula require explicit positive slots and 1..100 worlds per stage")
+    path = BASE / f"{stem}.plan.json"
+    raw = path.read_bytes()
+    plan = json.loads(raw)
+    stages = PREPARED[stem]
+    if tuple(plan.get("stages", ())) != stages:
+        raise ValueError("prepared plan has absent or conflicting world namespace")
+    source = "overnight_coverage.jsonl.gz"
+    if plan.get("source_path", source) != source:
+        raise ValueError("prepared plan has unexpected source")
+    for key, file in (
+        ("source_sha", BASE / source),
+        ("model_sha", MODEL),
+        ("ranker_sha", RANKER),
+        ("wheel_sha", next(Path(sim.__file__).parent.glob("*.so"))),
+    ):
+        if plan.get(key) != sha(file):
+            raise ValueError(f"prepared plan has absent or changed {key}")
+    rows = [r["root"] for r in plan["roots"]]
+    seed_ids = {r["seed"] for r in rows}
+    fingerprints = {tuple(r["fingerprint"]) for r in rows}
+    for other in BASE.glob("*.plan.json"):
+        if other == path:
+            continue
+        meta = json.loads(other.read_text())
+        reserved = meta.get("stages", meta.get("config", {}).get("stages", ()))
+        if isinstance(reserved, (list, tuple)) and set(stages).intersection(reserved):
+            raise ValueError(f"world namespace collision with {other.name}")
+        for entry in meta.get("roots", []):
+            root = entry.get("root", entry)
+            if root.get("seed") in seed_ids or tuple(root.get("fingerprint", ())) in fingerprints:
+                raise ValueError(f"root identity collision with {other.name}")
+    arms = {i: [macro(*a) for a in r["actions"]] for i, r in enumerate(plan["roots"])}
+    if (
+        not rows
+        or len(rows) >= 1_000_000
+        or len({r["seed"] for r in rows}) != len(rows)
+        or len({tuple(r["fingerprint"]) for r in rows}) != len(rows)
+    ):
+        raise ValueError("prepared plan has missing or duplicate root identity")
+    for i, r in enumerate(rows):
+        cs = arms[i]
+        if (
+            len(r["fingerprint"]) != 2
+            or not r["script"]
+            or not r["deck"]
+            or len(cs) < 2
+            or len(set(cs)) != len(cs)
+            or cs[0] != macro(r["action"], r["picks"])
+            or any(
+                not 0 <= a < len(ACTIONS)
+                or len(p) > 5
+                or len(set(p)) != len(p)
+                or any(not 0 <= slot < 24 for slot in p)
+                for a, p in cs
+            )
+        ):
+            raise ValueError(f"invalid immutable root/actions at {i}")
+    # Bind grouping/precision and counts to the complete plan, including source
+    # provenance, rather than allowing a changed restart to form a new panel.
+    digest = hashlib.sha256(raw).hexdigest()
+    version = f"prepared-1:cuda-bf16:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
+    return plan, rows, arms, stages, version
+
+
+def resume_guard(name, native, tasks, version, journal=None):
+    """Reject incompatible restart and partial/non-prefix batch checkpoints."""
+    journal = JOURNAL if journal is None else journal
+    if not journal.exists():
+        return
+    meta = signature(tasks, native.rows, MODEL, RANKER, "grade", version)
+    with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
+        matches = [(n, m) for n, m in db.execute("SELECT name,metadata FROM runs") if n.startswith(name + ":")]
+        if not matches:
+            return
+        if len(matches) != 1 or matches[0][1] != meta:
+            raise ValueError(f"incompatible prepared journal for {name}")
+        saved = {k for (k,) in db.execute("SELECT task FROM results WHERE name=?", (matches[0][0],))}
+    count = len(saved)
+    if count > len(tasks) or (count != len(tasks) and count % native.n) or saved != {encode(t) for t in tasks[:count]}:
+        raise ValueError(f"incomplete or non-prefix prepared checkpoint for {name}")
+
+
+def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1):
+    def grade(phase, tasks):
+        name = f"{stem}-{phase}"
+        if version != 1:
+            resume_guard(name, native, tasks, version)
+        return run_batched(name, native, model, torch.device("cuda"), tasks, "grade", MODEL, RANKER, version=version)
+
+    for start in range(0, len(rows), native.n):
+        inds = list(range(start, min(start + native.n, len(rows))))
+        active = native.reset([(i, 0) for i in inds], False)
+        on, _, comp = native.input_rows(active)
+        if not all(native.verify(on, inds)):
+            raise RuntimeError("immutable plan fingerprint mismatch")
+        for j, i in enumerate(inds):
+            native.public_computed[i] = tuple(z[j].copy() for z in comp)
+    native.ranker = BlindRanker(str(RANKER))
+    d = grade("discovery", stage_tasks(arms, stages[0], args.discovery, seed_fn))
+    finals = {}
+    records = []
+    for i, cs in arms.items():
+        w = seed_fn(i, stages[0], args.discovery)
+        vals = [score(d, i, a, w) for a in cs]
+        valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
+        if 0 not in valid or len(valid) < 2:
+            continue
+        # Every nominated arm is retained for independent confirmation,
+        # including worst and tied controls, not only discovery winners.
+        finals[i] = [cs[j] for j in valid]
+        records.append(dict(root_index=i, root=rows[i], actions=cs, discovery=vals, seeds=w))
+    atomic(BASE / f"{stem}.discovery.json", records)
+    c = grade("confirm", stage_tasks(finals, stages[1], args.confirm, seed_fn))
+    gains = harms = 0
+    for r in records:
+        i = r["root_index"]
+        w = seed_fn(i, stages[1], args.confirm)
+        vals = [score(c, i, a, w) for a in finals[i]]
+        r.update(confirmation_actions=finals[i], confirmation=vals, confirmation_seeds=w)
+        for y in vals[1:]:
+            good = [(a, b) for a, b in zip(vals[0], y, strict=True) if a is not None and b is not None]
+            gains += sum(b[0] and not a[0] for a, b in good)
+            harms += sum(a[0] and not b[0] for a, b in good)
+    atomic(BASE / f"{stem}.json", dict(roots=records, eligible=len(arms), gains=gains, harms=harms))
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--slots", type=int, default=48)
+    p.add_argument("--slots", type=int)
+    p.add_argument("--prepared", choices=tuple(PREPARED), help="execute an existing SHA-bound plan with explicit slots")
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     args = p.parse_args()
+    if args.prepared:
+        plan, rows, arms, stages, version = prepared_plan(args.prepared, args)
+        print(
+            json.dumps(
+                dict(
+                    prepared=args.prepared,
+                    roots=len(rows),
+                    arms=sum(map(len, arms.values())),
+                    stages=stages,
+                    slots=args.slots,
+                    version=version,
+                )
+            ),
+            flush=True,
+        )
+        if not args.run:
+            return
+        with (BASE / f"{args.prepared}.lock").open("a") as lease:
+            try:
+                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise RuntimeError(f"prepared curriculum already running: {args.prepared}") from exc
+            torch.set_num_threads(2)
+            cool()
+            native = Native(rows, args.slots)
+            try:
+                model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
+                model.eval()
+                execute_plan(args.prepared, rows, arms, native, model, args, stages, worlds, version)
+            finally:
+                native.close()
+        return
+    args.slots = 48 if args.slots is None else args.slots
     torch.set_num_threads(2)
     if args.run:
         cool()
@@ -352,60 +535,7 @@ def main():
         if plan["model_sha"] != sha(MODEL) or plan["wheel_sha"] != sha(next(Path(sim.__file__).parent.glob("*.so"))):
             raise RuntimeError("immutable plan was qualified for different model or simulator")
         arms = {i: [macro(*a) for a in r["actions"]] for i, r in enumerate(plan["roots"])}
-        for start in range(0, len(rows), native.n):
-            inds = list(range(start, min(start + native.n, len(rows))))
-            active = native.reset([(i, 0) for i in inds], False)
-            on, _, comp = native.input_rows(active)
-            if not all(native.verify(on, inds)):
-                raise RuntimeError("immutable plan fingerprint mismatch")
-            for j, i in enumerate(inds):
-                native.public_computed[i] = tuple(z[j].copy() for z in comp)
-        native.ranker = BlindRanker(str(RANKER))
-        dev = torch.device("cuda")
-        d = run_batched(
-            STEM + "-discovery",
-            native,
-            model,
-            dev,
-            [(i, a, w) for i, cs in arms.items() for w in worlds(i, 8270, args.discovery) for a in cs],
-            "grade",
-            MODEL,
-            RANKER,
-        )
-        finals = {}
-        records = []
-        for i, cs in arms.items():
-            w = worlds(i, 8270, args.discovery)
-            vals = [score(d, i, a, w) for a in cs]
-            valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
-            if 0 not in valid or len(valid) < 2:
-                continue
-            # Every nominated arm is retained for independent confirmation,
-            # including worst and tied controls, not only discovery winners.
-            finals[i] = [cs[j] for j in valid]
-            records.append(dict(root_index=i, root=rows[i], actions=cs, discovery=vals, seeds=w))
-        atomic(BASE / f"{STEM}.discovery.json", records)
-        c = run_batched(
-            STEM + "-confirm",
-            native,
-            model,
-            dev,
-            [(i, a, w) for i, cs in finals.items() for w in worlds(i, 8271, args.confirm) for a in cs],
-            "grade",
-            MODEL,
-            RANKER,
-        )
-        gains = harms = 0
-        for r in records:
-            i = r["root_index"]
-            w = worlds(i, 8271, args.confirm)
-            vals = [score(c, i, a, w) for a in finals[i]]
-            r.update(confirmation_actions=finals[i], confirmation=vals, confirmation_seeds=w)
-            for y in vals[1:]:
-                good = [(a, b) for a, b in zip(vals[0], y, strict=True) if a is not None and b is not None]
-                gains += sum(b[0] and not a[0] for a, b in good)
-                harms += sum(a[0] and not b[0] for a, b in good)
-        atomic(BASE / f"{STEM}.json", dict(roots=records, eligible=len(arms), gains=gains, harms=harms))
+        execute_plan(STEM, rows, arms, native, model, args, (8270, 8271), worlds)
     finally:
         native.close()
 
