@@ -4,7 +4,6 @@ from __future__ import annotations
 import numpy as np
 import torch
 from antezero_agent.models import hand_select as hs
-from antezero_agent.models.policy import C_BASE
 from antezero_agent.speed import bucket_plan
 from torch.nn import functional as F
 
@@ -22,19 +21,8 @@ def action_logp(model, logits, readout, mask):
 
 
 def host_token_lengths(model, obs):
-    """The pinned row_lens calculation on the already-available native CPU rows."""
-    n = len(obs)
-    cards = obs[:, model.card_off:model.card_off + model.card_rows * model.cf].reshape(n, model.card_rows, model.cf)
-
-    def part(name):
-        off, r, c = model.g[name]
-        return obs[:, off:off + r * c].reshape(n, r, c)
-
-    tags = part("tags")[:, :, 0].astype(np.int64)
-    deck = part("deck")
-    center, edition, seal = (deck[:, :, i].astype(np.int64) for i in (1, 4, 5))
-    special = (deck[:, :, 0] > 0) & ((center != C_BASE) | (edition > 0) | (seal > 0))
-    return 4 + (cards[:, :, 0] > 0).sum(1) + (tags > 0).sum(1) + special.sum(1)
+    """Tokens of every row, by the model's own rule, on the native CPU rows."""
+    return model.row_lens(torch.from_numpy(np.ascontiguousarray(obs))).numpy()
 
 
 def host_forward(model, x, obs):

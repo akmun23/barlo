@@ -9,6 +9,7 @@ import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
 from antezero_agent.models import _make
 from computed import Computed, greedy
+from puzzle_rollout_compute import host_token_lengths
 from successor_from_own import GROWN, convert
 
 CONFIG = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
@@ -84,3 +85,34 @@ def test_refuses_other_layouts(games):
             convert(bad, CONFIG, games.groups)
     with pytest.raises(ValueError, match="lacks"):
         convert({**state, "extra": torch.zeros(1)}, CONFIG, games.groups)
+
+
+def test_decision_does_not_depend_on_the_batch(games):
+    """Bonus-chip cards (Hiker) are tokens of their own; none may be cut off."""
+    env = games
+    _, state = source_model(env)
+    model = convert(state, CONFIG, env.groups).float().eval()
+    for i, deck in enumerate(DECKS):
+        env.set_deck(i, deck, 8)
+    live = np.ones(env.n, np.uint8)
+    env._core.reset_active(np.arange(env.n, dtype=np.uint64) + 91_500_000_000, live, env._obs, env._sel, env._masks, env._specs, env._hctx)
+    obs = env._obs.copy()
+    off, rows, cols = model.g["deck"]
+    deck = obs[:, off:off + rows * cols].reshape(env.n, rows, cols)
+    for i in range(env.n):  # more raised cards in each next row, so the last is the longest
+        held = np.flatnonzero(deck[i, :, 0] > 0)[: 2 * i]
+        deck[i, held, 16] += 5
+    lens = host_token_lengths(model, obs)
+    assert lens[-1] > lens[0] + 20
+    x = torch.from_numpy(np.concatenate([obs, env._sel], 1))
+    packet = exact.Buffers(env._core, env.n).rows(live, np.arange(env.n))
+
+    def logits(rows):
+        part = exact.Packet(*(z[rows] for z in packet.arrays()))
+        with torch.no_grad():
+            out = exact.successor_forward(model, x[rows], obs[rows], part.device("cpu", env._hctx[rows]))[0]
+        return out.masked_fill(~torch.from_numpy(env._masks[rows]).bool(), 0)  # illegal actions are never read
+
+    together = logits(np.arange(env.n))
+    alone = torch.cat([logits(np.array([i])) for i in range(env.n)])
+    torch.testing.assert_close(together, alone, atol=1e-4, rtol=1e-4)
