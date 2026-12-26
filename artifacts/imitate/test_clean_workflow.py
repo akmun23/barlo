@@ -593,3 +593,42 @@ def test_retired_clean_generation_and_disjoint_next_registry():
     assert SELECTED_CLEAN is NEXT_CLEAN
     with pytest.raises(ValueError, match="retired or unqualified"):
         synthetic.require_native(HISTORICAL_CLEAN.native)
+
+
+def test_clean_winner_controls_family_balanced_and_receipted(tmp_path, monkeypatch):
+    import own_unified_preferences as trainer
+    from winner_retention import family
+
+    monkeypatch.setattr(trainer, "BASE", tmp_path)
+    plan = tmp_path / f"{trainer.CLEAN_STEM}.plan.json"
+    plan.write_text(json.dumps({"source_manifest_sha": "manifest"}))
+    monkeypatch.setattr(trainer, "clean_plan_source", lambda *a: ({"source_sha": "source"}, None, None))
+    actions = {
+        f: next(i for i in range(len(trainer.ACTIONS)) if family(i) == f)
+        for f in ("hand", "shop", "pack", "use", "blind", "order")
+    }
+    episodes = [
+        {
+            "outcome": {"won": True},
+            "roots": [
+                dict(script=f"seed group{i}", seed=i, deck="b_red", ante=1, action=a, picks=[])
+                for a in actions.values()
+            ],
+        }
+        for i in range(600)
+    ]
+    # First root always hand, which formerly excluded all other families.
+    episodes[-1]["outcome"]["won"] = False
+    monkeypatch.setattr(trainer, "clean_episodes", lambda *a: iter(episodes))
+    proof = SimpleNamespace(model="model", ranker="ranker", native="native")
+    rows, receipt = trainer.clean_winner_controls(proof, {"group0", "1"})
+    assert len(rows) == receipt["groups"] == 225
+    assert len({r["seed"] for r in rows}) == len(rows)
+    assert not {0, 1, 599} & {r["seed"] for r in rows}
+    for part in ("train", "val", "test"):
+        assert min(receipt["families"][f"{part}:{f}"] for f in actions) >= 3
+    assert trainer.clean_winner_controls(proof, {"group0", "1"}) == (rows, receipt)
+    assert (
+        trainer.clean_winner_controls(proof, {"group0", "1", str(rows[0]["seed"])})[1]["roots_sha"]
+        != receipt["roots_sha"]
+    )

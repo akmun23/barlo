@@ -375,36 +375,38 @@ def clean_winner_controls(proof, excluded):
     """Own winner retention only from the same corrected complete source."""
     plan = json.loads((BASE / f"{CLEAN_STEM}.plan.json").read_text())
     manifest, source, journal = clean_plan_source(plan, proof.model, proof.ranker, proof.native)
-    buckets = collections.defaultdict(list)
-    for ep in clean_episodes(manifest, source, journal):
-        if not ep["outcome"]["won"]:
-            continue
-        for r in ep["roots"]:
-            group = seed_group(r)
-            if group in excluded or str(r["seed"]) in excluded:
-                break
-            key = (r["deck"], split(r))
-            if len(buckets[key]) < 8:
-                buckets[key].append(r)
-            break
-    rows = []
-    keys = sorted(buckets)
-    while keys and len(rows) < 225:
-        for key in list(keys):
-            if buckets[key]:
-                rows.append(buckets[key].pop(0))
-            else:
-                keys.remove(key)
-            if len(rows) == 225:
-                break
-    parts = collections.Counter(split(r) for r in rows)
+    from winner_retention import balanced, family
+
+    def catalogue():
+        for ep in clean_episodes(manifest, source, journal):
+            if not ep["outcome"]["won"]:
+                continue
+            seen = set()
+            for r in ep["roots"]:
+                group, number = seed_group(r), str(r["seed"])
+                if group in excluded or number in excluded:
+                    break
+                kind = family(r["action"])
+                if kind is None or kind in seen:
+                    continue
+                seen.add(kind)
+                yield dict(
+                    root=r, group=group, number=number, deck=r["deck"], ante=r["ante"], family=kind, part=split(r)
+                )
+
+    chosen = balanced(list(catalogue()), {"train": 157, "val": 34, "test": 34})
+    rows = [e["root"] for e in chosen]
+    parts = collections.Counter(e["part"] for e in chosen)
     if parts["train"] < 8 or min(parts["val"], parts["test"]) < 3:
         raise RuntimeError("insufficient exact corrected winner-retention controls")
+    coverage = collections.Counter(f"{e['part']}:{e['family']}" for e in chosen)
     return rows, {
         "source_sha": manifest["source_sha"],
         "manifest_sha": plan["source_manifest_sha"],
         "groups": len({seed_group(r) for r in rows}),
         "splits": dict(parts),
+        "families": dict(coverage),
+        "roots_sha": hashlib.sha256(encode(rows).encode()).hexdigest(),
     }
 
 
