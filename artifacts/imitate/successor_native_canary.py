@@ -84,7 +84,7 @@ def actor_canary(expected_sha):
                 exact_sample_greedy_forced=True,physical_order=True,play=True)
 
 
-def capture_canary(expected_sha):
+def capture_canary(expected_sha, *, episode_only=False):
     """One fixed controlled native episode: no model or terminal label generation."""
     import harvest_coverage as h
     import mechanic_terminal_teacher as t
@@ -177,6 +177,11 @@ def capture_canary(expected_sha):
                 raise AssertionError('malformed actual trace accepted')
     finally:
         env.close()
+
+    if episode_only:
+        # Same fixed self-generated 12-decision trace, no candidate sweep.
+        assert ep["source_group"]=="HSPZBH22" and ep["split"]=="train" and len(c.trace)==12 and len(roots)==9
+        return ep
 
     class DiagnosticNative(SuccessorNative):
         """Actual replay/checked_step only; production constructor remains blocked."""
@@ -301,13 +306,162 @@ def death_canary(expected_sha):
                 action=s.CANONICAL_ACTIONS[a],ordered_arms=[list(pair),list(pair[::-1])],preflight=2,physical_copy_both=True,terminal_labels=0)
 
 
+def continuation_canary(expected_sha):
+    """One fixed TRAIN late-loss, actual independent panels, temporary journal only."""
+    import collections
+    import sqlite3
+    import tempfile
+    from contextlib import closing
+
+    import successor_journal as j
+    from mechanic_terminal_teacher import v3_complete_graph, v3_nominate
+    from own_terminal_teacher import Native, SuccessorNative
+    from own_unified_preferences import SuccessorRows, successor_logps, successor_root_evidence
+
+    ep=capture_canary(expected_sha,episode_only=True)
+    if ep['outcome']['won'] or ep['split']!='train':
+        raise ValueError('fixed diagnostic must be an own TRAIN late loss')
+    root=dict(max(ep['roots'],key=lambda r:r['decision_index']))
+    if root['family']!='hand' or root['decision_index']!=len(ep['decision_trace'])-1:
+        raise ValueError('fixed diagnostic lacks final hand root')
+    class DiagnosticNative(SuccessorNative):
+        """Only a temporary explicit diagnostic; actual grade loop with strict bound."""
+        def __init__(self, rows):
+            Native.__init__(self,rows,4,threads=1)
+            self.decision_counts=collections.Counter()
+        def grade(self,model,dev,tasks,trace=None):
+            if trace is not None:
+                raise ValueError('diagnostic owns bounded trace')
+            def bounded(task,*_):
+                self.decision_counts[task]+=1
+                if self.decision_counts[task]>8 or len(self.decision_counts)>64:
+                    raise ValueError('diagnostic continuation bound exceeded')
+            return super().grade(model,dev,tasks,trace=bounded)
+
+    r=DiagnosticNative([root])
+    try:
+        live=r.reset([(0,0)],False)
+        on,b,packet=r.input_rows(live)
+        assert r.verify(on,[0])==[True]
+        if int(b[0][0,13])!=1 or int(b[0][0,14])<0:
+            raise ValueError('fixed diagnostic final root must have one remaining hand')
+        # Both selected first actions are PLAY and consume that last hand;
+        # choose only a publicly non-clearing candidate mask, no future RNG.
+        a=(int(root['action']),tuple(root['picks']))
+        if a[0]!=0:
+            raise ValueError('fixed diagnostic incumbent must PLAY the last hand')
+        entry=v3_nominate(root,b[0][0],b[2][0],b[3][0],packet,0)
+        candidates=set(entry['actions'])
+        choices=[]
+        for k,m in enumerate(packet.plays[0]):
+            mask=int(m)
+            if mask<=0 or packet.values[0,k,1]!=0 or packet.values[0,k,0]>=1:
+                continue
+            p=tuple(i for i in range(s.WIDTH) if mask>>i&1)
+            if len(p)>=2 and (0,p) in candidates and (0,p[::-1]) in candidates:
+                choices.append((float(packet.values[0,k,0]),p[::-1]))
+        if not choices:
+            raise ValueError('fixed diagnostic has no two legal public low-capacity ordered PLAY macros')
+        _,p=min(choices)
+        z=(0,p)
+        assert a!=z and a in candidates
+        successor_root_evidence(root,b,packet,0)
+        r.public_computed[0]=tuple(x[0].copy() for x in packet.arrays())
+        assert r.preflight_arms({0:[a,z]})=={(0,a),(0,z)}
+        # Tiny deterministic own architecture, no loaded/saved checkpoint.
+        torch.manual_seed(8)
+        model=Policy(r.env.groups,d=8,layers=1,heads=2).eval()
+        model.computed=computed.Computed(model.d)
+        model.computed.history=nn.Linear(s.CONTEXT_SIZE,model.d,bias=False)
+        nn.init.zeros_(model.computed.history.weight)
+        model.computed.successor_order=s.OrderAdapter()
+        receipt=dict(version=s.VERSION,native=expected_sha,limits=[5,20,24],actions=list(s.CANONICAL_ACTIONS),
+                     selectors=list(s.CANONICAL_SELECTORS),action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=6,
+                     context=s.context_schema(),context_columns=658,order_proposals=s.PROPOSALS,precision='fp32',
+                     actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
+                     relation_encoding=s.RELATION_ENCODING)
+        s.validate_native(native,model.actions,model.sel_verbs,receipt,expected_sha)
+        s.validate_model_mapping(model)
+        model=s.initialize_model(model,model.state_dict()).eval()
+        def model_identity():
+            d=hashlib.sha256()
+            for k,v in sorted(model.state_dict().items()):
+                ar=v.detach().cpu().contiguous().numpy()
+                d.update(j.encode([k,ar.shape,ar.dtype.str]).encode())
+                d.update(ar.tobytes())
+            return d.hexdigest()
+        frozen=model_identity()
+        script_sha=hashlib.sha256(root['script'].encode()).hexdigest()
+        # Independent diagnostic worlds, never the canonical production V3
+        # role stages. No production bound_files/generation_identity bypass.
+        stages=[8598,8599]
+        plan=dict(coverage_version=3,continuation='exact-successor-actor',ranker_sha=None,
+                  roots=[dict(root=root,actions=[a,z])],stages=stages,source_role='diagnostic-only')
+        identity=dict(schema='diagnostic-only-no-reuse',purpose='no-update-interface-proof',native=expected_sha,role='diagnostic-only',
+                      plan_sha=j.digest(plan),roots_sha=j.digest([root]),stages=stages,model=frozen,ranker=None,
+                      actor_receipt_sha=j.digest(receipt),writer_sha=j.writer_source_digest(),source_sha=script_sha,
+                      precision='cpu-fp32',slots=r.n,discovery=8,confirmation=24,
+                      diagnostic_seed=8,architecture=dict(d=8,layers=1,heads=2),max_continuations=64,max_decisions_per_world=8,
+                      source_group=ep['source_group'],source_split='train')
+        # Keep every temporary result isolated from real source/labels. No
+        # reusable checkpoint, no canonical BASE path, and no fit is possible.
+        with tempfile.TemporaryDirectory(prefix='successor-diagnostic-') as td:
+            path=Path(td)/'diagnostic.sqlite3'
+            for phase in ('discovery','confirm'):
+                j._grade_panel(r,model,plan,identity,path,phase,'cpu')
+            with closing(sqlite3.connect(path)) as db:
+                report=j.reconstruct_report(db,plan,identity)
+                er=report['roots'][0]
+                assert v3_complete_graph([a,z],er)==('complete',{a,z},{a,z})
+                assert len(r.decision_counts)==64 and max(r.decision_counts.values())<=8
+                # Corrupt/missing actual stored result must veto exactly.
+                name,task=next(iter(db.execute('SELECT name,task FROM results')))
+                for query,args in (('DELETE FROM results WHERE name=? AND task=?',(name,task)),
+                    ('UPDATE results SET value=? WHERE name=? AND task=?',('[false,2.5]',name,task))):
+                    db.execute('BEGIN')
+                    try:
+                        db.execute(query,args)
+                        try:
+                            j.reconstruct_report(db,plan,identity)
+                        except ValueError:
+                            pass
+                        else:
+                            raise AssertionError('tampered actual diagnostic journal accepted')
+                    finally:
+                        db.rollback()
+                assert j.reconstruct_report(db,plan,identity)==report
+            # Exact reader data path: rebuild fresh native packet, validate
+            # ordered source evidence, compare direct and shared reader LP.
+            live=r.reset([(0,0)],False)
+            _,b,packet=r.input_rows(live)
+            assert all(r.verify(np.flatnonzero(live),[0]))
+            successor_root_evidence(root,b,packet,0)
+            rows=SuccessorRows(tuple(x.copy() for x in b),s.Packet(*(x.copy() for x in packet.arrays())),receipt)
+            aa=[(int(q[0]),tuple(q[1])) for q in er['confirmation_actions']]
+            ids=np.array([0,0])
+            x=rows.at(ids)
+            forced=(torch.tensor([q[0] for q in aa]),torch.from_numpy(np.stack([s.pad_macro(*q) for q in aa])).long())
+            with torch.no_grad():
+                direct=s.actor(model,'cpu',*x,forced=forced)[2]
+                reader=successor_logps(model,'cpu',rows,ids,aa)
+            assert torch.equal(direct,reader) and torch.isfinite(reader).all()
+        assert model_identity()==frozen
+        return dict(status='DIAGNOSTIC-ONLY-UNQUALIFIED',source_group=ep['source_group'],script_sha=script_sha,
+                    original_picks=list(a[1]),ordered_arms=[list(a[1]),list(z[1])],worlds=32,continuations=64,
+                    forced_reader_lp_exact=True,missing_and_malformed_rejected=2,max_steps=max(r.decision_counts.values()),
+                    continuation_actor_steps=sum(v-1 for v in r.decision_counts.values()),model_unchanged=True,diagnostic_terminal_outcomes=64,terminal_labels=0)
+    finally:
+        r.close()
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native-sha',required=True)
     parser.add_argument('--capture',action='store_true',help='bounded no-model native capture/replay diagnostic')
     parser.add_argument('--death',action='store_true',help='exact pre-nominated TRAIN Death root replay')
+    parser.add_argument('--continuation',action='store_true',help='temporary actual no-update writer/reader diagnostic')
     args = parser.parse_args()
-    if args.capture and args.death:
+    if sum((args.capture,args.death,args.continuation))>1:
         parser.error('choose one diagnostic')
-    fn=death_canary if args.death else capture_canary if args.capture else actor_canary
+    fn=continuation_canary if args.continuation else death_canary if args.death else capture_canary if args.capture else actor_canary
     print(json.dumps(fn(args.native_sha),sort_keys=True))
