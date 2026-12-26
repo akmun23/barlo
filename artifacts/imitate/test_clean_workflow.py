@@ -648,7 +648,7 @@ def test_clean_value_and_ppo_exclude_both_terminal_plans(tmp_path, monkeypatch):
     source = tmp_path / "source.jsonl.gz"
     monkeypatch.setattr(teacher, "clean_plan_source", lambda *a: (None, source, None))
     for i, stem in enumerate(label_journal.CLEAN_STEMS):
-        (tmp_path / f"{stem}.plan.json").write_text(json.dumps({"roots": [{"root": {"script": f"seed group{i}"}}]}))
+        (tmp_path / f"{stem}.plan.json").write_text(json.dumps({"stages": teacher.PREPARED[stem], "roots": [{"root": {"script": f"seed group{i}"}}]}))
     excluded, hashes = curriculum.clean_plan_exclusions(source)
     assert excluded == {"group0", "group1"}
     assert set(hashes) == set(label_journal.CLEAN_STEMS)
@@ -660,8 +660,17 @@ def test_clean_value_and_ppo_exclude_both_terminal_plans(tmp_path, monkeypatch):
     assert [r["seed"] for r in examples(source, 3, excluded)] == [2, 3, 4]
     # Changing a plan changes the receipt; overlapping plans are rejected.
     second = tmp_path / f"{label_journal.CLEAN_STEMS[1]}.plan.json"
-    second.write_text(json.dumps({"roots": [{"root": {"script": "seed group2"}}]}))
+    stages = teacher.PREPARED[label_journal.CLEAN_STEMS[1]]
+    second.write_text(json.dumps({"stages": stages, "roots": [{"root": {"script": "seed group2"}}]}))
     assert curriculum.clean_plan_exclusions(source)[1] != hashes
-    second.write_text(json.dumps({"roots": [{"root": {"script": "seed group0"}}]}))
+    second.write_text(json.dumps({"stages": stages, "roots": [{"root": {"script": "seed group0"}}]}))
     with pytest.raises(ValueError, match="overlap"):
         curriculum.clean_plan_exclusions(source)
+    for bad in (
+        {"stages": teacher.PREPARED[label_journal.CLEAN_STEMS[0]], "roots": [{"root": {"script": "seed group2"}}]},
+        {"stages": stages, "roots": []},
+        {"roots": [{"root": {"script": "seed group2"}}]},
+    ):
+        second.write_text(json.dumps(bad))
+        with pytest.raises(ValueError, match="invalid stage identity or empty roots"):
+            curriculum.clean_plan_exclusions(source)

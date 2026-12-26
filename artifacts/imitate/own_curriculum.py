@@ -96,13 +96,16 @@ CLEAN_VALUE_SPLIT = "seed hash%5 >=2; exclude all terminal plan lineages"
 def clean_plan_exclusions(source):
     """Keep optional value/PPO data wholly independent of both terminal plans."""
     from label_journal import CLEAN_STEMS
-    from mechanic_terminal_teacher import clean_plan_source
+    from mechanic_terminal_teacher import PREPARED, clean_plan_source
     from own_unified_preferences import seed_group
 
     excluded, hashes = set(), {}
     for stem in CLEAN_STEMS:
         path = ROOT / f"{stem}.plan.json"
-        plan = json.loads(path.read_text())
+        raw = path.read_bytes()
+        plan = json.loads(raw)
+        if tuple(plan.get("stages", ())) != PREPARED[stem] or not plan.get("roots"):
+            raise ValueError(f"terminal exclusion plan has invalid stage identity or empty roots: {stem}")
         _, verified_source, _ = clean_plan_source(plan, CLEAN_ACTOR, CLEAN_RANKER, CLEAN_NATIVE)
         if verified_source.resolve() != Path(source).resolve():
             raise ValueError("terminal exclusion plan source differs")
@@ -110,7 +113,9 @@ def clean_plan_exclusions(source):
         if len(groups) != len(plan["roots"]) or groups & excluded:
             raise ValueError("terminal exclusion lineages overlap")
         excluded.update(groups)
-        hashes[stem] = sha(path)
+        hashes[stem] = hashlib.sha256(raw).hexdigest()
+        if sha(path) != hashes[stem]:
+            raise ValueError("terminal exclusion plan changed during verification")
     if not excluded:
         raise ValueError("no terminal exclusion lineages")
     return excluded, hashes
