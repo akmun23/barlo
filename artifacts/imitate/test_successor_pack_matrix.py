@@ -66,7 +66,7 @@ def open_pack(kind, size, *, full=False, held_jokers=0):
     return g
 
 
-def choices(g, remaining, count, *, exhaustive_candidates=True):
+def choices(g, remaining, count):
     b = Board(g.state_json())
     assert b.obs[30] == remaining and b.counts[0, 6] == count
     cards = json.loads(g.state_json())["pack_cards"]
@@ -91,10 +91,7 @@ def choices(g, remaining, count, *, exhaustive_candidates=True):
         return a, picks if a != SKIP and cards[a - PICK]["key"] == "c_death" else tuple(sorted(picks))
 
     represented = {signature(arm) for arm in arms}
-    assert represented <= expected
-    assert {a for a, _ in represented} == {a for a, _ in expected}
-    if exhaustive_candidates:
-        assert represented == expected
+    assert represented == expected
     assert set(np.flatnonzero(b.buf[2][0, PICK : SKIP + 1]) + PICK) == {a for a, _ in arms}
     for arm in arms:
         if arm != PASS:
@@ -330,8 +327,13 @@ def test_staged_ante2_auto_tag_pack_native_continuation(kind, tag, total, initia
     assert state["pack_interrupt"] == "BLIND_SELECT"
     assert state["pack_size"] == total and state["pack_choices"] == initial
     phase = {"arcana": "tarot", "celestial": "planet"}.get(kind, kind) + "_pack"
-    b, arms = choices(g, initial, total, exhaustive_candidates=False)
+    b, arms = choices(g, initial, total)
     assert before.obs[PHASES.index(phase)] == 1
+    if kind == "arcana":
+        # Actual ante-2 Charm offers: these were previously truncated to
+        # 12/16 heuristic nominations despite 36/92 legal distinct subsets.
+        counts = {card["key"]: sum(a == PICK + i for a, _ in arms) for i, card in enumerate(state["pack_cards"])}
+        assert counts["c_hanged_man"] == 36 and counts["c_moon"] == 92
     np.testing.assert_array_equal(group(before.obs, "pack"), group(b.obs, "pack"))
     # Skip closes the pack into the next blind, not a fictional shop.
     b.step(PASS)
@@ -345,7 +347,7 @@ def test_staged_ante2_auto_tag_pack_native_continuation(kind, tag, total, initia
     b.step((a, picks))
     g.step_observed(f"pick {a - PICK} {sum(1 << i for i in picks)}")
     if initial == 2:
-        carried, arms = choices(g, 1, total - 1, exhaustive_candidates=False)
+        carried, arms = choices(g, 1, total - 1)
         np.testing.assert_array_equal(group(b.obs, "pack"), group(carried.obs, "pack"))
         carried.step(PASS)
         assert carried.obs[PHASES.index("blind")] == 1

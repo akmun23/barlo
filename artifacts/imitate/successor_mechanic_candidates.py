@@ -1,12 +1,15 @@
 """Dormant public-root nominations only. Keep all arms for independent comparison.
 
 Incomplete by design: no legacy Joker moves, exhaustive play/discard subsets,
-factorial orders, multi-step lines or inferred hidden identities. Large target
-sets sample feature contrasts, not every combination. Hold means taking an
-existing alternative without consuming/selling that slot now, not a new verb.
+factorial orders, multi-step lines or inferred hidden identities. Ordinary
+consumable target subsets are exhaustive within an explicit root budget;
+oversized catalogs raise a shortage rather than silently pruning choices.
+Hold means taking an existing alternative without consuming/selling that slot now.
 """
 
 from collections import defaultdict
+from itertools import combinations
+from math import comb
 
 import numpy as np
 import successor_actor as s
@@ -14,7 +17,7 @@ import torch
 from last_blind_rescue_teacher import successor_candidate_arms as rescue
 from mechanic_coverage_audit import INV, SETS, family, group
 from mechanic_terminal_teacher import successor_reorder_arms
-from nebula_loss_shop_teacher import ACTIONS, BUILD_ZONES, build_selections, public_build_item
+from nebula_loss_shop_teacher import ACTIONS, BUILD_ZONES, public_build_item
 from own_action_teacher import successor_legal_shape
 
 NAMES = s.CANONICAL_ACTIONS
@@ -55,6 +58,88 @@ def _contrasts(cards, hand, lo, hi, locked):
                     yield fixed + tuple(seq[:need])
 
 
+# Even a 24-card hand's ordinary max-three targets fit individually (2324
+# distinct nonempty subsets). This diagnostic nomination budget guards
+# unusually large teacher catalogs, not game legality. Such roots remain
+# explicit shortages for future chunked/refined nomination, never partial
+# catalogs disguised as complete or discarded as game losses.
+MAX_EXACT_TARGETS_PER_ROOT = 8192
+
+
+class CandidateTargetShortage(ValueError):
+    """The clean target catalog is too large to nominate exhaustively."""
+
+    def __init__(self, action, item, requested, limit, root, packet_row):
+        self.action, self.item, self.requested, self.limit = action, item, requested, limit
+        # Public root evidence only; retain the exact incumbent and actor
+        # context for the caller's source/receipt shortage disposition.
+        self.root = dict(
+            action=int(root["action"]),
+            picks=tuple(map(int, root["picks"])),
+            ante=int(root["ante"]),
+            hctx=tuple(map(int, root["hctx"])),
+            zone_counts=tuple(map(int, root["zone_counts"])),
+            packet_row=int(packet_row),
+        )
+        super().__init__(
+            f"target catalog shortage: {action}:{item} needs {requested} root targets, limit {limit}; "
+            f"ante {self.root['ante']} incumbent {self.root['action']}:{self.root['picks']} row {packet_row}"
+        )
+
+
+def _exact_build_targets(cards, lo, hi, locked, item):
+    """Distinct native target sets, with both source/target orders only for Death.
+
+    Required locked positions are included exactly once. Pointer prefix/STOP
+    verification follows this enumeration in _pointer_orders, not feature ranks.
+    """
+    fixed = tuple(i for i in cards if i in locked)
+    free = tuple(i for i in cards if i not in locked)
+    sizes = range(max(0, lo - len(fixed)), min(len(free), hi - len(fixed)) + 1)
+    directed = item == "c_death"
+    if directed and (lo, hi) != (2, 2):
+        raise ValueError("ordered Death needs exactly two target slots")
+    count = sum(comb(len(free), n) for n in sizes) * (2 if directed else 1)
+
+    def options():
+        for n in sizes:
+            for picked in combinations(free, n):
+                targets = tuple(sorted(fixed + picked))
+                yield targets
+                if directed:
+                    yield targets[::-1]
+
+    return count, options()
+
+
+def _target_catalog(obs, mask, spec, vmap, locked, packet, root, packet_row):
+    """Count the complete target catalog before allocating any proposals."""
+    plans, total, overflow = {}, 0, None
+    for a in map(int, np.flatnonzero(mask)):
+        name, vi = NAMES[a], vmap[a]
+        if family(name) not in BUILD_ZONES or vi < 0:
+            continue
+        lo, hi, bits = map(int, spec[vi])
+        if hi < 0:
+            continue
+        if hi > s.LIMITS[0]:
+            raise ValueError("target selector exceeds native ordinary pointer width")
+        item, _ = public_build_item(obs, a)
+        # A hidden/unknown item cannot be certified as undirected in a
+        # clean packet; diagnostics remain public-only and never infer it.
+        if packet is not None and hi > 0 and item == "unknown":
+            raise ValueError("targeted item identity unavailable in clean packet")
+        cards = tuple(i for i in range(s.WIDTH) if bits >> i & 1)
+        count, targets = _exact_build_targets(cards, lo, hi, locked, item)
+        plans[a] = targets
+        total += count
+        if total > MAX_EXACT_TARGETS_PER_ROOT and overflow is None:
+            overflow = name, item
+    if overflow is not None:
+        raise CandidateTargetShortage(*overflow, total, MAX_EXACT_TARGETS_PER_ROOT, root, packet_row)
+    return plans
+
+
 def _pointer_orders(a, orders, spec, ctx):
     """Batch one verb through the actor's actual prefix and STOP masks."""
     vi = VMAP[a]
@@ -74,9 +159,7 @@ def _pointer_orders(a, orders, spec, ctx):
         target = len(s.NATIVE_HAND_NAMES) if a == PLAY else DECLARED.index(a)
         host = np.tile(ctx, (n, 1))
         declared = torch.arange(n)
-        masker = s.hs.HandMasker(
-            torch.from_numpy(host).long(), torch.full((n,), target), boss=True, ctx_host=host
-        )
+        masker = s.hs.HandMasker(torch.from_numpy(host).long(), torch.full((n,), target), boss=True, ctx_host=host)
     chosen = torch.zeros_like(eligible)
     done = torch.zeros(n, dtype=torch.bool)
     valid = ~done
@@ -106,6 +189,7 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
     hand = group(obs, "hand")
     jokers = group(obs, "jokers")
     locked = {i for i in range(s.WIDTH) if ctx[i] & 512}
+    target_catalog = _target_catalog(obs, mask, spec, vmap, locked, packet, dict(root, zone_counts=counts), packet_row)
     proposals = defaultdict(dict)
 
     def add(a, p):
@@ -163,22 +247,8 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
                     for n in range(2, min(len(same), hi) + 1):
                         add(a, tuple(same[:n]))
         elif verb in BUILD_ZONES:
-            item, _ = public_build_item(obs, a)
-            if hi < 0 or len(cards) <= 5:
-                targets = build_selections(a, item, mask, spec, vmap, successor_legal_shape)
-            else:
-                targets = _contrasts(cards, hand, lo, hi, locked)
-            for p in targets:
+            for p in target_catalog.get(a, ((),)):
                 add(a, p)
-                if item == "c_death":
-                    add(a, p[::-1])
-            if item == "c_death" and len(cards) > 5:
-                # Compare every source against both modifier extremes, both ways.
-                order = sorted(cards, key=lambda i: _features(hand[i]))
-                for i in cards:
-                    for j in (order[0], order[-1], *sorted(locked & set(cards))):
-                        add(a, (i, j))
-                        add(a, (j, i))
         else:
             add(a, ())
 
@@ -197,7 +267,8 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
             if variants:
                 valid.extend(_pointer_orders(a, variants, spec, ctx))
         # Discard and undirected targets resolve to bitsets. Preserve the
-        # first valid representative (incumbent first), never fold Death.
+        # incumbent macro if present; all other ordinary target sets are
+        # canonical. Never fold ordered Death.
         if a == DISCARD or (family(NAMES[a]) in BUILD_ZONES and public_build_item(obs, a)[0] != "c_death"):
             unique = {}
             for p in valid:

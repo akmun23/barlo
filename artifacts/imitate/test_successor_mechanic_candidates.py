@@ -163,16 +163,52 @@ def test_low_preview_and_same_order_declaration():
 
 
 def test_nonselection_never_aliases_legal_full_hand_reorder():
-    obs, _, enable, run = fixture(7,1)
-    group(obs,"jokers")[0,1] = center("j_golden")
-    sale=enable("SELL_JOKER_0")
-    exit_=enable("CASH_OUT")
-    order=enable("REORDER_HAND",(7,7,127))
-    arms=run(sale)
-    assert (sale,()) in arms and (exit_,()) in arms
-    assert (order,tuple(reversed(range(7)))) in arms
-    assert (idx("END_SHOP"),()) not in arms
-    assert all(not p for a,p in arms if a in (sale,exit_))
-    spec=np.tile(np.array([0,-1,0],np.int32),(len(c.s.SEL_ACTIONS),1))
-    spec[c.VMAP[order]]=[7,7,127]
-    assert list(c._pointer_orders(sale,[(),(0,)],spec,np.zeros(32,np.int32)))==[()]
+    obs, _, enable, run = fixture(7, 1)
+    group(obs, "jokers")[0, 1] = center("j_golden")
+    sale = enable("SELL_JOKER_0")
+    exit_ = enable("CASH_OUT")
+    order = enable("REORDER_HAND", (7, 7, 127))
+    arms = run(sale)
+    assert (sale, ()) in arms and (exit_, ()) in arms
+    assert (order, tuple(reversed(range(7)))) in arms
+    assert (idx("END_SHOP"), ()) not in arms
+    assert all(not p for a, p in arms if a in (sale, exit_))
+    spec = np.tile(np.array([0, -1, 0], np.int32), (len(c.s.SEL_ACTIONS), 1))
+    spec[c.VMAP[order]] = [7, 7, 127]
+    assert list(c._pointer_orders(sale, [(), (0,)], spec, np.zeros(32, np.int32))) == [()]
+
+
+@pytest.mark.parametrize("item,upper,expected", [("c_hanged_man", 2, 36), ("c_moon", 3, 92)])
+def test_exact_ordinary_target_sets_without_feature_pruning(item, upper, expected):
+    obs, _, enable, run = fixture(8)
+    group(obs, "pack")[0, :2] = [1, center(item)]
+    skip = enable("SKIP_PACK")
+    pick = enable("PICK_0", (1, upper, 255))
+    arms = [p for a, p in run(skip) if a == pick]
+    assert len(arms) == expected
+    assert len(set(arms)) == expected
+    assert all(p == tuple(sorted(p)) for p in arms)
+
+
+def test_all_directed_death_pairs_preserve_order_and_incumbent():
+    obs, _, enable, run = fixture(8)
+    group(obs, "pack")[0, :2] = [1, center("c_death")]
+    enable("SKIP_PACK")
+    pick = enable("PICK_0", (2, 2, 255))
+    arms = [p for a, p in run(pick, (7, 0)) if a == pick]
+    assert arms[0] == (7, 0)
+    assert set(arms) == {(i, j) for i in range(8) for j in range(8) if i != j}
+
+
+def test_oversized_target_catalog_is_explicit_shortage_not_partial_nomination():
+    obs, _, enable, run = fixture(24)
+    skip = enable("SKIP_PACK")
+    for slot, item in enumerate(("c_moon", "c_star", "c_sun", "c_world")):
+        group(obs, "pack")[slot, :2] = [1, center(item)]
+        enable(f"PICK_{slot}", (1, 3, (1 << 24) - 1))
+    with pytest.raises(c.CandidateTargetShortage, match="target catalog shortage") as err:
+        run(skip)
+    assert err.value.requested == 9296
+    assert err.value.limit == c.MAX_EXACT_TARGETS_PER_ROOT
+    assert err.value.root["action"] == skip and err.value.root["picks"] == ()
+    assert err.value.root["zone_counts"][0] == 24 and err.value.root["ante"] == 8
