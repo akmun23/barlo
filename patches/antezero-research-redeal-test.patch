@@ -1,0 +1,27 @@
+--- a/agent/tests/test_core_env.py
++++ b/agent/tests/test_core_env.py
+@@ -54,13 +54,20 @@
+ 
+     env.set_start(pool, 0, True)
+     env.reset_into(None, "OTHER", *replayed)
++    # Research redeals sample unseen cards without exposing their identities.
++    assert all(np.array_equal(a, b) for a, b in zip(live, replayed))
+     assert not env.step_into(DISCARD, [5], *replayed)["illegal"]
+-    reseeded = env.script()
+-    assert reseeded == script + "dbg_reseed OTHER\ndiscard 5\n"
+-    assert list(pool.add(reseeded, [4])) == [2]
++    redealt = env.script()
++    assert redealt == script + "dbg_redeal OTHER\ndiscard 5\n"
++    assert list(pool.add(redealt, [4])) == [2]
+     with pytest.raises(ValueError, match="negative action count"):
+-        pool.add(reseeded, [4, -1])
++        pool.add(redealt, [4, -1])
+     assert len(pool) == 3
++    # The recorded redeal must restore the same subsequent public decision.
++    restored = core_env_arrays()
++    env.set_start(pool, 2, False)
++    env.reset_into(None, "FRESH", *restored)
++    assert all(np.array_equal(a, b) for a, b in zip(replayed, restored))
+ 
+ 
+ def test_the_balatro_core_env_runs_a_seeded_game():

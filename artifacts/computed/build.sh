@@ -27,6 +27,7 @@ WORK="$(mktemp -d /tmp/barlo-research-build.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 git -C "$BASE" archive "$PIN" | tar -xf - -C "$WORK"
 (cd "$WORK" && git apply "$PATCH")
+(cd "$WORK" && git apply "$ROOT/patches/antezero-research-redeal-test.patch")
 case "$VERSION" in
     v6-budget|v7-mechanics|v8-tags) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
 esac
