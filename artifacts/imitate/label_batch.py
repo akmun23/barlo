@@ -12,6 +12,7 @@ supported evidence is withheld, never counted as a loss.
 """
 import argparse
 import collections
+import contextlib
 import itertools
 import json
 import math
@@ -19,6 +20,7 @@ import time
 from pathlib import Path
 
 import antezero_sim
+import computed
 import experiment_multihorizon as mh
 import numpy as np
 import successor_actor as exact
@@ -37,6 +39,28 @@ SCOUT_WORLDS = 24
 #: Blinds a short puzzle goes on for: a move during a blind shows its worth in that blind, any other in the next ante.
 SHORT = {"play": 1, "shop": 3, "pack": 3, "blind": 3}
 HARVEST_THREADS = 6
+
+
+class HalfPrecision(computed.WithTokens):
+    """The encoder in 16 bits, for playing games on: about twice as fast, and nearly always the same move."""
+
+    def forward(self, x, src_key_padding_mask):
+        with torch.autocast(x.device.type, torch.float16):
+            out = super().forward(x, src_key_padding_mask).float()
+        if not torch.isfinite(out).all():
+            raise FloatingPointError("16 bits are too few for this position")
+        return out
+
+
+@contextlib.contextmanager
+def faster(dev):
+    """Within it, the model runs in half precision on a graphics card."""
+    full = computed.WithTokens
+    computed.WithTokens = HalfPrecision if dev == "cuda" else full
+    try:
+        yield
+    finally:
+        computed.WithTokens = full
 
 
 def numpy_moves(result):
@@ -137,7 +161,7 @@ class Labeller(SuccessorNative):
     @torch.no_grad()
     def arms(self, model, dev, versions):
         """The model's move first, then every other legal kind of action."""
-        out = {}
+        out, spare = {}, {}
         for i, root in enumerate(self.rows):
             on, b, packet = self.input_rows(self.reset([(i, 0)], False))
             if not all(self.verify(on, [i])):
@@ -157,15 +181,18 @@ class Labeller(SuccessorNative):
                 out[i] = "hidden cards cannot be redrawn exactly"
                 continue
             if self.short:
-                scouts = [(i, own, WORLD_BASE - 100 - w) for w in range(SCOUT_WORLDS)]
-                if all(x is None or x[0] for x in self.play_out(model, dev, scouts).values()):
-                    out[i] = "the next blinds are already safe"
-                    continue
+                # The same plan in another order ends alike in every world, so the race needs no screening for it.
+                spare[i] = [own, *others]
+                continue
             if len(others) >= self.n:
                 raise ValueError("more alternatives than lanes")
             same = self.rejoining(model, dev, i, [own, *others]) if others else set()
             others = [arm for arm in others if arm not in same]
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
+        scouts = self.play_out(model, dev, [(i, v[0], WORLD_BASE - 100 - w) for i, v in spare.items() for w in range(SCOUT_WORLDS)])
+        lost = {i for (i, _, _), x in scouts.items() if x is not None and not x[0]}
+        for i, v in spare.items():
+            out[i] = "the next blinds are already safe" if i not in lost else v if len(v) > 1 else "no alternative leads elsewhere"
         return out
 
     def rejoining(self, model, dev, i, arms, steps=12):
@@ -237,7 +264,8 @@ class Labeller(SuccessorNative):
             going[list(fresh)] = 0
             while going.any():
                 try:
-                    on, _, _, result = self.computed.decide(model, dev, self.buf, going)
+                    with faster(dev):
+                        on, _, _, result = self.computed.decide(model, dev, self.buf, going)
                 except exact.UnsupportedPublicEvidence as e:
                     for lane in {i for i, _ in e.details}:
                         results[job[lane]] = None
@@ -282,6 +310,13 @@ def compare(x, y):
         up, down = sum(v > 0 for v in d), sum(v < 0 for v in d)
         row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(one_sided(up, down), 5))
     return row
+
+
+def settled(x, y):
+    """After a third of the final check: so clear that the rest cannot matter, or no sign of a difference."""
+    win = compare(x, y)["win"]
+    p = min(win["p"], one_sided(win["worse"], win["better"]))
+    return p < 0.0005 or p > 0.3
 
 
 def merit(outcomes):
@@ -331,11 +366,17 @@ def judge(model, dev, roots, args, receipt):
         # worlds numbered after all the race used.
         rival = {i: next(arm for arm in v if arm != ready[i][0]) for i, v in left.items() if i not in dull}
         first = sum(args.rounds)
-        tasks = [(i, arm, first + w) for i, other in rival.items() for w in range(args.confirm) for arm in (ready[i][0], other)]
-        done = play(tasks)
+        done, open_, tasks, at = {}, set(rival), [], 0
+        for worlds in (args.confirm // 3, args.confirm - args.confirm // 3):
+            more = [(i, arm, first + w) for i in rival if i in open_ for w in range(at, at + worlds) for arm in (ready[i][0], rival[i])]
+            tasks, at = tasks + more, at + worlds
+            done |= play(more)
+            open_ = {i for i in open_ if not settled(*([done[i, arm, first + w] for w in range(at)] for arm in (ready[i][0], rival[i])))}
         check = tasks[:: max(1, len(tasks) // 24)][::-1]
-        if play(check) != {t: done[t] for t in check}:
-            raise ValueError("playing the same task again gave another result")
+        again = play(check)
+        # Rounding differs with the company a position has in its batch, so a rare near tie may fall the other way.
+        if sum(again[t] != done[t] for t in check) > len(check) // 8:
+            raise ValueError("playing the same tasks again gave other results")
     finally:
         native.close()
     for i, root in enumerate(roots):
@@ -343,7 +384,7 @@ def judge(model, dev, roots, args, receipt):
             yield dict(root=root, skipped=arms[i] if isinstance(arms[i], str) else "every move ends the same")
             continue
         own, arm = ready[i][0], rival[i]
-        a, b = ([done[i, x, first + w] for w in range(args.confirm)] for x in (own, arm))
+        a, b = ([done[i, x, first + w] for w in range(args.confirm) if (i, x, first + w) in done] for x in (own, arm))
         # The race's own order is the prediction the fresh worlds test.
         ahead = merit(seen[i, arm]) > merit(seen[i, own][: len(seen[i, arm])])
         better, worse = (arm, own) if ahead else (own, arm)
@@ -375,6 +416,7 @@ def main():
     p.add_argument("--batch", type=int, default=12, help="decisions played at the same time, saved together")
     p.add_argument("--seed-base", type=int, default=94_000_000_000)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
+    p.add_argument("--skip", type=Path, nargs="+", default=[], help="files of lines whose decisions need no labelling again")
     p.add_argument("--out", type=Path, required=True, help="a file of lines; labelling goes on where it ended")
     args = p.parse_args()
     torch.set_num_threads(2)
@@ -388,14 +430,16 @@ def main():
     if args.bank:
         from puzzle_bank import decisions, ordered
 
-        roots = ordered(q for q in decisions(args.bank, head) if q["kind"] in args.kinds)
+        # The kinds take turns, each with its least covered items first.
+        turns = [ordered(q for q in decisions(args.bank, head) if q["kind"] == kind) for kind in args.kinds]
+        roots = (q for turn in itertools.zip_longest(*turns) for q in turn if q is not None)
     else:
         roots = (q for q in harvest(model, dev, args.roots or 8, args.seed_base, (1, 8)) if q["kind"] in args.kinds)
     head |= dict(short=args.short and SHORT, kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
     def known(q):
         return q["seed"], tuple(q["fingerprint"])
 
-    done, confirmed = set(), collections.Counter()
+    done, confirmed = {known(json.loads(row)["root"]) for path in args.skip for row in path.read_text().splitlines()[1:]}, collections.Counter()
     count = judged = 0
 
     def record(r):
