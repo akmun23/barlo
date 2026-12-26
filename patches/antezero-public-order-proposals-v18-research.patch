@@ -1,15 +1,100 @@
+diff --git a/sim/py/src/balatro/vec_env.rs b/sim/py/src/balatro/vec_env.rs
+index 755ab23..c11182a 100644
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -291,11 +291,12 @@ impl PyBalatroVecEnv {
+ 	/// (n, 34) and `items` (n, 78, 4), int32 `plays` (n, 64) card masks (-1: none), float32 `values` (n, 64, 2)
+ 	/// with each play's share of the chips still needed and its chance to clear.
+ 	#[expect(clippy::needless_pass_by_value, reason = "pyo3 extracts `active` as an owned read guard")]
++	#[pyo3(signature = (active, glob, items, plays, values, include_order = false))]
+ 	fn computed<'py>(
+ 		&mut self, py: Python<'py>, active: PyReadonlyArray1<'py, u8>, glob: &Bound<'py, PyArrayDyn<f32>>,
+ 		items: &Bound<'py, PyArrayDyn<f32>>, plays: &Bound<'py, PyArrayDyn<i32>>,
+-		values: &Bound<'py, PyArrayDyn<f32>>,
+-	) -> PyResult<()> {
++		values: &Bound<'py, PyArrayDyn<f32>>, include_order: bool,
++	) -> PyResult<Option<Vec<Vec<(Vec<i32>, u32, Vec<f32>)>>>> {
+ 		let n = self.envs.len();
+ 		let active = input(&active, "active", &[n])?;
+ 		let mut a = borrow(glob.as_unbound(), py, &[n, COMP_GLOB])?;
+@@ -304,18 +305,24 @@ impl PyBalatroVecEnv {
+ 		let mut d = borrow(values.as_unbound(), py, &[n, COMP_PLAYS, 2])?;
+ 		let (a, b, c, d) = (slice(&mut a)?, slice(&mut b)?, slice(&mut c)?, slice(&mut d)?);
+ 		let (pool, envs, previews) = (&self.pool, &self.envs, &mut self.previews);
+-		py.detach(|| pool.install(|| {
+-			envs.par_iter().zip(previews).zip(active)
++		Ok(py.detach(|| pool.install(|| {
++			let rows = envs.par_iter().zip(previews).zip(active)
+ 				.zip(a.par_chunks_mut(COMP_GLOB)).zip(b.par_chunks_mut(COMP_ROWS * COMP_COLS))
+ 				.zip(c.par_chunks_mut(COMP_PLAYS)).zip(d.par_chunks_mut(COMP_PLAYS * 2))
+ 				.with_max_len(8)
+-				.for_each(|((((((env, cache), &on), a), b), c), d)| {
+-					if on != 0 {
+-						compute(env.game(), cache, a, b, c, d);
+-					}
++				.map(|((((((env, cache), &on), a), b), c), d)| {
++					if on == 0 { return Vec::new(); }
++					compute(env.game(), cache, a, b, c, d);
++					if !include_order { return Vec::new(); }
++					// Same-call public candidate masks, never arbitrary/raw-engine
++					// masks or a stale observation supplied by the caller.
++					let masks: Vec<_> = c.iter().take(2).filter_map(|&m| u32::try_from(m).ok())
++						.map(CardMask::from_bits).collect();
++					sim::obs::order_proposals(env.game(), &masks, env.reorder_available()).into_iter()
++						.map(|p| (p.picks.to_vec(), p.mask, p.features.to_vec())).collect()
+ 				});
+-		}));
+-		Ok(())
++			if include_order { Some(rows.collect()) } else { rows.for_each(drop); None }
++		})))
+ 	}
+ 
+ 	#[new]
+diff --git a/sim/src/balatro/bal_env.rs b/sim/src/balatro/bal_env.rs
+index 3510e47..c640baa 100644
+--- a/sim/src/balatro/bal_env.rs
++++ b/sim/src/balatro/bal_env.rs
+@@ -237,6 +237,12 @@ impl BalEnv {
+ 		order_may_matter(&self.g)
+ 	}
+ 
++	/// The current flat actor can legally choose an ordered joker prefix.
++	#[must_use]
++	pub fn reorder_available(&self) -> bool {
++		self.legal[ACT_REORDER_JOKERS] != 0
++	}
++
+ 	/// The game being played.
+ 	#[must_use]
+ 	pub fn game(&self) -> &Game {
+diff --git a/sim/src/obs/mod.rs b/sim/src/obs/mod.rs
+index 20fd69e..38ff7a7 100644
+--- a/sim/src/obs/mod.rs
++++ b/sim/src/obs/mod.rs
+@@ -41,6 +41,6 @@ pub use layout::{
+ 	TOK_PREVIEW, TOK_VOCAB, TokInts,
+ };
+ pub use op::{CardArg, MAX_REARRANGES, Op, OpKind, OpOptions, decode, fallback, ops};
+-pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, order_gain, order_label};
++pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, ORDER_PROPOSALS, ORDER_PROPOSAL_FEATURES, OrderProposal, order_gain, order_label, order_proposals};
+ pub use tokens::{hand_id, unseen_pool};
+ pub use zone::{ItemZone, Zone};
+diff --git a/sim/src/obs/order.rs b/sim/src/obs/order.rs
+index 691a7ee..3805b7b 100644
 --- a/sim/src/obs/order.rs
 +++ b/sim/src/obs/order.rs
-@@ -12,6 +12,8 @@
+@@ -12,7 +12,9 @@
  
  use super::candidates::{PlayPreview, Scenarios, preview_in};
  use super::{OP_ORDER_GAIN, Op, OpKind, PREVIEW_SAMPLES, hidden_scoring_state, op};
+-use crate::card::CardMask;
 +use crate::actions::Action;
-+use crate::balatro::MAX_PICKS;
- use crate::card::CardMask;
++use crate::balatro::{MAX_HAND, MAX_PICKS};
++use crate::card::{Card, CardFace, CardMask};
  use crate::data::Joker;
  use crate::game::{Areas, Flow, Game, Phase, Scratch};
-@@ -186,6 +188,8 @@
+ use crate::num;
+@@ -186,6 +188,8 @@ struct Order<'game> {
  	/// current order's in any scenario, best first. What they leave besides
  	/// the score is not checked yet (see [`Sides::clean`]).
  	moves: Vec<Gain>,
@@ -18,7 +103,7 @@
  }
  
  impl<'game> Order<'game> {
-@@ -236,7 +240,7 @@
+@@ -236,7 +240,7 @@ impl<'game> Order<'game> {
  			play,
  			unmoved: vec![None; scored.len()],
  		};
@@ -27,7 +112,7 @@
  	}
  }
  
-@@ -307,3 +311,130 @@
+@@ -307,3 +311,187 @@ pub fn order_label(g: &Game, mask: CardMask, max_rearranges: u8) -> Option<[u8;
  	}
  	Some(dest)
  }
@@ -46,6 +131,8 @@
 +	pub mask: u32,
 +	/// Mean useful delta, clear delta, worst useful delta, cash delta/10,
 +	/// immediate-loss delta, standard deviation of useful delta.
++	/// Only pairs with equal post-play material inventory are reported; cash
++	/// differences remain explicit. This is not a long-term value estimate.
 +	pub features: [f32; ORDER_PROPOSAL_FEATURES],
 +}
 +
@@ -57,12 +144,34 @@
 +	out
 +}
 +
-+#[derive(Clone, Copy)]
++/// Post-play material inventory, independent of zones and joker ordering.
++/// Compare each paired world, not a mean count (which can cancel destruction,
++/// creation and replacement). Stone pips are not read.
++#[derive(PartialEq)]
++struct Inventory {
++	playing: Vec<(u32, CardFace)>,
++	jokers: Vec<Card>,
++	consumables: Vec<Card>,
++}
++
++fn inventory(a: &Areas) -> Inventory {
++	let mut playing: Vec<_> = a.hand.cards.iter().chain(&a.deck).chain(&a.discard)
++		.chain(&a.play).map(|c| (c.core.id, CardFace::of(c))).collect();
++	playing.sort_unstable_by_key(|x| x.0);
++	let sorted = |row: &[Card]| {
++		let mut row = row.to_vec();
++		row.sort_unstable_by_key(|c| c.core.id);
++		row
++	};
++	Inventory { playing, jokers: sorted(&a.jokers), consumables: sorted(&a.consumables) }
++}
++
 +struct Outcome {
 +	useful: f64,
 +	clear: f64,
 +	cash: f64,
 +	loss: f64,
++	inventory: Inventory,
 +}
 +
 +/// Exact actual play on a common independently redealt world, not a score
@@ -87,19 +196,23 @@
 +			clear: f64::from(u8::from(clear)),
 +			cash: q.run.dollars - cash,
 +			loss: f64::from(u8::from(q.is_terminal() && !q.run_won())),
++		inventory: inventory(&q.areas),
 +		})
 +	}).collect()
 +}
 +
-+fn paired_features(base: &[Outcome], after: &[Outcome]) -> [f32; ORDER_PROPOSAL_FEATURES] {
++fn paired_features(base: &[Outcome], after: &[Outcome]) -> Option<[f32; ORDER_PROPOSAL_FEATURES]> {
++	// Sides::clean is a single-move count check; this checks every actual
++	// compound outcome in every paired world. Cash deltas remain explicit.
++	if base.iter().zip(after).any(|(a,b)| a.inventory != b.inventory) { return None; }
 +	let count = num::float(base.len());
 +	let pairs = || base.iter().zip(after);
 +	let mean = pairs().map(|(a,b)| b.useful - a.useful).sum::<f64>() / count;
 +	let worst = pairs().map(|(a,b)| b.useful - a.useful).fold(f64::INFINITY, f64::min);
 +	let std = (pairs().map(|(a,b)| (b.useful-a.useful-mean).powi(2)).sum::<f64>()/count).sqrt();
-+	[mean, pairs().map(|(a,b)| b.clear-a.clear).sum::<f64>()/count,
++	Some([mean, pairs().map(|(a,b)| b.clear-a.clear).sum::<f64>()/count,
 +	 worst, pairs().map(|(a,b)| b.cash-a.cash).sum::<f64>()/(10.0*count),
-+	 pairs().map(|(a,b)| b.loss-a.loss).sum::<f64>()/count, std].map(num::feat)
++	 pairs().map(|(a,b)| b.loss-a.loss).sum::<f64>()/count, std].map(num::feat))
 +}
 +
 +/// Bounded public order proposals on the caller's already computed first two
@@ -110,6 +223,14 @@
 +/// Fully visible, legal 2..6 joker round states only; unchanged stock actor.
 +#[must_use]
 +pub fn order_proposals(g: &Game, masks: &[CardMask], can_reorder: bool) -> Vec<OrderProposal> {
++	// Unshown held cards can affect scoring even with an in-range mask.
++	// Active Vampire exposes the concealed pips of Stone cards; independent
++	// hidden redeals do not reconstruct their history-conditioned belief.
++	if g.areas.hand.cards.len() > MAX_HAND
++		|| masks.len() > 2 || masks.iter().any(|m| m.is_empty() || !m.fits(g.areas.hand.cards.len()))
++		|| (g.areas.has_joker(Joker::Vampire) && g.areas.hand.cards.iter().any(|c| c.is_stone())) {
++		return Vec::new();
++	}
 +	let Some(&first) = masks.first() else { return Vec::new(); };
 +	let Some(order) = Order::new(g, first, 1, can_reorder) else { return Vec::new(); };
 +	let copy = g.areas.owns_joker(Joker::Blueprint) || g.areas.owns_joker(Joker::Brainstorm);
@@ -151,68 +272,47 @@
 +	}).collect();
 +	candidates.into_iter().take(ORDER_PROPOSALS).filter_map(|p| {
 +		let (mask, features) = bases.iter().filter_map(|(mask, base)| {
-+			ordered_outcomes(&worlds, &p, *mask, need).map(|after| (*mask, paired_features(base, &after)))
++			ordered_outcomes(&worlds, &p, *mask, need).and_then(|after| paired_features(base, &after)).map(|features| (*mask, features))
 +		}).max_by(|a,b| a.1[0].total_cmp(&b.1[0]))?;
 +		let mut picks = [-1; MAX_PICKS];
 +		for (v,&j) in picks.iter_mut().zip(p.iter()) { *v = num::id(j); }
 +		Some(OrderProposal { picks, mask: mask.bits(), features })
 +	}).collect()
 +}
---- a/sim/src/obs/mod.rs
-+++ b/sim/src/obs/mod.rs
-@@ -41,6 +41,6 @@
- 	TOK_PREVIEW, TOK_VOCAB, TokInts,
- };
- pub use op::{CardArg, MAX_REARRANGES, Op, OpKind, OpOptions, decode, fallback, ops};
--pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, order_gain, order_label};
-+pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, ORDER_PROPOSALS, ORDER_PROPOSAL_FEATURES, OrderProposal, order_gain, order_label, order_proposals};
- pub use tokens::{hand_id, unseen_pool};
- pub use zone::{ItemZone, Zone};
---- a/sim/src/balatro/bal_env.rs
-+++ b/sim/src/balatro/bal_env.rs
-@@ -235,6 +235,12 @@
- 	#[must_use]
- 	pub fn reorder_may_matter(&self) -> bool {
- 		order_may_matter(&self.g)
-+	}
 +
-+	/// The current flat actor can legally choose an ordered joker prefix.
-+	#[must_use]
-+	pub fn reorder_available(&self) -> bool {
-+		self.legal[ACT_REORDER_JOKERS] != 0
- 	}
- 
- 	/// The game being played.
---- a/sim/py/src/balatro/vec_env.rs
-+++ b/sim/py/src/balatro/vec_env.rs
-@@ -284,6 +284,24 @@
- 		Ok(py.detach(|| self.pool.install(|| {
- 			lanes.par_iter().zip(&plans).map(|(&i, p)| {
- 				p.iter().map(|seq| sim::obs::budget_preview(self.envs[i].game(), seq, worlds).to_vec()).collect()
-+			}).collect()
-+		})))
++#[cfg(test)]
++mod proposal_tests {
++	use super::*;
++	use crate::data::Back;
++	use crate::Stake;
++
++	#[test]
++	fn material_replacement_is_not_a_score_only_gain() {
++		let g = Game::new_run("ORDERMAT", Back::Red, Stake::ALL[0]);
++		let outcome = |useful, areas: &Areas| Outcome {
++			useful, clear: 0.0, cash: 0.0, loss: 0.0, inventory: inventory(areas),
++		};
++		let base = [outcome(0.1, &g.areas)];
++		assert!(paired_features(&base, &[outcome(0.2, &g.areas)]).is_some());
++		let mut replaced = g.areas.clone();
++		replaced.deck[0].core.id += 1000;
++		assert_eq!(replaced.deck.len(), g.areas.deck.len());
++		assert!(paired_features(&base, &[outcome(0.2, &replaced)]).is_none());
 +	}
-+	/// Research-only public order table, once per lane, on at most two masks
-+	/// from the already computed top-play table. No actor, masks or state changes.
-+	fn public_order_proposals(
-+		&self, py: Python<'_>, lanes: Vec<usize>, masks: Vec<Vec<u32>>,
-+	) -> PyResult<Vec<Vec<(Vec<i32>, u32, Vec<f32>)>>> {
-+		if lanes.len() != masks.len() || lanes.iter().any(|&i| i >= self.envs.len())
-+			|| masks.iter().any(|m| m.len() > 2 || m.contains(&0)) {
-+			return Err(PyValueError::new_err("invalid public order lanes or masks"));
-+		}
-+		Ok(py.detach(|| self.pool.install(|| {
-+			lanes.par_iter().zip(&masks).map(|(&i, masks)| {
-+				let env = &self.envs[i];
-+				let masks: Vec<_> = masks.iter().copied().map(CardMask::from_bits).collect();
-+				sim::obs::order_proposals(env.game(), &masks, env.reorder_available()).into_iter()
-+					.map(|p| (p.picks.to_vec(), p.mask, p.features.to_vec())).collect()
- 			}).collect()
- 		})))
- 	}
++}
+diff --git a/sim/tests/obs/order.rs b/sim/tests/obs/order.rs
+index 7bcf9e3..7f95e20 100644
 --- a/sim/tests/obs/order.rs
 +++ b/sim/tests/obs/order.rs
-@@ -439,3 +439,27 @@
+@@ -1,6 +1,6 @@
+ //! The joker-order gain on the joker-move ops and the labels at played hands.
+ 
+-use sim::data::{Back, Edition, Joker};
++use sim::data::{Back, Edition, Enhancement, Joker, Rank};
+ use sim::game::{self, Areas, Game, Phase, Scratch};
+ use sim::inject::Inject;
+ use sim::obs::{self, ORDER_JOKERS, PREVIEW_SAMPLES, Scenarios};
+@@ -439,3 +439,61 @@ fn preview_hand_leaves_what_the_played_hand_leaves() {
  		"{checked} plays, {paid} that paid, {created} that created a consumable"
  	);
  }
@@ -239,4 +339,38 @@
 +	assert_eq!(proposals, obs::order_proposals(&other, &masks, true));
 +	other.areas.jokers[0].core.face_down = true;
 +	assert!(obs::order_proposals(&other, &masks, true).is_empty());
++}
++
++#[test]
++fn public_order_proposals_decline_concealed_stone_pips_and_unshown_hand() {
++	let mut low = Game::new_run("ORDERSTONE", Back::Red, Stake::ALL[0]);
++	for joker in [Joker::Cavendish, Joker::Joker, Joker::Vampire] {
++		low.inject(Inject::Joker { joker, edition: None, eternal: false });
++	}
++	low.step(Action::SelectBlind).unwrap();
++	low.blind.chips = 100_000.0;
++	low.areas.hand.cards[0].enhancement = Enhancement::Stone;
++	low.areas.hand.cards[0].rank = Rank::Two;
++	let mut high = low.clone();
++	high.areas.hand.cards[0].rank = Rank::Ace;
++	assert_eq!(super::observe(&low), super::observe(&high));
++	let mask = CardMask::from_bits(1);
++	let mut a = low.clone();
++	let mut b = high.clone();
++	a.resample_hidden("STONEPUBLIC");
++	b.resample_hidden("STONEPUBLIC");
++	assert_ne!(a.preview_play(mask).unwrap(), b.preview_play(mask).unwrap());
++	assert!(obs::order_proposals(&low, &[mask], true).is_empty());
++	assert_eq!(obs::order_proposals(&low, &[mask], true), obs::order_proposals(&high, &[mask], true));
++	// Stone itself is not forbidden. Without active Vampire the same visible
++	// Stone state must give the same proposal table.
++	let _ = low.areas.jokers.pop();
++	let _ = high.areas.jokers.pop();
++	assert_eq!(obs::order_proposals(&low, &[mask], true), obs::order_proposals(&high, &[mask], true));
++	while low.areas.hand.cards.len() <= sim::balatro::MAX_HAND {
++		low.areas.hand.cards.push(low.areas.deck.pop().unwrap());
++	}
++	let high_mask = CardMask::from_bits(1 << sim::balatro::MAX_HAND);
++	assert!(obs::order_proposals(&low, &[high_mask], true).is_empty());
++	assert!(obs::order_proposals(&low, &[mask], true).is_empty());
 +}
