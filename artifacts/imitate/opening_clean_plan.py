@@ -56,7 +56,9 @@ DISCOVERY = {
 }
 HAND = {"b_black", "b_erratic"}
 BUILD = {"b_nebula", "b_plasma", "b_painted"}
-EXCLUSIONS = (f"{CLEAN_STEM}.plan.json", "typed_capacity_clean_v15.aux.json")
+# The fresh generation's source seed guard already excludes all historical
+# auxiliary cohorts; only the current main plan is needed for disjoint roots.
+EXCLUSIONS = (f"{CLEAN_STEM}.plan.json",)
 SCHEMA = "clean-opening-terminal-plan-v1"
 
 
