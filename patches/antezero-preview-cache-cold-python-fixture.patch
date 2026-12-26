@@ -1,0 +1,65 @@
+--- a/sim/py/tests/test_hidden_invariance.py
++++ b/sim/py/tests/test_hidden_invariance.py
+@@ -209,9 +209,62 @@
+         alike(pair(shop, "shop_jokers"), f"offered Stone / Vampire={vampire}")
+ 
+ 
++def preview_cache_reset_isolation():
++    """Cold reset paths must agree with an independent fresh lane/token encoder."""
++    # The successor adds the held-order action and widens its ordered picks.
++    # This fixture supports both exact pre-successor and successor native ABIs;
++    # it is not an actor compatibility adapter.
++    successor = hasattr(sim, "balatro_selection_limits")
++    width = max(sim.balatro_selection_limits()) if successor else 5
++    actions, verbs = (153, 33) if successor else (152, 32)
++    live = np.ones(1, np.uint8)
++    seed = np.array([85550114], np.uint64)
++
++    def core():
++        env = sim.BalatroCoreVecEnv(1, 1, max_steps=1, obs_hide_face_down=True)
++        out = [np.zeros((1, sim.balatro_obs_layout()[1]), np.float32), np.zeros((1, 44), np.float32),
++               np.zeros((1, actions), np.uint8), np.zeros((1, verbs, 3), np.int32), np.zeros((1, 32), np.int32)]
++        return env, out
++
++    def observe(env, out):
++        c = [np.zeros((1, 34), np.float32), np.zeros((1, 78, 4), np.float32),
++             np.zeros((1, 64), np.int32), np.zeros((1, 64, 2), np.float32), np.zeros((1, 373), np.float32)]
++        env.computed(live, *c)
++        return [v.copy() for v in out] + c
++
++    fresh, fo = core()
++    fresh.set_deck(0, "b_plasma", 8)
++    fresh.reset_active(seed, live, *fo)
++    expected = observe(fresh, fo)
++    for mode in ("active", "all", "automatic"):
++        warm, wo = core()
++        warm.set_deck(0, "b_yellow", 8)
++        warm.reset_active(seed, live, *wo)
++        prior = observe(warm, wo)
++        assert not np.array_equal(prior[5], expected[5]), "fixture has no meaningful capacity difference"
++        warm.set_deck(0, "b_plasma", 8)
++        if mode == "active":
++            warm.reset_active(seed, live, *wo)
++        elif mode == "all":
++            warm.reset_all(seed, *wo)
++        else:
++            info = warm.step_all(np.array([2], np.int32), np.full((1, width), -1, np.int32), seed, *wo)
++            assert info["truncated"][0] and not info["illegal"][0]
++        actual = observe(warm, wo)
++        assert all(np.array_equal(a, b) for a, b in zip(actual, expected, strict=True)), f"stale preview on {mode} reset"
++
++    for raw in ("CACHE0", "CACHE1", "CACHE2"):
++        yellow, plasma = sim.Game(raw, "b_yellow", 8), sim.Game(raw, "b_plasma", 8)
++        yellow.encode()
++        yellow.load_state(plasma.state_json())
++        a, b = yellow.encode(), plasma.encode()
++        assert all(np.array_equal(a[k], b[k]) for k in a), "stale token preview after load_state"
++
++
+ if __name__ == "__main__":
+     hex_survivor()
+     unseen_discards()
+     evidence_is_used()
+     stone_pips()
++    preview_cache_reset_isolation()
+     print("ok")
