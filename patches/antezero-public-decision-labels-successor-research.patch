@@ -1,0 +1,220 @@
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -16,8 +16,8 @@
+ use sim::card::{AnyCard, Card, CardMask, Kind, PlayingCard, SuitTest};
+ use sim::data::{Enhancement, Suit, Tarot};
+ use sim::game::{Game, Phase};
+-use sim::obs::{BuildPreview, ItemZone, build_preview, preview_score, reveals_stone_pips, top_plays_limited, top_plays_typed_limited, unseen_pool};
+-use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_HAND_PICKS, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
++use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, top_plays_typed_limited, unseen_pool};
++use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
+ 
+ use super::env::{config, config_error};
+ use super::outputs::Outputs;
+@@ -248,45 +248,11 @@
+ 	}
+ }
+ 
+-/// Whether playing `order` (hand positions, in scoring order) scores the same in other orders: reversed, and with
+-/// each other card first or last. Compared in the game's own next random state; with hidden cards, "no".
+-fn any_order(g: &Game, order: &[usize]) -> bool {
+-	if order.is_empty() || order.len() > MAX_HAND_PICKS
+-		|| order.iter().any(|&p| p >= g.areas.hand.cards.len())
+-		|| order.iter().enumerate().any(|(i, p)| order[..i].contains(p))
+-		|| g.flow.phase != Phase::Round || sim::obs::hidden_scoring_state(&g.areas) {
+-		return false;
+-	}
+-	let mut slots = order.to_vec();
+-	slots.sort_unstable();
+-	let mask: CardMask = slots.iter().copied().collect();
+-	if reveals_stone_pips(&g.areas, mask) { return false; }
+-	let mut scratch = sim::game::Scratch::default();
+-	let mut score = |cards: &[usize]| {
+-		let mut h = g.clone();
+-		for (&slot, &card) in slots.iter().zip(cards) {
+-			h.areas.hand.cards[slot] = g.areas.hand.cards[card].clone();
+-		}
+-		preview_score(&mut scratch, &h, mask, &g.rng).map(|p| p.score.to_bits())
+-	};
+-	let own = score(order);
+-	let n = order.len();
+-	let mut other: Vec<Vec<usize>> = vec![order.iter().rev().copied().collect()];
+-	for k in 1..n {
+-		let mut turned = order.to_vec();
+-		turned.rotate_left(k);
+-		other.push(turned);
+-		let mut swapped = order.to_vec();
+-		swapped.swap(k - 1, k);
+-		other.push(swapped);
+-	}
+-	own.is_some() && other.iter().all(|cards| score(cards) == own)
+-}
+-
+ #[pymethods]
+ impl PyBalatroVecEnv {
+-	/// For each env with `active` != 0: 1 if the order of the hand cards `picks` (n, MAX_PICKS), at most MAX_HAND_PICKS used does not change the score of
+-	/// playing them now, as far as the tried orders show; cards a boss forces come first.
++	/// Only a legal singleton is trivially order-equivalent. Score equality,
++	/// especially under one secret RNG state, does not prove terminal-state
++	/// equivalence of a multi-card play. Preserve its exact ordered macro.
+ 	#[expect(clippy::needless_pass_by_value, reason = "pyo3 extracts inputs as owned read guards")]
+ 	fn any_order(
+ 		&self, py: Python<'_>, picks: PyReadonlyArray2<'_, i32>, active: PyReadonlyArray1<'_, u8>,
+@@ -296,12 +262,9 @@
+ 		Ok(py.detach(|| self.pool.install(|| {
+ 			self.envs.par_iter().zip(picks.par_chunks(MAX_PICKS)).zip(active).map(|((env, picks), &on)| {
+ 				let g = env.game();
+-				on != 0 && !g.areas.hand.cards.iter().any(|c| c.forced.is_locked()) && {
+-					let n = picks.iter().take_while(|&&c| c >= 0).count();
+-					if !picks[n..].iter().all(|&c| c == -1) { return false; }
+-					let order: Vec<usize> = picks[..n].iter().map(|&c| c as usize).collect();
+-					any_order(g, &order)
+-				}
++				on != 0 && picks[0] >= 0 && (picks[0] as usize) < MAX_HAND
++					&& picks[1..].iter().all(|&p| p == -1)
++					&& g.check(sim::Action::Play(CardMask::from_bits(1 << picks[0]))).is_ok()
+ 			}).collect()
+ 		})))
+ 	}
+--- a/sim/py/src/balatro/start_pool.rs
++++ b/sim/py/src/balatro/start_pool.rs
+@@ -4,13 +4,15 @@
+ use std::sync::Arc;
+ 
+ use numpy::{PyArray1, PyArrayMethods};
+-use pyo3::exceptions::{PyRuntimeError, PyValueError};
++use pyo3::exceptions::PyValueError;
+ use pyo3::prelude::*;
+ use pyo3::types::PyDict;
+ use serde_json::Value;
+ use rayon::prelude::*;
+ use sim::balatro::{StartPoint, load_starts};
+ use sim::game::{Game, State};
++use sim::data::Joker;
++use sim::hand_eval::{self, EvalFlags};
+ use sim::inject::Inject;
+ use sim::{Action, Card, CardMask, num};
+ 
+@@ -158,10 +160,9 @@
+ 		Ok(next)
+ 	}
+ 
+-	/// Exact declared hand names for candidate sets at multiple roots.
+-	/// Match a fresh Game("LAB", "b_red", 8, false).load_state(...),
+-	/// resample_hidden("LAB"), then step for each set, but reuse the same
+-	/// reconstructed and redealt root for each independent alternative.
++	/// Publicly determined declared hand names for candidate sets. No
++	/// arbitrary hidden redeal: an unresolved selected face or ambiguous
++	/// public hand modifier leaves the action as generic PLAY.
+ 	#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts grouped Python lists by value")]
+ 	fn exact_play_names(
+ 		&self, py: Python<'_>, jobs: Vec<(i32, Vec<u32>)>,
+@@ -170,21 +171,11 @@
+ 			Ok((point_of(self, *id)?, masks))
+ 		}).collect::<PyResult<Vec<_>>>()?;
+ 		py.detach(|| roots.par_iter().map(|(point, masks)| {
+-			// Retain the original JSON numeric round-trip and fresh Game settings.
+-			let dump: Value = serde_json::from_str(&point.game.to_dump().to_string())
+-				.map_err(|e| PyValueError::new_err(format!("state dump: {e}")))?;
+-			let mut root = Game::from_dump(&dump).map_err(|e| PyValueError::new_err(e.to_string()))?;
+-			root.set_tracing(false);
+-			root.setup.endless = false;
+-			root.setup.steamodded = false;
+-			root.resample_hidden("LAB");
+-			let mut scratch = sim::game::Scratch::default();
+-			masks.iter().map(|&mask| {
+-				let g = scratch.copy(&root, &root.rng);
+-				g.step(Action::Play(CardMask::from_bits(mask)))
+-					.map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+-				Ok(g.history.last_hand_played.map(|h| h.name()))
+-			}).collect::<PyResult<Vec<_>>>()
++			let g = &point.game;
++			let flags = [Joker::FourFingers, Joker::Shortcut, Joker::Smeared]
++				.map(|j| sim::joker_belief::public_joker_active(g, j));
++			masks.iter().map(|&bits| public_play_name(g, CardMask::from_bits(bits), flags))
++				.collect::<PyResult<Vec<_>>>()
+ 		}).collect())
+ 	}
+ 
+@@ -206,6 +197,26 @@
+ 	fn state_json(&self, id: i32) -> PyResult<String> {
+ 		Ok(point_of(self, id)?.game.to_dump().to_string())
+ 	}
++}
++
++/// A label can use a hand name only if the selected public faces and every
++/// compatible public modifier assignment agree on the name.
++fn public_play_name(g: &Game, mask: CardMask, known: [Option<bool>; 3]) -> PyResult<Option<&'static str>> {
++	if !mask.fits(sim::balatro::MAX_HAND) || g.check(Action::Play(mask)).is_err() {
++		return Err(PyValueError::new_err("invalid public play mask"));
++	}
++	let cards: Vec<_> = mask.indices().map(|i| &g.areas.hand.cards[i]).collect();
++	if cards.iter().any(|c| c.core.face_down) { return Ok(None); }
++	let mut name = None;
++	for k in 0..8 {
++		let v = [k & 1 != 0, k & 2 != 0, k & 4 != 0];
++		if known.iter().zip(v).any(|(a, b)| a.is_some_and(|a| a != b)) { continue; }
++		let flags = EvalFlags { four_fingers: v[0], shortcut: v[1], smeared: v[2] };
++		let h = hand_eval::evaluate(&cards, flags).top.map(|t| t.hand.name());
++		if name.is_some() && name != h { return Ok(None); }
++		name = h;
++	}
++	Ok(name)
+ }
+ 
+ /// Point `id` of `pool`.
+--- /dev/null
++++ b/sim/py/tests/test_public_label_contract.py
+@@ -0,0 +1,52 @@
++"""Exact public label contract: selected hidden faces and future RNG are unavailable."""
++import json
++
++import antezero_sim as sim
++import numpy as np
++
++
++def test_order_equivalence_never_uses_hidden_rng():
++    g = sim.Game("ORDERCHANCE", "b_red", 8)
++    g.step("select")
++    d = json.loads(g.state_json())
++    for i, key in enumerate(("m_lucky", "m_glass")):
++        d["hand"][i].update(key=key, card=("S_K", "H_K")[i], rank=13, suit=("Spades", "Hearts")[i],
++                            suit_nominal_original=(.004, .003)[i])
++        d["hand"][i]["ability"]["set"] = "Enhanced"
++    n = 16
++    pool = sim.StartPool()
++    at = pool.add_state(json.dumps(d))
++    core = sim.BalatroCoreVecEnv(n, 1, obs_hide_face_down=True)
++    for i in range(n):
++        core.set_start(i, pool, at, True)
++    active = np.ones(n, np.uint8)
++    out = [np.zeros((n, 8282), np.float32), np.zeros((n, 44), np.float32),
++           np.zeros((n, 153), np.uint8), np.zeros((n, 33, 3), np.int32), np.zeros((n, 32), np.int32)]
++    core.reset_active(np.arange(n, dtype=np.uint64), active, *out)
++    assert all((a == a[:1]).all() for a in out)
++    assert len(set(core.policy_fingerprints(np.arange(n, dtype=np.int64), *out))) == 1
++    comp = [np.zeros((n, 34), np.float32), np.zeros((n, 78, 4), np.float32),
++            np.zeros((n, 64), np.int32), np.zeros((n, 64, 2), np.float32)]
++    core.computed(active, *comp)
++    assert all((a == a[:1]).all() for a in comp)
++    picks = np.full((n, 24), -1, np.int32)
++    picks[:, :2] = [0, 1]
++    assert not any(core.any_order(picks, active))
++    picks[:, 1] = -1
++    assert all(core.any_order(picks, active))
++    # A trailing extra card is malformed, not a singleton.
++    picks[:, 2] = 1
++    assert not any(core.any_order(picks, active))
++
++
++def test_unresolved_selected_face_is_generic_play():
++    g = sim.Game("NAMECHANCE", "b_red", 8)
++    g.step("select")
++    d = json.loads(g.state_json())
++    for i in range(2):
++        d["hand"][i].update(card=("S_K", "H_K")[i], rank=13, suit=("Spades", "Hearts")[i])
++    pool = sim.StartPool()
++    visible = pool.add_state(json.dumps(d))
++    d["hand"][0]["facing"] = d["hand"][1]["facing"] = "back"
++    hidden = pool.add_state(json.dumps(d))
++    assert pool.exact_play_names([(visible, [3, 1]), (hidden, [3, 1])]) == [["Pair", "High Card"], [None, None]]
