@@ -19,12 +19,15 @@ from pathlib import Path
 from typing import Any
 
 FORMAT_V1 = "barlo-safetensors-v1"
+FORMAT_V2 = "barlo-safetensors-v2"
 OBS_SCHEMA_V1 = "barlo-obs-v1"
 ACTION_SCHEMA_V1 = "barlo-actions-v1"
 ENV_SCHEMA_V1 = "barlo-env-v1"
 SIM_COMMIT = "4475dadcdebca50653143f1a6d8185f82c69ddc3"
 ARCH_POLICY_V1 = {"id": "policy", "version": 1}
+ARCH_POLICY_V2 = {"id": "policy", "version": 2}
 RUNTIME_CANDLE_POLICY_V1 = "candle-policy-v1"
+RUNTIME_CANDLE_POLICY_V2 = "candle-policy-v2"
 STATE_STATELESS = {"kind": "stateless"}
 
 BASELINE_CONTRACT: dict[str, Any] = {
@@ -37,6 +40,16 @@ BASELINE_CONTRACT: dict[str, Any] = {
     "state": copy.deepcopy(STATE_STATELESS),
     "required_features": [],
     "optional_features": [],
+}
+
+# Policy v2 is the config-driven same-family policy contract: dimensions and
+# the value head (scalar or HL-Gauss bins over value_range) are declared in the
+# manifest and validated by the client. It must use format v2 so shipped v1
+# clients reject it before download.
+POLICY_V2_CONTRACT: dict[str, Any] = {
+    **copy.deepcopy(BASELINE_CONTRACT),
+    "arch": copy.deepcopy(ARCH_POLICY_V2),
+    "runtime": RUNTIME_CANDLE_POLICY_V2,
 }
 
 # Architecture configs supported by the currently shipped client for policy v1
@@ -64,8 +77,30 @@ RELEASED_CLIENTS: dict[str, dict[str, Any]] = {
         "state_kinds": ["stateless"],
         "features": [],
     },
+    "1.1.0": {
+        "formats": [FORMAT_V1],
+        "obs_schemas": [OBS_SCHEMA_V1],
+        "action_schemas": [ACTION_SCHEMA_V1],
+        "env_schemas": [ENV_SCHEMA_V1],
+        "sim_commits": [SIM_COMMIT],
+        "arch": [copy.deepcopy(ARCH_POLICY_V1)],
+        "runtimes": [RUNTIME_CANDLE_POLICY_V1],
+        "state_kinds": ["stateless"],
+        "features": [],
+    },
+    "1.2.0": {
+        "formats": [FORMAT_V1, FORMAT_V2],
+        "obs_schemas": [OBS_SCHEMA_V1],
+        "action_schemas": [ACTION_SCHEMA_V1],
+        "env_schemas": [ENV_SCHEMA_V1],
+        "sim_commits": [SIM_COMMIT],
+        "arch": [copy.deepcopy(ARCH_POLICY_V1), copy.deepcopy(ARCH_POLICY_V2)],
+        "runtimes": [RUNTIME_CANDLE_POLICY_V1, RUNTIME_CANDLE_POLICY_V2],
+        "state_kinds": ["stateless"],
+        "features": [],
+    },
 }
-LATEST_RELEASED_CLIENT = "0.1.0"
+LATEST_RELEASED_CLIENT = "1.2.0"
 
 
 class ContractError(ValueError):
@@ -106,6 +141,8 @@ def normalize_contract(raw: Any, *, format: str) -> dict[str, Any]:
     Any other format must carry an explicit, complete contract block.
     """
     format = _nonempty_str(format, "format")
+    if format not in (FORMAT_V1, FORMAT_V2):
+        raise ContractError(f"unsupported model format: {format!r}")
     if raw is None:
         if format == FORMAT_V1:
             return copy.deepcopy(BASELINE_CONTRACT)
@@ -161,22 +198,62 @@ def normalize_contract(raw: Any, *, format: str) -> dict[str, Any]:
             f"format {FORMAT_V1!r} only supports the v1 baseline contract; "
             "bump format (and min_client_version) for a changed contract"
         )
+    if normalized["arch"] == ARCH_POLICY_V1 and normalized["runtime"] != RUNTIME_CANDLE_POLICY_V1:
+        raise ContractError("policy v1 requires runtime 'candle-policy-v1'")
+    if normalized["arch"] == ARCH_POLICY_V2 and normalized["runtime"] != RUNTIME_CANDLE_POLICY_V2:
+        raise ContractError("policy v2 requires runtime 'candle-policy-v2'")
     return normalized
 
 
-def validate_policy_config(config: Any) -> None:
+def _validate_value_range(value: Any, *, required: bool) -> None:
+    if value is None:
+        if required:
+            raise ContractError("config.value_range is required when value_bins > 0")
+        return
+    if (
+        not isinstance(value, (list, tuple))
+        or len(value) != 2
+        or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in value)
+    ):
+        raise ContractError("config.value_range must be two numbers")
+    lo, hi = float(value[0]), float(value[1])
+    if not (lo < hi) or lo != lo or hi != hi:
+        raise ContractError("config.value_range must be finite and ordered low < high")
+
+
+def validate_policy_config(config: Any, *, arch_version: int = 1) -> None:
     """Validate the model config against what the released client can execute."""
     if not isinstance(config, dict):
         raise ContractError("model config must be an object")
     if config.get("arch", "policy") != "policy":
         raise ContractError(f"unsupported model config arch: {config.get('arch')!r}")
-    for key, expected in POLICY_V1_CONFIG.items():
-        actual = config.get(key)
-        if actual != expected:
-            raise ContractError(
-                f"policy v1 requires config.{key}={expected!r} (got {actual!r}); "
-                "smaller/newer configs need config-driven client support and a new contract"
-            )
+    if arch_version == 1:
+        for key, expected in POLICY_V1_CONFIG.items():
+            actual = config.get(key)
+            if actual != expected:
+                raise ContractError(
+                    f"policy v1 requires config.{key}={expected!r} (got {actual!r}); "
+                    "smaller/newer configs need config-driven client support and a new contract"
+                )
+        return
+    if arch_version != 2:
+        raise ContractError(f"unsupported policy config arch version: {arch_version}")
+    for key in ("d_model", "layers", "heads"):
+        value = config.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ContractError(f"config.{key} must be a positive integer")
+    d_model = config["d_model"]
+    heads = config["heads"]
+    if d_model % heads != 0:
+        raise ContractError(
+            f"config.d_model={d_model} must be divisible by config.heads={heads}"
+        )
+    if config.get("deck_emb") is not True:
+        raise ContractError("policy v2 requires config.deck_emb=true")
+    value_bins = config.get("value_bins", 0)
+    if not isinstance(value_bins, int) or isinstance(value_bins, bool) or value_bins < 0:
+        raise ContractError("config.value_bins must be a non-negative integer")
+    _validate_value_range(config.get("value_range"), required=value_bins > 0)
 
 
 def _validate_tensor_manifest(tensors: Any) -> dict[str, dict[str, Any]]:
@@ -206,7 +283,10 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
     contract = normalize_contract(manifest.get("contract"), format=format)
     if "min_client_version" in manifest:
         _nonempty_str(manifest["min_client_version"], "min_client_version")
-    validate_policy_config(manifest.get("config"))
+    arch = contract["arch"]
+    if arch["id"] != "policy":
+        raise ContractError(f"unsupported model contract arch: {arch!r}")
+    validate_policy_config(manifest.get("config"), arch_version=int(arch["version"]))
 
     st = manifest.get("safetensors")
     if not isinstance(st, dict):
@@ -224,10 +304,12 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
         _positive_int(source.get("bytes"), "source.bytes")
 
     tensors = _validate_tensor_manifest(manifest.get("tensors"))
-    if contract["arch"] == ARCH_POLICY_V1:
+    if contract["arch"] in (ARCH_POLICY_V1, ARCH_POLICY_V2):
         for name, meta in tensors.items():
             if meta["dtype"] != "float32":
-                raise ContractError(f"tensor {name!r} must be float32 for policy v1")
+                raise ContractError(
+                    f"tensor {name!r} must be float32 for policy v{contract['arch']['version']}"
+                )
     return contract
 
 
@@ -264,11 +346,10 @@ def validate_registry_entry(entry: Any, *, model_id: str = "") -> dict[str, Any]
 
 def ensure_supported_contract(contract: dict[str, Any], *, consumer: str = "barlo CLI") -> None:
     """Fail closed when the local Python tooling cannot execute a contract."""
-    if contract != BASELINE_CONTRACT:
+    if contract not in (BASELINE_CONTRACT, POLICY_V2_CONTRACT):
         raise ContractError(
-            f"{consumer} supports only the v1 baseline contract "
-            f"(obs {OBS_SCHEMA_V1}, action {ACTION_SCHEMA_V1}, env {ENV_SCHEMA_V1}, "
-            f"arch {ARCH_POLICY_V1['id']}/{ARCH_POLICY_V1['version']}); "
+            f"{consumer} supports only policy v1/v2 with obs {OBS_SCHEMA_V1}, "
+            f"actions {ACTION_SCHEMA_V1} and env {ENV_SCHEMA_V1}; "
             f"model requires obs={contract.get('obs_schema')} "
             f"action={contract.get('action_schema')} env={contract.get('env_schema')} "
             f"arch={contract.get('arch')} — update barlo"

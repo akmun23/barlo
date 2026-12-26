@@ -95,11 +95,16 @@ Batched evaluation runs ~100 games in ~20 s on a laptop GPU.
 
 ## Models
 
-Weights live on Hugging Face at [`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo).
+Weights live on Hugging Face at [`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo);
+attributed community conversions live at
+[`nickzltk/barlo-client-community`](https://huggingface.co/nickzltk/barlo-client-community).
 `models/registry.json` pins each model's file, revision and SHA-256; no
 binaries are committed to git. Model cards and raw results are in
 [`models/`](models/). To publish a better model, see
 [`models/README.md`](models/README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Community models (e.g. `antezero-16m` by happyPydog) include author/source
+attribution and use the policy v2 contract (`barlo-safetensors-v2`) when their
+value head or config differs from the v1 baseline.
 
 ## Model/client compatibility (must-read for model or contract changes)
 

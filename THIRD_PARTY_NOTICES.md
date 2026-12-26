@@ -53,6 +53,23 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTI
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+## AnteZero-16M (community model)
+
+- Original model: <https://huggingface.co/happyPydog/AnteZero-16M>
+- Author: **happyPydog**
+- Original revision: `30900a45ddc06c585fd7f5d89e99231ff2ca7219`
+- Original `model.pt` SHA-256: `66a92e1268f805340c83a4cceb03f7cc7ff6c058d9e4afc74c6ea2d447a5d7e8`
+- License: not specified by the original author on Hugging Face at conversion time;
+  upstream AnteZero software is MIT (notice above). Contact the original author
+  for reuse beyond this attributed mirror.
+
+Barlo redistributes a float32 safetensors format conversion of the original
+AnteZero-16M checkpoint (unchanged weights, no retraining) via
+`nickzltk/barlo-client-community`, with attribution and the original model card
+and evaluation CSV preserved. The model is an independently trained
+reproduction of AnteZero Large using the upstream AnteZero simulator,
+observation/action layout and policy architecture at commit `4475dadc…`.
+
 ## Balatro
 
 Balatro is a game by LocalThunk, published by Playstack. Barlo is not

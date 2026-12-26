@@ -1,6 +1,6 @@
 # Cross-repo contracts
 
-_Last updated: 2026-12-22._
+_Last updated: 2026-12-26._
 
 This file is the change log and single-page reference for the six contracts
 shared by the three Barlo repos:
@@ -169,10 +169,17 @@ is authoritative.
 baseline contract above. Any format other than `barlo-safetensors-v1` MUST
 carry an explicit, valid `contract` block. `barlo-safetensors-v1` only accepts
 the baseline contract; a changed schema/arch/feature MUST bump `format` (and
-normally `min_client_version`). Policy v1 currently accepts only the shipped
-client's architecture config (`d_model=384`, `layers=8`, `heads=12`,
-`deck_emb=true`, `value_bins=0`); smaller/newer variants wait for config-driven
-client support and a new contract.
+normally `min_client_version`).
+
+**Format v2 / policy v2 (2026-12-26):** `format: "barlo-safetensors-v2"`,
+`arch: {"id": "policy", "version": 2}`, runtime `candle-policy-v2`. Policy v2
+is the config-driven same-family policy: `d_model`, `layers`, `heads`,
+`deck_emb=true`, `value_bins` (0 = scalar, >0 = HL-Gauss categorical) and
+`value_range` are validated from the manifest and the full tensor list must
+match (`v.2.weight` shape `[max(1, value_bins), d_model]`, padding only for
+legacy checkpoints is handled by the exporter). Policy v1 remains frozen to
+the baseline config above. Shipped v1 clients reject format v2 before
+download via the format/min-client-version gates.
 
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
@@ -180,6 +187,8 @@ client support and a new contract.
 | client | formats | obs | action | env | arch | runtime | state | features |
 |---|---|---|---|---|---|---|---|---|
 | `0.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
+| `1.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
+| `1.2.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
 
 The publish pipeline refuses a model unless `min_client_version` is a released
 client in this table and that client supports the model's format, schemas,
@@ -231,10 +240,10 @@ as a mere "new model" drop.
 |---|---|---|---|
 | C1 | Observation schema | **v1** — 8,282 floats in 18 groups (+ 44-float selection vector) | upstream commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`, `sim/src/balatro/obs.rs`; `docs/ARCHITECTURE.md` §Observation |
 | C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
-| C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
+| C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head; **v2** — config-driven policy incl. HL-Gauss value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
 | C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields + `contract` block); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{contracts,registry,publishing,signing}.py` |
 | C5 | Simulator version | pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`** | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
-| C6 | Model artifact format | **v1** — `model.pt` + `model.safetensors` (`barlo-safetensors-v1`) + `model.json` | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
+| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` explicit contract for config-driven policy | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
 
 ## C1 — Observation schema (v1)
 
@@ -431,3 +440,4 @@ challenges, which are not simulated.
 | 2026-12-22 | C1–C6 | baseline | Initial canonical `CONTRACTS.md` capturing the current six contracts (T5). | `barlo` T5 commit; internal pinned sim `4475dadc…`. |
 | 2026-12-22 | C1–C6 | protocol | Added the non-negotiable model/client compatibility protocol (strict schema/arch gating, fail-closed validation, release ordering, future manifest fields). | Docs-only; no schema/runtime change yet. |
 | 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |
+| 2026-12-26 | C3, C6 | policy/2, `barlo-safetensors-v2`, `candle-policy-v2` | Added config-driven policy v2 with HL-Gauss categorical value head (`value_bins`/`value_range`), explicit contract block parsing, and client v1.2.0 support; first published model is community `antezero-16m` from happyPydog (format conversion, attributed). | `barlo-client` v1.2.0; `barlo` exporter/contracts/publisher + signed registry; old v1 clients reject format v2 before download. |

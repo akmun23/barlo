@@ -10,6 +10,8 @@ import pytest
 from barlo.models.contracts import (
     BASELINE_CONTRACT,
     FORMAT_V1,
+    FORMAT_V2,
+    POLICY_V2_CONTRACT,
     RELEASED_CLIENTS,
     ContractError,
     ensure_supported_contract,
@@ -130,6 +132,38 @@ def test_release_gate_requires_released_client_and_supported_features():
     }
     with pytest.raises(ContractError, match="does not support features"):
         validate_for_release(changed, format="barlo-safetensors-v2", min_client_version="0.2.0", released_clients=clients)
+
+
+def test_policy_v2_manifest_accepts_config_driven_value_head():
+    manifest = _manifest(
+        format=FORMAT_V2,
+        contract=copy.deepcopy(POLICY_V2_CONTRACT),
+        arch="policy",
+        min_client_version="1.2.0",
+        config={
+            "arch": "policy",
+            "d_model": 384,
+            "layers": 8,
+            "heads": 12,
+            "deck_emb": True,
+            "value_bins": 64,
+            "value_range": [-2.0, 78.0],
+        },
+    )
+    assert validate_manifest(manifest) == POLICY_V2_CONTRACT
+    validate_for_release(POLICY_V2_CONTRACT, format=FORMAT_V2, min_client_version="1.2.0")
+    validate_policy_config(manifest["config"], arch_version=2)
+    with pytest.raises(ContractError, match="value_range"):
+        validate_policy_config(
+            {"arch": "policy", "d_model": 384, "layers": 8, "heads": 12, "deck_emb": True, "value_bins": 64},
+            arch_version=2,
+        )
+    # v1 remains fixed to the published baseline.
+    with pytest.raises(ContractError, match="value_bins"):
+        validate_policy_config(manifest["config"], arch_version=1)
+    # Old released clients cannot publish a v2 model.
+    with pytest.raises(ContractError, match="does not support format"):
+        validate_for_release(POLICY_V2_CONTRACT, format=FORMAT_V2, min_client_version="1.1.0")
 
 
 def test_policy_v1_config_is_fixed_for_shipped_client():

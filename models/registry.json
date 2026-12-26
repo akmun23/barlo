@@ -214,6 +214,53 @@
         "required_features": [],
         "optional_features": []
       }
+    },
+    "antezero-16m": {
+      "display_name": "AnteZero-16M",
+      "description": "Community model by happyPydog: independently trained AnteZero Large reproduction (16.4M params, 64-bin HL-Gauss value head).",
+      "file": "antezero_16m/model.pt",
+      "revision": "76da1c2974c952863e1e671b3153efc500dbc015",
+      "sha256": "66a92e1268f805340c83a4cceb03f7cc7ff6c058d9e4afc74c6ea2d447a5d7e8",
+      "bytes": 65796787,
+      "decks": "all",
+      "stakes": [
+        8
+      ],
+      "role": "community",
+      "card": "models/antezero_16m/CARD.md",
+      "config": "models/antezero_16m/config.json",
+      "metrics": "models/antezero_16m/metrics.json",
+      "headline": "44.99% (3604/8010) Gold Stake wins across all 15 decks (author-reported fixed panel)",
+      "hf_repo": "nickzltk/barlo-client-community",
+      "safetensors_file": "antezero_16m/model.safetensors",
+      "safetensors_sha256": "af6f4da492497a8d8cf74a034b03356f955b139bd10a00cf0ff2491b21afc328",
+      "safetensors_bytes": 65769900,
+      "model_json_file": "antezero_16m/model.json",
+      "model_json_sha256": "5ff94f6f7ff6296ba281cc1a4a68b0e446ca7d35d1eda1749ed69b2066a33b08",
+      "model_json_bytes": 17240,
+      "format": "barlo-safetensors-v2",
+      "min_client_version": "1.2.0",
+      "contract": {
+        "obs_schema": "barlo-obs-v1",
+        "action_schema": "barlo-actions-v1",
+        "env_schema": "barlo-env-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "policy",
+          "version": 2
+        },
+        "runtime": "candle-policy-v2",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      },
+      "author": "happyPydog",
+      "author_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+      "source_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+      "license": "Not specified by original author; upstream AnteZero is MIT",
+      "attribution": "AnteZero-16M by happyPydog (https://huggingface.co/happyPydog/AnteZero-16M). Independently trained reproduction of AnteZero Large; simulator, observation/action layout and policy architecture from namecallfilter/antezero (MIT, commit 4475dadcdebca50653143f1a6d8185f82c69ddc3). Safetensors export is a format conversion of the original weights."
     }
   }
 }
