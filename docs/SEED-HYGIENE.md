@@ -16,7 +16,7 @@ training contamination and the panels used in published results.
   index `N`.. in the simulator's seed derivation. The upstream Run95 training
   consumed sequential integer indices `0..779,881,983`. The Green fine-tune
   consumed integer indices `~0..33M`. **Canonical bases below ~780M are
-  in-sample for Barlo General; Green additionally saw up to ~33M.**
+  in-sample for Barlo; Green additionally saw up to ~33M.**
 
 Fresh unseen evidence uses canonical bases `>= 2B` (e.g. 2B–13B) and/or the
 literal numeric panel. Never mix modes in one reported number.
@@ -39,11 +39,11 @@ literal numeric panel. Never mix modes in one reported number.
 
 | model | panel | mode | games | result |
 |---|---|---|---:|---:|
-| Barlo General | 32M/500 Green | numeric | 500 | 33.4% |
-| Barlo General | 2B/500 Blue | canonical | 500 | 49.2% |
-| Barlo General | 3B/1000 Blue | canonical | 1000 | 51.9% |
-| Barlo General | 2B/500 + 3B/1000 Blue | canonical | 1500 | 51.0% |
-| Barlo General | 50M/30 × (15 decks × 8 stakes) | numeric | 3600 | matrix in README; raw JSON in `models/barlo_general/results/sweep_50m_30/` |
+| Barlo | 32M/500 Green | numeric | 500 | 33.4% |
+| Barlo | 2B/500 Blue | canonical | 500 | 49.2% |
+| Barlo | 3B/1000 Blue | canonical | 1000 | 51.9% |
+| Barlo | 2B/500 + 3B/1000 Blue | canonical | 1500 | 51.0% |
+| Barlo | 50M/30 × (15 decks × 8 stakes) | numeric | 3600 | matrix in README; raw JSON in `models/barlo_general/results/sweep_50m_30/` |
 | Barlo Green | 32M/500 Green | numeric | 500 | 36.2% |
 | Barlo Green | 6B/1000, 8B/1000, 9B/1000, 10B–13B/1000, 7B/500 Green | canonical | 8000 pooled | 37.1% (36.0–38.1%) |
 | Barlo Green | above excluding 7B selection panel | canonical | 7500 | 37.1% |

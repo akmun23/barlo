@@ -25,7 +25,7 @@ Used by Barlo:
   observations).
 - Barlo's observation decoder, playback runner, and documentation describe
   upstream's observation/action layout and architecture.
-- Barlo General and Barlo Blue weights are an export of the upstream
+- Barlo and Barlo Blue weights are an export of the upstream
   AnteZero Run95 checkpoint (`checkpoints/az_run95_d384_l8_u11900`, upstream
   commit `31184da`), with optimizer state stripped and `glob_ctx` zero-padded
   to 79 columns. Barlo Green is a Barlo fine-tune of that checkpoint.

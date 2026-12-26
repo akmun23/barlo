@@ -97,7 +97,7 @@
       }
     },
     "barlo-general": {
-      "display_name": "Barlo General — all 15 decks / Gold Stake",
+      "display_name": "Barlo — all 15 decks / Gold Stake",
       "description": "All-decks Gold fine-tune (soup u450-u600 of general_gold_ft3) of the upstream AnteZero Run95 generalist; all 15 decks at Gold stake.",
       "file": "barlo_general/model.pt",
       "revision": "f4d79ca21096e8697b096090e6de2840ed638af0",

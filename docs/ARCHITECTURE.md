@@ -145,9 +145,9 @@ PR on `workflow_dispatch` or `model-<id>-v*` tags.
 - PPO on `BalatroCoreVecEnv` with the upstream master trainer: 512 envs ×
   64–128 steps, Muon+Adam, reward = blind-clear rewards + `win_log`, gamma 1.0,
   GAE lambda 0.95.
-- Barlo General = upstream Run95 checkpoint: 779,878,400 env steps over all
+- Barlo = upstream Run95 checkpoint: 779,878,400 env steps over all
   15 decks at Gold stake.
-- Barlo Green = Green/Gold fine-tune of Barlo General: 33M steps, fixed LR
+- Barlo Green = Green/Gold fine-tune of Barlo: 33M steps, fixed LR
   `1e-5`, Green-only games, then equal-weight soup of the last five checkpoints
   (`u600`–`u1000`).
 - Architecture constraint for any continuation: keep `value_bins: 0` and

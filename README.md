@@ -12,7 +12,7 @@ As far as we're aware, this is the first [Non-LLM](https://github.com/Attol8/bal
 ## Results
 
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
-Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
+Barlo (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
 paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
 and **35.8% (5374/15000)** on a fresh 18B/1000 test panel.
 
