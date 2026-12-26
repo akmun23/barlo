@@ -71,10 +71,11 @@ NEXT_CLEAN = CleanGeneration(
     (8500, 8501),
     (8510, 8511),
 )
-# V19 qualified after independent native/actor and full simulator tests.
+# Retired: otherwise indistinguishable copied cards expose hidden per-copy
+# times_played to the actor even after public reseeding. Read-only evidence only.
 V19_CANDIDATE = CleanGeneration(
     "dd2757a1bf6eb6809ce559ea66392c68ee98f71289b110dd4a303d1c155a1844",
-    True,
+    False,
     ((80_320_000_000, 1800),),
     80_310_000_000,
     ((80_330_000_000, "actor-only"), (80_340_000_000, "matched-deployment")),
@@ -236,8 +237,9 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
         or any(p.is_floating_point() and p.dtype != torch.float32 for p in model.parameters())
     ):
         raise ValueError("prepared FP32 requires explicit FP32 actor and highest matmul precision")
-    if clean:
-        require_clean_native(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
+    native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+    if clean or known_clean_native(native_sha):
+        require_clean_native(native_sha)
     refill = refill_version(version)
     if refill and (
         REFILL_NATIVE_SHA != CLEAN_NATIVE or method != "grade" or extra or int(version.split(":")[2]) != native.n

@@ -354,6 +354,11 @@ class Provenance:
             return "auxiliary_not_terminal"
         if (self.native == CLEAN_NATIVE) != (stem in CLEAN_STEMS):
             return "historical_not_clean"
+        if known_clean_native(self.native):
+            try:
+                require_clean_native(self.native)
+            except ValueError:
+                return "retired_native"
         if stem in PREPARED:
             return self.prepared_label(stem, report, r, actions, values, seeds)
         prefix = journal_prefix(stem, report) + ":"

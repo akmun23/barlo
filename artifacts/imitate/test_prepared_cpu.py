@@ -924,6 +924,7 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
     stem = journal.CLEAN_STEM + "-v3-build"
     stages = teacher.V3_ROLE_STAGES["build"]
     monkeypatch.setattr(trainer, "CLEAN_STEMS", (*trainer.CLEAN_STEMS, stem))
+    monkeypatch.setattr(trainer, "require_clean_native", lambda _: None)  # synthetic receipt only, no qualified model
     monkeypatch.setitem(teacher.PREPARED, stem, stages)
     prefix = f"clean_coverage_{native[:16]}_{seed}"
     source, dbpath, manifest_path = (tmp_path / f"{prefix}{s}" for s in (".jsonl.gz", ".sqlite3", ".manifest.json"))
