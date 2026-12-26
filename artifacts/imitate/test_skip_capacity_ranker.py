@@ -232,3 +232,22 @@ def test_typed_root_checkpoint_resume_and_manifest_change(tmp_path, monkeypatch)
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError, match="immutable manifest"):
         s.run_typed_targets()
+
+
+def test_typed_selection_is_validation_only_and_head_is_separate():
+    import torch
+    from strategic_capacity import TypedCapacityHead, typed_validation_quality
+
+    assert typed_validation_quality("val", 0.1, {"shop": 0.02, "pack": 0.03}) == pytest.approx(0.13)
+    for forbidden in ("train", "test"):
+        with pytest.raises(ValueError, match="validation"):
+            typed_validation_quality(forbidden, 0.0, {})
+    actor = torch.nn.Linear(8, 8)
+    frozen = {k: v.detach().clone() for k, v in actor.state_dict().items()}
+    head = TypedCapacityHead(8, 2)
+    ro = actor(torch.zeros(1, 8)).detach()
+    loss = head(ro, ro, torch.zeros(1, 5, 8), torch.tensor([0]), torch.zeros(1, 5, dtype=torch.bool)).sum()
+    loss.backward()
+    assert tuple(actor.state_dict()) == tuple(frozen)
+    assert all(torch.equal(v, frozen[k]) for k, v in actor.state_dict().items())
+    assert all(p.grad is None for p in actor.parameters())

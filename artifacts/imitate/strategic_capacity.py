@@ -38,9 +38,10 @@ from opus_strategic_ranker import (
     tables,
 )
 from own_terminal_teacher import BASE, MODEL, Native
+from puzzle_rollout_compute import action_logp
 from skip_capacity_ranker import BUDGET_NAMES, TAG_NAMES, key, tag_columns
 from torch import nn
-from train_blind_preferences import macro
+from train_blind_preferences import act_arrays, macro, pack
 
 PLAIN = {
     "SELECT_BLIND": "select",
@@ -77,7 +78,21 @@ def plan(action):
 
 # Offline typed preview target only. The actor never runs a native typed
 # simulation at inference, and these weights never enter its state_dict.
-TYPED_HANDS, TYPED_COLS, TYPED_WORLDS = 12, 5, 24
+TYPED_NAMES = (
+    "Flush Five",
+    "Flush House",
+    "Five of a Kind",
+    "Straight Flush",
+    "Four of a Kind",
+    "Full House",
+    "Flush",
+    "Straight",
+    "Three of a Kind",
+    "Two Pair",
+    "Pair",
+    "High Card",
+)
+TYPED_HANDS, TYPED_COLS, TYPED_WORLDS = len(TYPED_NAMES), 5, 24
 
 
 def typed_targets(values):
@@ -121,7 +136,7 @@ class TypedCapacityHead(nn.Module):
         return self.net(x).reshape(-1, TYPED_HANDS, TYPED_COLS)
 
 
-def typed_predictions(model, head, dev, inp, root_ids, actions, picks):
+def typed_features(model, dev, inp, root_ids, actions, picks):
     """One shared encoder pass per distinct public root, then flattened candidate heads.
 
     ``inp`` follows train_blind_preferences.pack; root_ids indexes those rows.
@@ -162,7 +177,12 @@ def typed_predictions(model, head, dev, inp, root_ids, actions, picks):
         raise ValueError("typed auxiliary Joker order exceeds visible selection")
     joker_cards = o[5][r[:, None], p.clamp(min=0, max=o[5].shape[1] - 1)]
     cards = torch.where(joker_order[:, None, None], joker_cards, cards)
-    return head(h[r, 0], h[r, at], cards, a, p >= 0)
+    return (h[r, 0], h[r, at], cards, a, p >= 0), action_logp(model, o[0], o[3].float(), to(inp[1]).bool())
+
+
+def typed_predictions(model, head, dev, inp, root_ids, actions, picks):
+    features, _ = typed_features(model, dev, inp, root_ids, actions, picks)
+    return head(*features)
 
 
 def typed_loss(prediction, target, mask):
@@ -336,6 +356,263 @@ def run_typed_targets():
             print(encode(dict(completed=len(done), total=len(roots), status=status)), flush=True)
     finally:
         j.close()
+
+
+def typed_validation_quality(part, loss, retention):
+    """Only validation may choose an auxiliary candidate; held test is report-only."""
+    if part != "val":
+        raise ValueError("typed auxiliary selection requires validation partition")
+    return float(loss) + max(retention.values(), default=0.0)
+
+
+def typed_diagnostic():
+    """Fixed CPU auxiliary experiment; validation selects, held test reports once.
+
+    This is not a terminal-win training run or an actor deployment. The only
+    optionally retained weights are the frozen-actor auxiliary head.
+    """
+    from own_unified_preferences import durable_save, seed_group, split
+
+    threads = len(os.sched_getaffinity(0))
+    if not 1 <= threads <= 2:
+        raise RuntimeError("typed diagnostic requires one or two CPU affinities")
+    torch.set_num_threads(threads)
+    torch.manual_seed(8461)
+    rng = np.random.default_rng(8461)
+    manifest, identity = typed_manifest(BASE / "typed_capacity_targets.plan.json")
+    path = BASE / "typed_capacity_targets.sqlite3"
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        raise RuntimeError("typed targets not closed")
+    roots = [e["root"] for e in manifest["roots"]]
+    key = dict(**identity, task_hash=task_hash([(i, e["actions"]) for i, e in enumerate(manifest["roots"])], roots))
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)) as db:
+        run = db.execute("select name,metadata from runs").fetchall()
+        if len(run) != 1 or run[0][1] != encode(key):
+            raise ValueError("typed training bank identity mismatch")
+        results = {
+            json.loads(k): json.loads(v)
+            for k, v in db.execute("select task,value from results where name=?", (run[0][0],))
+        }
+    if set(results) != set(range(len(roots))) or len({seed_group(r) for r in roots}) != len(roots):
+        raise ValueError("typed training requires complete unique source groups")
+    for i, rs in results.items():
+        e = manifest["roots"][i]
+        if (
+            e["evidence"]["split"] != split(roots[i])
+            or e["evidence"]["source_group"] != seed_group(roots[i])
+            or [r["action"] for r in rs] != e["actions"]
+            or any(r["fingerprint"] != roots[i]["fingerprint"] for r in rs)
+        ):
+            raise ValueError("typed root/group/arm identity mismatch")
+    if sha(MODEL) != identity["plan_model"]:
+        raise ValueError("typed experiment actor mismatch")
+
+    def load_part(part):
+        ids = [i for i in results if split(roots[i]) == part and any(r["status"] == "valid" for r in results[i])]
+        rows = [roots[i] for i in ids]
+        native = Native(rows, 8)
+        try:
+            data, _, valid = pack(native, rows)
+            if not valid.all():
+                raise RuntimeError("typed training actor replay mismatch")
+            groups = native.env.groups
+        finally:
+            native.close()
+        rids, arms, vals = [], [], []
+        for j, i in enumerate(ids):
+            for rec in results[i]:
+                if rec["status"] == "valid":
+                    rids.append(j)
+                    arms.append(macro(*rec["action"]))
+                    vals.append(rec["values"])
+        t, m = typed_targets(vals)
+        a, p = act_arrays(arms)
+        byroot = [np.flatnonzero(np.asarray(rids) == i) for i in range(len(rows))]
+        return dict(
+            rows=rows, data=data, t=torch.tensor(t), mask=torch.tensor(m), a=a, p=p, byroot=byroot, groups=groups
+        )
+
+    def batch(model, d, ids):
+        ci = np.concatenate([d["byroot"][i] for i in ids])
+        ri = np.repeat(np.arange(len(ids)), [len(d["byroot"][i]) for i in ids])
+        feats, lp = typed_features(model, "cpu", [x[ids] for x in d["data"]], ri, d["a"][ci], d["p"][ci])
+        return ci, feats, lp
+
+    def cached(model, d):
+        fs, logs = [], []
+        with torch.no_grad():
+            for at in range(0, len(d["rows"]), 8):
+                _, f, lp = batch(model, d, np.arange(at, min(at + 8, len(d["rows"]))))
+                fs.append(f)
+                logs.append(lp)
+        return tuple(torch.cat(x) for x in zip(*fs, strict=True)), torch.cat(logs)
+
+    def group_loss(pred, d, groups=None):
+        groups = d["byroot"] if groups is None else groups
+        return torch.stack([typed_loss(pred[ix], d["t"][ix], d["mask"][ix]) for ix in groups]).mean()
+
+    def retention(lp, ref, d):
+        rows = (ref.exp() * (ref - lp)).sum(1).clamp_min(0).detach().numpy()
+        family = collections.defaultdict(list)
+        for r, k in zip(d["rows"], rows, strict=True):
+            family[r["family"]].append(float(k))
+        return {k: float(np.mean(v)) for k, v in family.items()}
+
+    def report(pred, d, lp, ref):
+        y = pred.detach().clone()
+        y[..., (0, 4)] = y[..., (0, 4)].sigmoid()
+        y[..., 1:4].clamp_min_(0)
+        t, m = d["t"], d["mask"]
+        by_type = []
+        for h in range(TYPED_HANDS):
+            err, delta = [], []
+            for ix in d["byroot"]:
+                for col in (0, 1, 2):
+                    keep = ix[m[ix, h, col].numpy()]
+                    if len(keep):
+                        err.append((col, float((y[keep, h, col] - t[keep, h, col]).abs().mean())))
+                    if len(keep) > 1:
+                        dy = y[keep, h, col] - y[keep[0], h, col]
+                        dt = t[keep, h, col] - t[keep[0], h, col]
+                        delta.append((col, float((dy[1:] - dt[1:]).abs().mean())))
+
+            def average(a, k):
+                return float(np.mean([v for j, v in a if j == k])) if any(j == k for j, _ in a) else None
+
+            by_type.append(
+                dict(
+                    hand=TYPED_NAMES[h],
+                    mae=[average(err, k) for k in (0, 1, 2)],
+                    delta_mae=[average(delta, k) for k in (0, 1, 2)],
+                )
+            )
+        ret = retention(lp, ref, d)
+        return dict(
+            loss=float(group_loss(pred, d)),
+            roots=len(d["rows"]),
+            arms=len(y),
+            type_errors=by_type,
+            retention=ret,
+            worst_family_kl=max(ret.values(), default=0.0),
+        )
+
+    train, val = load_part("train"), load_part("val")
+    model, _ = load_policy(str(MODEL), train["groups"], "cpu")
+    model.eval().requires_grad_(False)
+    original_keys = tuple(model.state_dict())
+    train_f, train_ref = cached(model, train)
+    val_f, val_ref = cached(model, val)
+    prior = (train["t"] * train["mask"]).sum(0) / train["mask"].sum(0).clamp_min(1)
+    prior[..., (0, 4)] = prior[..., (0, 4)].clamp(1e-4, 1 - 1e-4).logit()
+    prior_val = float(group_loss(prior.expand_as(val["t"]), val))
+    head = TypedCapacityHead(model.d, len(model.actions))
+    opt = torch.optim.AdamW(head.parameters(), lr=3e-4)
+    best = (float("inf"), None, 0)
+    for epoch in range(5):
+        for ids in np.array_split(rng.permutation(len(train["rows"])), max(1, (len(train["rows"]) + 7) // 8)):
+            ci = np.concatenate([train["byroot"][i] for i in ids])
+            p = head(*(f[ci] for f in train_f))
+            # Equal weight per source game (candidate counts vary).
+            groups = np.repeat(np.arange(len(ids)), [len(train["byroot"][i]) for i in ids])
+            loss = torch.stack(
+                [
+                    typed_loss(p[groups == j], train["t"][ci][groups == j], train["mask"][ci][groups == j])
+                    for j in range(len(ids))
+                ]
+            ).mean()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        with torch.no_grad():
+            loss = float(group_loss(head(*val_f), val))
+        print(
+            encode(dict(phase="frozen", epoch=epoch + 1, validation_loss=loss, prior_validation=prior_val)), flush=True
+        )
+        if typed_validation_quality("val", loss, {}) < best[0]:
+            best = (loss, {k: v.detach().clone() for k, v in head.state_dict().items()}, epoch + 1)
+    head.load_state_dict(best[1])
+    frozen_state = best[1]
+    # Separate training-only checkpoint; selection is entirely validation.
+    if best[0] < prior_val:
+        durable_save(
+            dict(head=frozen_state, identity=key, validation_loss=best[0], prior_validation=prior_val),
+            BASE / "typed_aux_frozen_head.pt",
+        )
+    last = model.enc.layers[-1]
+    original_block = {k: v.detach().clone() for k, v in last.state_dict().items()}
+    last.requires_grad_(True)
+    opt = torch.optim.AdamW([dict(params=last.parameters(), lr=1e-5), dict(params=head.parameters(), lr=1e-4)])
+    selected = (best[0], original_block, frozen_state, 0, best[0], 0.0)
+    for epoch in range(3):
+        for ids in np.array_split(rng.permutation(len(train["rows"])), max(1, (len(train["rows"]) + 7) // 8)):
+            ci, feat, lp = batch(model, train, ids)
+            p = head(*feat)
+            groups = np.repeat(np.arange(len(ids)), [len(train["byroot"][i]) for i in ids])
+            loss = torch.stack(
+                [
+                    typed_loss(p[groups == j], train["t"][ci][groups == j], train["mask"][ci][groups == j])
+                    for j in range(len(ids))
+                ]
+            ).mean()
+            ref = train_ref[ids]
+            kl = (ref.exp() * (ref - lp)).sum(1).mean()
+            opt.zero_grad()
+            (loss + kl).backward()
+            torch.nn.utils.clip_grad_norm_([*last.parameters(), *head.parameters()], 0.5)
+            opt.step()
+        f, lp = cached(model, val)
+        with torch.no_grad():
+            loss = float(group_loss(head(*f), val))
+        held_retention = retention(lp, val_ref, val)
+        kl = max(held_retention.values(), default=0.0)
+        quality = typed_validation_quality("val", loss, held_retention)
+        print(
+            encode(
+                dict(phase="last_block", epoch=epoch + 1, validation_loss=loss, worst_family_kl=kl, quality=quality)
+            ),
+            flush=True,
+        )
+        if quality < selected[0]:
+            selected = (
+                quality,
+                {k: v.detach().clone() for k, v in last.state_dict().items()},
+                {k: v.detach().clone() for k, v in head.state_dict().items()},
+                epoch + 1,
+                loss,
+                kl,
+            )
+    # The independent test split is loaded only AFTER all validation choices.
+    test = load_part("test")
+    last.load_state_dict(original_block)
+    head.load_state_dict(frozen_state)
+    test_f, test_ref = cached(model, test)
+    with torch.no_grad():
+        frozen = report(head(*test_f), test, test_ref, test_ref)
+    baseline = report(prior.expand_as(test["t"]), test, test_ref, test_ref)
+    last.load_state_dict(selected[1])
+    head.load_state_dict(selected[2])
+    test_f, test_lp = cached(model, test)
+    with torch.no_grad():
+        updated = report(head(*test_f), test, test_lp, test_ref)
+    assert tuple(model.state_dict()) == original_keys and sha(MODEL) == identity["plan_model"]
+    print(
+        encode(
+            dict(
+                validation=dict(
+                    prior=prior_val,
+                    frozen=best[0],
+                    frozen_epoch=best[2],
+                    last_block=selected[4],
+                    last_epoch=selected[3],
+                    worst_kl=selected[5],
+                ),
+                test=dict(prior=baseline, frozen=frozen, last_block=updated),
+                actor_exported=False,
+            )
+        ),
+        flush=True,
+    )
 
 
 BASE_NAMES = ["capacity " + n for n in BUDGET_NAMES]
