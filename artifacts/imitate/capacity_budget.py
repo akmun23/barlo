@@ -14,10 +14,268 @@ import hashlib
 import json
 import math
 import time
+from collections import defaultdict
+from functools import lru_cache
 from pathlib import Path
 
 import antezero_sim as sim
 import numpy as np
+
+# Structural hand availability: exact public multivariate hypergeometric
+# probabilities. These describe attainable ingredients, not hand score or
+# win probability. The native budget evaluator below accounts for actual
+# hands/discards, restrictions, modifiers and scoring.
+HAND_CHANCES = (
+    "Pair",
+    "Two Pair",
+    "Three of a Kind",
+    "Four of a Kind",
+    "Five of a Kind",
+    "Full House",
+    "Straight",
+    "Flush",
+)
+
+
+def _straight_chance(pop, draws, length, shortcut):
+    # Fix the Ace count once, let it enter both ends of rank traversal.
+    def advance(run, gap, found, present):
+        if present:
+            run += 1
+            return min(length, run), False, found or run >= length
+        if shortcut and not gap:
+            return run, True, found
+        return 0, False, found
+
+    stone = pop[13] if len(pop) > 13 else 0
+    success = 0
+    for ace in range(min(pop[12], draws) + 1):
+        states = {(ace, int(ace > 0), False, False): math.comb(pop[12], ace)}
+        for count in pop[:12]:
+            next_states = defaultdict(int)
+            weights = [math.comb(count, k) for k in range(min(count, draws) + 1)]
+            for (n, run, gap, found), mass in states.items():
+                for k, w in enumerate(weights[: draws - n + 1]):
+                    new = advance(run, gap, found, k > 0)
+                    next_states[(n + k, *new)] += mass * w
+            states = next_states
+        for (n, run, gap, found), mass in states.items():
+            missing = draws - n
+            if 0 <= missing <= stone and advance(run, gap, found, ace > 0)[2]:
+                success += mass * math.comb(stone, missing)
+    return success / math.comb(sum(pop), draws)
+
+
+@lru_cache(maxsize=1024)
+def _rank_chances(population, draws, four_fingers=False, shortcut=False):
+    denom = math.comb(sum(population), draws)
+    # Count ways by total draws, number of distinct pairs (capped at two)
+    # and largest multiplicity (capped at five).
+    states = {(0, 0, 0): 1}
+    for i, count in enumerate(population):
+        next_states = defaultdict(int)
+        weights = [math.comb(count, k) for k in range(min(count, draws) + 1)]
+        for (n, pairs, largest), mass in states.items():
+            for k, w in enumerate(weights[: draws - n + 1]):
+                p = min(2, pairs + int(k >= 2)) if i < 13 else pairs
+                m = max(largest, min(5, k)) if i < 13 else largest
+                next_states[(n + k, p, m)] += mass * w
+        states = next_states
+    out = [0] * 6
+    for (n, p, m), mass in states.items():
+        if n != draws:
+            continue
+        for i, ok in enumerate((p >= 1, p >= 2, m >= 3, m >= 4, m >= 5, m >= 3 and p >= 2)):
+            if ok:
+                out[i] += mass
+    return (*[x / denom for x in out], _straight_chance(population, draws, 4 if four_fingers else 5, shortcut))
+
+
+@lru_cache(maxsize=1024)
+def _flush_chance(population, draws, length=5):
+    # Count complement: no suit reaches the required threshold. Membership
+    # masks allow Wild and Smeared overlaps without double-counting.
+    states = {(0, 0, 0, 0, 0): 1}
+    for mask, count in enumerate(population):
+        if not count:
+            continue
+        next_states = defaultdict(int)
+        weights = [math.comb(count, k) for k in range(min(count, draws) + 1)]
+        for (n, *suits), mass in states.items():
+            for k, w in enumerate(weights[: draws - n + 1]):
+                new = tuple(s + k if mask & (1 << i) else s for i, s in enumerate(suits))
+                if max(new) < length:
+                    next_states[(n + k, *new)] += mass * w
+        states = next_states
+    denom = math.comb(sum(population), draws)
+    no_flush = sum(m for state, m in states.items() if state[0] == draws)
+    return (denom - no_flush) / denom
+
+
+@lru_cache(maxsize=4)
+def _straight_patterns(length, shortcut):
+    from itertools import combinations
+
+    patterns = set()
+    for seq in combinations(range(14), length):
+        if seq[0] == 0 and seq[-1] == 13:
+            continue  # never count Ace twice
+        if any(b - a > (2 if shortcut else 1) for a, b in zip(seq, seq[1:])):
+            continue
+        patterns.add(tuple(12 if p == 0 else p - 1 for p in seq))
+    return tuple(patterns)
+
+
+def _joint_perfect(ranks, suited, draws, four, shortcut):
+    """Whether a perfect nominal draw could contain each joint hand pattern."""
+    length = 4 if four else 5
+    flush_five = flush_house = straight_flush = False
+    for suit in suited:
+        if draws >= 5:
+            flush_five |= any(ranks[r] >= 5 and suit[r] >= length for r in range(13))
+            flush_house |= any(
+                r != p and ranks[r] >= 3 and ranks[p] >= 2 and min(3, suit[r]) + min(2, suit[p]) >= length
+                for r in range(13)
+                for p in range(13)
+            )
+        if draws >= length:
+            for seq in _straight_patterns(length, shortcut):
+                if not all(ranks[r] for r in seq):
+                    continue
+                matches = sum(suit[r] > 0 for r in seq)
+                if matches == length or (four and draws >= 5 and matches >= 3 and sum(suit) >= 4):
+                    straight_flush = True
+                    break
+    return {"Flush Five": bool(flush_five), "Flush House": bool(flush_house), "Straight Flush": bool(straight_flush)}
+
+
+def structural_chances(game):
+    """Nominal full-deck draw opportunities using only public inventory.
+
+    The deck view already aggregates hidden hand/discard identities; count
+    only visible hand tokens separately. This models a nominal draw from the
+    complete deck at the current hand size, not actual immediate availability.
+    Refuse incomplete inventory or concealed Jokers. The native budget
+    preview handles actual remaining resources and pending tag/boss effects.
+    """
+    if game.is_terminal():
+        return None
+    o = game.encode(deck_tokens=True, play_candidates=0, build_previews=False, order_gain=False)
+    ints, floats = o["tok_i"], o["tok_f"]
+    public_cards = np.isin(ints[:, 0], (11, 12)) | ((ints[:, 0] == 1) & (floats[:, 1] == 0))
+    cards = ints[public_cards]
+    card_feats = floats[public_cards]
+    if len(cards) != round(float(o["glob_f"][20]) * 52):
+        return None
+    jokers = ints[ints[:, 0] == 2, 1]
+    jf = floats[ints[:, 0] == 2]
+    if jf[:, 1].any():
+        return None
+    # Factored native center ids = 2 + static Joker enum indices from the
+    # pinned simulator. Active/un-debuffed flags match Areas::eval_flags.
+    active = set(jokers[jf[:, 0] == 0])
+    four, shortcut, smeared = (i in active for i in (19, 70, 114))
+    ranks = [0] * 14
+    suits = [0] * 16
+    suited = [[0] * 13 for _ in range(4)]
+    for card, feat in zip(cards, card_feats, strict=True):
+        suit, rank, enhancement = map(int, card[2:5])
+        ranks[rank - 2 if 2 <= rank <= 14 else 13] += 1
+        if not suit or enhancement == 6:
+            membership = 0
+        elif enhancement == 3 and not feat[0]:
+            membership = 15
+        elif smeared:
+            membership = 5 if suit in (1, 3) else 10
+        else:
+            membership = 1 << (suit - 1)
+        suits[membership] += 1
+        if 2 <= rank <= 14:
+            for i in range(4):
+                suited[i][rank - 2] += int(bool(membership & (1 << i)))
+    draws = min(len(cards), max(0, int(float(o["glob_f"][9]) * 10 + 1e-5)))
+    pr = _rank_chances(tuple(ranks), draws, four, shortcut)
+    pf = _flush_chance(tuple(suits), draws, 4 if four else 5)
+    marginal = dict(zip(HAND_CHANCES, (*pr, pf), strict=True))
+    possible = {k: v > 0 for k, v in marginal.items()}
+    possible.update(_joint_perfect(ranks, suited, draws, four, shortcut))
+    possible["High Card"] = draws > 0
+    hand_names = (
+        "Flush Five",
+        "Flush House",
+        "Five of a Kind",
+        "Straight Flush",
+        "Four of a Kind",
+        "Full House",
+        "Flush",
+        "Straight",
+        "Three of a Kind",
+        "Two Pair",
+        "Pair",
+        "High Card",
+    )
+    hand_rows = np.flatnonzero(ints[:, 0] == 10)
+    if len(hand_rows) != len(hand_names):
+        return None
+    # Native hand-level tokens expose log1p(base chips/mult); not Joker power.
+    base_log = {}
+    for i in hand_rows:
+        name = hand_names[int(ints[i, 7])]
+        chips, mult = np.expm1(np.maximum(floats[i, 1:3], 0))
+        base_log[name] = float(np.log1p(chips * mult))
+    return {"marginal": marginal, "perfect_draw_possible": possible, "base_log_score": base_log}
+
+
+STRUCTURE_NAMES = (
+    tuple("hand availability " + h for h in HAND_CHANCES)
+    + tuple("hand level potential " + h for h in HAND_CHANCES)
+    + tuple("perfect draw potential " + h for h in ("Flush Five", "Flush House", "Straight Flush", "High Card"))
+)
+
+
+def structure_vector(game):
+    x = structural_chances(game)
+    if x is None:
+        return None
+    m, p, b = x["marginal"], x["perfect_draw_possible"], x["base_log_score"]
+    return np.array(
+        [m[h] for h in HAND_CHANCES]
+        + [m[h] * b[h] / 10 for h in HAND_CHANCES]
+        + [p[h] * b[h] / 10 for h in ("Flush Five", "Flush House", "Straight Flush", "High Card")],
+        dtype=np.float32,
+    )
+
+
+def expected_structure_delta(game, commands, worlds=4):
+    """Public long-term action effects, averaged over common sampled futures.
+
+    Incomplete or unexecutable worlds are reported through valid fraction, not
+    fake zero-valued outcomes. This is complementary to native blind capacity.
+    Commands preserve order (e.g., move source card before Death).
+    """
+    base = structure_vector(game)
+    if base is None or commands is None or worlds < 1:
+        return np.zeros(len(STRUCTURE_NAMES) + 1, np.float32)
+    values = []
+    for i in range(worlds):
+        v = game.clone()
+        v.resample_hidden(f"STRUCTURE-WORLD-{i}")
+        visible = structure_vector(v)
+        if visible is None or not np.array_equal(base, visible):
+            raise RuntimeError("public structural features changed under hidden resampling")
+        legal = True
+        for action in commands:
+            if action not in set(v.legal_codes()):
+                legal = False
+                break
+            step_public(v, action)
+        if legal:
+            after = structure_vector(v)
+            if after is not None:
+                values.append(after - base)
+    if not values:
+        return np.zeros(len(STRUCTURE_NAMES) + 1, np.float32)
+    return np.concatenate(([len(values) / worlds], np.mean(values, axis=0))).astype(np.float32)
 
 
 def observe(game):
