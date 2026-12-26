@@ -708,3 +708,47 @@ def test_order_adapter_shared_macro_routes_and_legal_masks(monkeypatch):
     assert torch.allclose(lp, forced, atol=1e-6, rtol=0.)
     unknown = torch.tensor([[2, 0, -1, -1, -1], [0, 1, -1, -1, -1]])
     assert torch.isfinite(comp.choose(*args, order=unknown)[0]).all()
+
+
+
+def test_coverage_v3_keeps_first_and_rolling_fatal_last_per_blind():
+    from harvest_coverage import ACTIONS, CoverageV3
+
+    def root(script, action, family, fp):
+        return dict(script=script, action=ACTIONS.index(action), family=family, fingerprint=[fp, 0], picks=[])
+
+    c = CoverageV3()
+    prefix = "seed G deck b_red stake 8\nselect\n"
+    first = root(prefix, "PLAY", "hand", 1)
+    middle = root(prefix + "play 0\n", "DISCARD", "hand", 2)
+    last = root(prefix + "play 0\ndiscard 1\n", "PLAY_PAIR", "hand", 3)
+    shop = root(last["script"] + "play 0 1\ncash_out\n", "BUY_0", "shop", 4)
+    pack = root(shop["script"] + "buy 0\nopen 0\n", "PICK_0", "tarot_pack", 5)
+    second = root(pack["script"] + "pick 0\nend_shop\nselect\n", "PLAY", "hand", 6)
+    for r in (first, middle, last, shop, pack, pack.copy(), second):
+        if CoverageV3.relevant(r["family"], r["action"]):
+            c.add(r)
+    rows = c.finish([first, shop])
+    assert [r["fingerprint"][0] for r in rows] == [1, 3, 4, 5, 6]
+    assert [r["blind_ordinal"] for r in rows] == [1, 1, 1, 1, 2]
+    assert rows[-1]["shop_visit"] == rows[-1]["pack_open"] == 1
+
+
+def test_recovery_requests_and_ordered_inverse_skip_internal_and_auto_actions():
+    from harvest_coverage import ACTIONS, recover_episode, recovery_picks, recovery_requests
+
+    script = "\n".join(("seed G deck b_red stake 8", "select", "play 0", "cash_out", "buy 0", "open 0", "pick 0",
+                        "end_shop", "skip", "select", "discard 0", "move_hand 1 4", "move_hand 0 2", "play 2 4")) + "\n"
+    ep = dict(final_script=script, outcome={"won": False})
+    requests = recovery_requests(ep, build=True)
+    assert [ACTIONS[r["action"]] for r in requests] == ["BUY_0", "OPEN_0", "PICK_0", "END_SHOP", "DISCARD", "PLAY"]
+    last = requests[-1]
+    assert last["start"] == 11 and last["line"] == 13
+    assert recovery_picks(script.splitlines()[11:13], last["targets"], set()) == [(0, 1), (1, 0)]
+    assert recovery_picks(script.splitlines()[11:13], last["targets"], {0}) == [(1,)]
+    assert recovery_picks(["move_hand 24 0"], (0,), set()) == []
+    assert [ACTIONS[r["action"]] for r in recovery_requests(dict(ep, outcome={"won": True}))] == []
+    with pytest.raises(ValueError, match="source hashes"):
+        recover_episode(ep, requests, source_sha="bad", source_manifest_sha="bad", probe_seeds=[1, 2])
+    with pytest.raises(ValueError, match="two independent"):
+        recover_episode(ep, requests, source_sha="a"*64, source_manifest_sha="b"*64, probe_seeds=[1, 1])

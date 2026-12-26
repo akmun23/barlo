@@ -11,6 +11,7 @@ import argparse
 import collections
 import contextlib
 import gzip
+import hashlib
 import json
 import sqlite3
 import time
@@ -60,15 +61,279 @@ ACTION_FAMILY = np.asarray([next((i for i, f in enumerate(FAMILIES) if a.startsw
 FAMILY_MASK = np.asarray([ACTION_FAMILY == i for i in range(len(FAMILIES))], np.uint8)
 
 
+class CoverageV3:
+    """Dormant bounded per-visit capture, separate from immutable v2 sources."""
+
+    def __init__(self):
+        self.first_last = {}
+        self.material = []
+
+    @staticmethod
+    def relevant(family, action):
+        return (
+            family == "shop"
+            or family.endswith("_pack")
+            or (family == "hand" and (ACTIONS[action].startswith("PLAY") or ACTIONS[action] == "DISCARD"))
+        )
+
+    @staticmethod
+    def annotate(root):
+        lines = root["script"].splitlines()
+        root["blind_ordinal"] = sum(v in ("select", "skip") for v in lines)
+        root["shop_visit"] = sum(v == "cash_out" for v in lines)
+        root["pack_open"] = sum(v.startswith("open ") for v in lines)
+
+    def add(self, root):
+        self.annotate(root)
+        if root["family"] == "hand":
+            key = root["blind_ordinal"]
+            self.first_last.setdefault(key, [root, root])[1] = root
+        else:
+            self.material.append(root)
+
+    def finish(self, legacy):
+        # One first/last hand decision per actual blind, all distinct material
+        # shop/pack decisions, and the original first-opportunity coverage.
+        unique = {}
+        for r in [*legacy, *(r for pair in self.first_last.values() for r in pair), *self.material]:
+            if "blind_ordinal" not in r:
+                self.annotate(r)
+            key = (r["script"], tuple(r["fingerprint"]), r["action"], tuple(r["picks"]))
+            unique[key] = r
+        return sorted(unique.values(), key=lambda r: len(r["script"]))
+
+
+def recovery_requests(episode, *, fatal=True, build=False):
+    """Script positions only: never claim an internal move is an actor action."""
+    lines = episode["final_script"].splitlines()
+    if not lines or not lines[0].startswith("seed ") or any(not v or "#" in v for v in lines):
+        raise ValueError("noncanonical harvest script")
+    selects = [i for i, line in enumerate(lines) if line == "select"]
+    fatal_start = selects[-1] if fatal and not episode["outcome"]["won"] and selects else len(lines)
+    if "cash_out" in lines[fatal_start:]:
+        fatal_start = len(lines)
+    indexed = {
+        "buy": "BUY",
+        "buy_use": "BUY_USE",
+        "sell_joker": "SELL_JOKER",
+        "sell_cons": "SELL_CONS",
+        "redeem": "REDEEM",
+        "open": "OPEN",
+        "pick": "PICK",
+        "use": "USE_CONS",
+    }
+    plain = {"play": "PLAY", "discard": "DISCARD", "reroll": "REROLL", "end_shop": "END_SHOP", "skip_pack": "SKIP_PACK"}
+    out = []
+    for i, line in enumerate(lines[1:], 1):
+        op, *args = line.split()
+        hand = i > fatal_start and op in ("play", "discard")
+        material = build and op in (*indexed, "reroll", "end_shop", "skip_pack")
+        if not (hand or material):
+            continue
+        start = i
+        # The recorder expands ordered picks into physical hand moves.
+        while start > 1 and lines[start - 1].startswith("move_hand "):
+            start -= 1
+        name = f"{indexed[op]}_{args.pop(0)}" if op in indexed else plain[op]
+        if name not in ACTIONS:
+            continue
+        out.append(
+            dict(
+                start=start,
+                line=i,
+                action=ACTIONS.index(name),
+                targets=tuple(map(int, args)),
+                focus="fatal" if hand else "build",
+            )
+        )
+    return out
+
+
+def recovery_picks(moves, targets, forced):
+    """Invert physical moves; try both orders only for two-target ambiguity."""
+    perm = list(range(24))
+    for line in moves:
+        op, a, b = line.split()
+        a, b = int(a), int(b)
+        if op != "move_hand" or not (0 <= a < 24 and 0 <= b < 24):
+            return []
+        perm.insert(b, perm.pop(a))
+    if any(not 0 <= p < 24 for p in targets):
+        return []
+    picks = tuple(perm[p] for p in targets if perm[p] not in forced)
+    if len(picks) > 5 or len(set(picks)) != len(picks):
+        return []
+    return list(dict.fromkeys((picks, picks[::-1]) if len(picks) == 2 else (picks,)))
+
+
+def recover_episode(episode, requests, *, source_sha, source_manifest_sha, probe_seeds):
+    """Replay once via existing native StartPool, then prove each exact macro.
+
+    Not a policy rerun. Unknown declared PLAY ids and unordered target picks
+    are script-equivalent only; invisible identity-reorder gates are rejected
+    unless witnessed by an existing recorded public fingerprint. Callers must
+    authenticate the episode against the exact durable source/manifest and
+    provide independent predeclared probe seeds. Recovered roots must preserve
+    all actor inputs under those hidden reseeds. Never modifies source episode.
+    """
+    from antezero_agent.env import StartPool
+
+    if not requests:
+        return [], {}
+    if any(len(x) != 64 or any(c not in "0123456789abcdef" for c in x) for x in (source_sha, source_manifest_sha)):
+        raise ValueError("recovery requires exact source hashes")
+    probe_seeds = tuple(map(int, probe_seeds))
+    if len(probe_seeds) != 2 or len(set(probe_seeds)) != 2 or min(probe_seeds) < 0:
+        raise ValueError("recovery requires two independent public parity probes")
+    native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+    require_clean_native(native_sha)
+    lines = episode["final_script"].splitlines()
+    counts = sorted({r["start"] - 1 for r in requests})
+    pool = StartPool()
+    ids = dict(zip(counts, pool.add(episode["final_script"], counts), strict=True))
+    env = BalatroVecEnv(1, threads=1, **{**mh.options(), "record": True})
+    core = env._core
+    buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+    computed = Buffers(core, 1)
+    active = np.ones(1, np.uint8)
+    seeds = np.asarray([episode["seed"]], np.uint64)
+    lanes = np.asarray([0], np.int64)
+    anchors = collections.defaultdict(list)
+    for r in episode["roots"]:
+        anchors[r["script"]].append(r)
+    recovered, rejected = [], collections.Counter()
+
+    def reset(req):
+        env.set_start(0, pool, ids[req["start"] - 1], False)
+        core.reset_active(seeds, active, *buf)
+        return core.recorded_scripts([0])[0]
+
+    def public_parity(prefix_count, observed, features):
+        if prefix_count not in ids:
+            ids[prefix_count] = pool.add(episode["final_script"], [prefix_count])[0]
+        for seed in probe_seeds:
+            env.set_start(0, pool, ids[prefix_count], True)
+            core.reset_active(np.asarray([seed], np.uint64), active, *buf)
+            if not all(np.array_equal(a, b) for a, b in zip(buf, observed, strict=True)):
+                return False
+            if not all(np.array_equal(a, b) for a, b in zip(computed.rows(active, lanes), features, strict=True)):
+                return False
+        return True
+
+    try:
+        for req in requests:
+            prefix = reset(req)
+            n = len(prefix.splitlines())
+            if n > req["line"] or prefix.splitlines() != lines[:n]:
+                rejected["auto_or_prefix"] += 1
+                continue
+            phase = int(np.argmax(buf[0][0, :10]))
+            if phase >= len(PHASES):
+                rejected["phase"] += 1
+                continue
+            family = PHASES[phase]
+            if (req["focus"] == "fatal" and family != "hand") or (
+                req["focus"] == "build" and family != "shop" and not family.endswith("_pack")
+            ):
+                rejected["phase"] += 1
+                continue
+            fp = list(map(int, core.policy_fingerprints(lanes, *buf)[0]))
+            known = [r for r in anchors[prefix] if list(r["fingerprint"]) == fp]
+            if anchors[prefix] and not known:
+                rejected["anchor_mismatch"] += 1
+                continue
+            if not known and buf[2][0, ACTIONS.index("REORDER_JOKERS")]:
+                rejected["invisible_identity_reorder"] += 1
+                continue
+            forced = {i for i, h in enumerate(buf[4][0, :24]) if (int(h) >> 9) & 1}
+            moves = lines[n : req["line"]]
+            if any(not line.startswith("move_hand ") for line in moves):
+                rejected["internal_move"] += 1
+                continue
+            candidates = [(r["action"], tuple(r["picks"]), "recorded") for r in known]
+            candidates += [
+                (req["action"], p, "script_equivalent") for p in recovery_picks(moves, req["targets"], forced)
+            ]
+            observed = tuple(z.copy() for z in buf)
+            features = tuple(z.copy() for z in computed.rows(active, lanes))
+            accepted = False
+            for a, picks, mode in candidates:
+                if (
+                    reset(req) != prefix
+                    or not all(np.array_equal(a, b) for a, b in zip(buf, observed, strict=True))
+                    or not buf[2][0, a]
+                ):
+                    continue
+                opportunities = [FAMILIES[j] for j in np.flatnonzero((buf[2] @ FAMILY_MASK.T)[0] > 0)]
+                ante = min(8, max(1, int(buf[0][0, 10])))
+                act = np.asarray([a], np.int32)
+                pk = np.full((1, 5), -1, np.int32)
+                pk[0, : len(picks)] = picks
+                info = core.step_active(act, pk, active, *buf)
+                end = core.recorded_scripts([0])[0].splitlines()
+                if info["illegal"][0] or len(end) <= req["line"] or end != lines[: len(end)]:
+                    continue
+                if info["terminated"][0] or info["truncated"][0]:
+                    expected = episode["outcome"]
+                    if (
+                        len(end) != len(lines)
+                        or bool(info["won"][0]) != expected["won"]
+                        or bool(info["terminated"][0]) != expected["terminated"]
+                        or bool(info["truncated"][0]) != expected["truncated"]
+                        or int(info["ante"][0]) != expected["ante"]
+                    ):
+                        continue
+                if not public_parity(n - 1, observed, features):
+                    rejected["public_hidden_parity"] += 1
+                    accepted = True  # reason already accounted for; no alternate macro can repair state parity
+                    break
+                digest = hashlib.sha256(b"".join(z.tobytes() for z in features)).hexdigest()
+                recovered.append(
+                    dict(
+                        deck=episode["deck"],
+                        seed=episode["seed"],
+                        ante=ante,
+                        family=family,
+                        opportunities=opportunities,
+                        script=prefix,
+                        fingerprint=fp,
+                        action=a,
+                        picks=list(picks),
+                        outcome=episode["outcome"],
+                        recovery=dict(
+                            line=req["line"],
+                            macro=mode,
+                            source_group=lines[0].split()[1],
+                            source_sha=source_sha,
+                            source_manifest_sha=source_manifest_sha,
+                            native_sha=native_sha,
+                            probes=list(probe_seeds),
+                            computed_sha=digest,
+                        ),
+                        blind_ordinal=sum(line in ("select", "skip") for line in lines[:n]),
+                    )
+                )
+                accepted = True
+                break
+            if not accepted:
+                rejected["macro_mismatch"] += 1
+    finally:
+        env.close()
+    return recovered, dict(rejected)
+
+
 def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
     n = min(slots, len(todo))
-    clean = json.loads(group).get("schema") == "clean-public-harvest-v1"
+    generation = json.loads(group)
+    v3 = generation.get("coverage_version") == 3
+    clean = generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3")
     dev = torch.device(device)
     env = BalatroVecEnv(n, threads=2 if dev.type == "cpu" else 6, **{**mh.options(), "record": True})
     core, seen = env._core, Buffers(env._core, n)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     roots = [[] for _ in range(n)]
     tags = [set() for _ in range(n)]
+    extra_roots = [CoverageV3() for _ in range(n)] if v3 else None
     game = np.zeros(n, int)
     live = np.zeros(n, np.uint8)
     seeds = np.zeros(n, np.uint64)
@@ -83,6 +348,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
             env.set_deck(int(i), todo[k][0], 8)
             roots[i] = []
             tags[i] = set()
+            if v3:
+                extra_roots[i] = CoverageV3()
         live[fresh == 1] = 1
         if fresh.any():
             core.reset_active(seeds, fresh, *buf)
@@ -114,30 +381,39 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                         # whether or not the current policy chooses it, per ante.
                         potential = {(ante, family, int(q)) for q in np.flatnonzero(avail[j])}
                         new = potential - tags[i]
-                        if not new:
+                        extra = v3 and CoverageV3.relevant(family, int(act[i]))
+                        if not new and not extra:
                             continue
                         tags[i].update(new)
-                        selected[int(i)] = (ante, family, [FAMILIES[q] for _, _, q in sorted(new)])
+                        selected[int(i)] = (
+                            ante,
+                            family,
+                            [FAMILIES[q] for _, _, q in sorted(new or potential)],
+                            bool(new),
+                            extra,
+                        )
                     if selected:
                         idx = list(selected)
                         scripts = core.recorded_scripts(idx)
                         fps = core.policy_fingerprints(np.asarray(idx, np.int64), *buf)
                         for i, s, fp in zip(idx, scripts, fps, strict=True):
-                            ante, family, opportunities = selected[i]
+                            ante, family, opportunities, novel, extra = selected[i]
                             deck, seed = todo[game[i]]
-                            roots[i].append(
-                                dict(
-                                    deck=deck,
-                                    seed=seed,
-                                    ante=ante,
-                                    family=family,
-                                    opportunities=opportunities,
-                                    script=s,
-                                    fingerprint=[int(v) for v in fp],
-                                    action=int(act[i]),
-                                    picks=[int(c) for c in picks[i] if c >= 0],
-                                )
+                            root = dict(
+                                deck=deck,
+                                seed=seed,
+                                ante=ante,
+                                family=family,
+                                opportunities=opportunities,
+                                script=s,
+                                fingerprint=[int(v) for v in fp],
+                                action=int(act[i]),
+                                picks=[int(c) for c in picks[i] if c >= 0],
                             )
+                            if novel:
+                                roots[i].append(root)
+                            if extra:
+                                extra_roots[i].add(root)
                     info = core.step_active(act, picks, live, *buf)
                     if info["illegal"][on].any():
                         raise RuntimeError("illegal native decision")
@@ -155,6 +431,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             )
                             if clean and (not outcome["terminated"] or outcome["truncated"]):
                                 raise RuntimeError("unresolved game in clean harvest")
+                            if v3:
+                                roots[i] = extra_roots[i].finish(roots[i])
                             for r in roots[i]:
                                 r["outcome"] = outcome
                             payload = dict(deck=deck, seed=seed, outcome=outcome, final_script=s, roots=roots[i])
