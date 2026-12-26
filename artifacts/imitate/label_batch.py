@@ -1,17 +1,20 @@
-"""Label decisions of our own model by playing the alternatives out. RESEARCH ONLY.
+"""Label decisions by playing the alternatives out. RESEARCH ONLY.
 
-Our model plays Gold games; one decision per game is sampled. Its own move and
-the most likely other actions are then played to the end by the same model, all
-in the same worlds. A world keeps everything the player can see and redraws the
-rest. A world that any alternative cannot finish on supported evidence is
-withheld for all of them, never counted as a loss.
+Our model plays Gold games and one decision per game is sampled. The model does
+not choose what is tested: every legal kind of action is, with several versions
+where cards are chosen. They race: all play a few shared worlds, the weaker ones
+drop out and the rest get more. The winner is then judged against the model's
+own move in fresh worlds the race never saw, so a lucky run is not a label.
+
+A world keeps everything the player can see and redraws the rest. The model only
+plays the rest of the game after each alternative. A world it cannot finish on
+supported evidence is withheld, never counted as a loss.
 """
 import argparse
 import collections
 import json
 import math
 import time
-from itertools import combinations
 from pathlib import Path
 
 import antezero_sim
@@ -76,14 +79,47 @@ def harvest(model, dev, n, base, antes, wanted=None):
     return [roots[i] for i in sorted(roots)]
 
 
+def spread(own, every, packet, versions, rng):
+    """Alternatives covering every legal action, chosen without asking the model.
+
+    A play keeps the card sets the engine's own scoring rates best; discards and
+    card targets are drawn at random. Pure reordering is tested only where the
+    engine finds an order that scores more.
+    """
+    kinds = collections.defaultdict(list)
+    for a, p in every:
+        name = NAMES[a]
+        if (a, tuple(p)) != own and a not in (exact.JOKER_ACTION, exact.HAND_ACTION):
+            # Declaring the hand changes nothing: PLAY_FLUSH and PLAY of the same cards are one move.
+            kinds["PLAY" if name.startswith("PLAY") else a].append((int(a), tuple(int(x) for x in p)))
+    out = []
+    for kind, arms in kinds.items():
+        if kind == "PLAY":
+            worth = {int(m): (float(clear), float(share)) for m, (share, clear) in zip(packet.plays[0], packet.values[0], strict=True) if m > 0}
+            best = {}
+            for arm in arms:
+                cards = sum(1 << x for x in arm[1])
+                if cards in worth and (own[0] != arm[0] or set(own[1]) != set(arm[1])):
+                    best.setdefault(cards, arm)
+            out += [best[m] for m in sorted(best, key=worth.get, reverse=True)[:versions]]
+        else:
+            out += [arms[k] for k in sorted(rng.permutation(len(arms))[:versions])]
+    for action, selector in ((exact.JOKER_ACTION, exact.JOKER_SELECTOR), (exact.HAND_ACTION, exact.HAND_SELECTOR)):
+        gains = [(float(packet.order_features[0, k, 0]), k) for k in np.flatnonzero(packet.order_valid[0]) if packet.order_selector[0, k] == selector]
+        if gains and max(gains)[0] > 0:
+            arm = action, tuple(int(x) for x in packet.order_picks[0, max(gains)[1]] if x >= 0)
+            if arm != own:
+                out.append(arm)
+    return list(dict.fromkeys(out))
+
+
 class Labeller(SuccessorNative):
     @torch.no_grad()
-    def arms(self, model, dev, most):
-        """The model's move first, then its best version of each other likely action."""
+    def arms(self, model, dev, versions):
+        """The model's move first, then every other legal kind of action."""
         out = {}
         for i, root in enumerate(self.rows):
-            active = self.reset([(i, 0)], False)
-            on, b, packet = self.input_rows(active)
+            on, b, packet = self.input_rows(self.reset([(i, 0)], False))
             if not all(self.verify(on, [i])):
                 raise ValueError("replayed decision differs from the recorded one")
             self.public_computed[i] = tuple(z[0].copy() for z in packet.arrays())
@@ -96,21 +132,11 @@ class Labeller(SuccessorNative):
             except CandidateTargetShortage as e:
                 out[i] = str(e)
                 continue
-            every = list(dict.fromkeys([own, *((int(a), tuple(p)) for a, p in every)]))
-            lp = []
-            for k in range(0, len(every), 64):
-                part = every[k : k + 64]
-                rep = np.zeros(len(part), int)
-                forced = (torch.tensor([a for a, _ in part], device=dev),
-                          torch.tensor(np.stack([exact.pad_macro(a, p) for a, p in part]), device=dev).long())
-                lp += exact.actor(model, dev, *(z[rep] for z in b), exact.Packet(*(z[rep] for z in packet.arrays())), forced=forced)[2].tolist()
-            best = {}
-            for arm, v in zip(every, lp, strict=True):
-                if arm[0] != own[0] and v > best.get(arm[0], (None, -math.inf))[1]:
-                    best[arm[0]] = arm, v
-            likely = [arm for arm, _ in sorted(best.values(), key=lambda q: -q[1])[: self.n - 1]]
-            same = self.rejoining(model, dev, i, [own, *likely])
-            others = [arm for arm in likely if arm not in same][: most - 1]
+            others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]))
+            if len(others) >= self.n:
+                raise ValueError("more alternatives than lanes")
+            same = self.rejoining(model, dev, i, [own, *others]) if others else set()
+            others = [arm for arm in others if arm not in same]
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
         return out
 
@@ -188,6 +214,8 @@ class Labeller(SuccessorNative):
                 raise RuntimeError("illegal move while playing out")
             for lane in on:
                 blinds[lane] += int(info["blinds"][lane])
+                if (info["truncated"][lane] or info["terminated"][lane]) and len(results) % 200 == 0:
+                    print(f"  {len(results)}/{len(tasks)}", flush=True)
                 if info["truncated"][lane]:
                     results[job[lane]] = None
                 elif info["terminated"][lane]:
@@ -197,10 +225,10 @@ class Labeller(SuccessorNative):
                     live[lane] = 0
 
 
-def sign_p(better, worse):
-    """Two-sided exact sign test on the worlds where two alternatives differ."""
+def one_sided(better, worse):
+    """Chance of a lead this large in the predicted direction if both moves were equal."""
     n = better + worse
-    return min(1.0, 2 * sum(math.comb(n, k) for k in range(max(better, worse), n + 1)) / 2**n) if n else 1.0
+    return sum(math.comb(n, k) for k in range(better, n + 1)) / 2**n if n else 1.0
 
 
 def compare(x, y):
@@ -210,17 +238,46 @@ def compare(x, y):
     for name, at in (("win", 0), ("blinds", 2)):
         d = [b[at] - a[at] for a, b in both]
         up, down = sum(v > 0 for v in d), sum(v < 0 for v in d)
-        row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(sign_p(up, down), 4))
+        row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(one_sided(up, down), 5))
     return row
+
+
+def merit(outcomes):
+    """Order in the race: wins, and blinds beaten where wins say nothing yet."""
+    ok = [x for x in outcomes if x is not None]
+    return float(np.mean([x[0] + 0.02 * x[2] for x in ok])) if ok else -1.0
+
+
+def race(arms, rounds, play):
+    """{root: (reached, survivors)}; `play(tasks)` returns results, worlds are shared by all."""
+    left, seen, dull = {i: list(v) for i, v in arms.items()}, collections.defaultdict(list), set()
+    at = 0
+    for r, worlds in enumerate(rounds):
+        tasks = [(i, arm, at + w) for i, v in left.items() if i not in dull for w in range(worlds) for arm in v]
+        done = play(tasks)
+        for i, arm, w in tasks:
+            seen[i, arm].append(done[i, arm, w])
+        at += worlds
+        for i, v in left.items():
+            if i in dull:
+                continue
+            if r == 0 and len({json.dumps([x and x[:3] for x in seen[i, arm]]) for arm in v}) == 1:
+                dull.add(i)  # every move ends the same: nothing to teach here
+                continue
+            keep = 2 if r == len(rounds) - 1 else max(3, math.ceil(len(v) / 3))
+            ranked = sorted(v, key=lambda arm: merit(seen[i, arm]), reverse=True)[:keep]
+            left[i] = ranked
+    return left, seen, dull
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--roots", type=int, default=8)
-    p.add_argument("--arms", type=int, default=4)
-    p.add_argument("--worlds", type=int, default=24)
-    p.add_argument("--antes", type=int, nargs=2, default=(1, 3))
-    p.add_argument("--slots", type=int, default=128)
+    p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
+    p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
+    p.add_argument("--confirm", type=int, default=96)
+    p.add_argument("--antes", type=int, nargs=2, default=(1, 8))
+    p.add_argument("--slots", type=int, default=192)
     p.add_argument("--seed-base", type=int, default=94_000_000_000)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
     p.add_argument("--out", type=Path, required=True)
@@ -234,37 +291,54 @@ def main():
     probe.close()
     roots = harvest(model, dev, args.roots, args.seed_base, args.antes)
     print(f"{len(roots)} decisions sampled, {time.monotonic() - t0:.0f}s", flush=True)
-    native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=6)
+    native, count = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=8), 0
+
+    def play(tasks):
+        """Worlds are numbered per decision; the same number is the same world for every move."""
+        nonlocal count
+        count += len(tasks)
+        seed = lambda i, w: WORLD_BASE + roots[i]["seed"] % 10**8 * 1000 + w  # noqa: E731
+        done = native.play_out(model, dev, [(i, arm, seed(i, w)) for i, arm, w in tasks])
+        return {(i, arm, w): done[i, arm, seed(i, w)] for i, arm, w in tasks}
+
     try:
-        arms = native.arms(model, dev, args.arms)
+        arms = native.arms(model, dev, args.versions)
         ready = {i: v for i, v in arms.items() if not isinstance(v, str)}
-        tasks = [(i, arm, WORLD_BASE + roots[i]["seed"] % 10**8 * 1000 + w) for i, v in ready.items() for w in range(args.worlds) for arm in v]
-        done = native.play_out(model, dev, tasks)
-        # The same tasks in another order and other lanes must end the same.
-        check = tasks[:: max(1, len(tasks) // 32)][::-1]
-        if native.play_out(model, dev, check) != {t: done[t] for t in check}:
+        print(f"{sum(map(len, ready.values()))} moves to test in {len(ready)} decisions, {time.monotonic() - t0:.0f}s", flush=True)
+        left, seen, dull = race(ready, args.rounds, play)
+        # The race's best other than the model's move, against the model's move, in
+        # worlds numbered after all the race used.
+        rival = {i: next(arm for arm in v if arm != ready[i][0]) for i, v in left.items() if i not in dull}
+        first = sum(args.rounds)
+        tasks = [(i, arm, first + w) for i, other in rival.items() for w in range(args.confirm) for arm in (ready[i][0], other)]
+        done = play(tasks)
+        check = tasks[:: max(1, len(tasks) // 48)][::-1]
+        if play(check) != {t: done[t] for t in check}:
             raise ValueError("playing the same task again gave another result")
     finally:
         native.close()
-    rows, skipped = [], {i: v for i, v in arms.items() if isinstance(v, str)}
-    for i, v in ready.items():
-        seeds = [WORLD_BASE + roots[i]["seed"] % 10**8 * 1000 + w for w in range(args.worlds)]
-        outcomes = [[done[i, arm, s] for s in seeds] for arm in v]
-        pairs = [dict(a=a, b=b, **compare(outcomes[a], outcomes[b])) for a, b in combinations(range(len(v)), 2)]
-        rows.append(dict(root=roots[i], arms=v, seeds=seeds, outcomes=outcomes, pairs=pairs))
+    rows = []
+    for i, arm in rival.items():
+        own = ready[i][0]
+        a, b = ([done[i, x, first + w] for w in range(args.confirm)] for x in (own, arm))
+        # The race's own order is the prediction the fresh worlds test.
+        ahead = merit(seen[i, arm]) > merit(seen[i, own][: len(seen[i, arm])])
+        better, worse = (arm, own) if ahead else (own, arm)
+        rows.append(dict(root=roots[i], tested=ready[i], race=[[x, seen[i, x]] for x in ready[i]], better=better, worse=worse,
+                         model_was_right=not ahead, result=compare(a, b) if ahead else compare(b, a), outcomes=dict(own=a, rival=b)))
+    skipped = {**{i: v for i, v in arms.items() if isinstance(v, str)}, **{i: "every move ends the same" for i in dull}}
     args.out.write_text(json.dumps(dict(native=native_sha, model=sha(args.model), stake=8, rows=rows,
                                         skipped=[dict(root=roots[i], reason=r) for i, r in skipped.items()])))
-    for r in rows:
-        q = r["root"]
-        print(f"\n{q['deck']} {q['seed']} ante {q['ante']} {q['kind']}")
-        for arm, out in zip(r["arms"], r["outcomes"], strict=True):
-            ok = [x for x in out if x is not None]
-            print(f"  {NAMES[arm[0]]} {list(arm[1])}: wins {sum(x[0] for x in ok)}/{len(ok)}, blinds {np.mean([x[2] for x in ok]):.1f}")
-    pairs = [q for r in rows for q in r["pairs"]]
-    print(f"\n{len(rows)} labelled, skipped {collections.Counter(skipped.values())}, {len(tasks)} playouts, "
+    for r in sorted(rows, key=lambda r: r["result"]["win"]["p"]):
+        q, w, n = r["root"], r["result"]["win"], r["result"]["blinds"]
+        text = lambda arm: f"{NAMES[arm[0]]}{list(arm[1]) or ''}"  # noqa: E731
+        print(f"{q['deck']} ante {q['ante']} {q['kind']}, {len(r['tested'])} tested: {text(r['better'])} over {text(r['worse'])}"
+              f" ({'model right' if r['model_was_right'] else 'model wrong'}): wins {w['mean']:+.3f} p={w['p']:.3f}, blinds {n['mean']:+.2f} p={n['p']:.3f}")
+    print(f"\n{len(rows)} judged, skipped {dict(collections.Counter(skipped.values()))}, {count} playouts, "
           f"{sum(v is None for v in done.values())} withheld, {len(check)} repeated identically, {time.monotonic() - t0:.0f}s")
-    print(f"{len(pairs)} pairs: win differs p<0.05 in {sum(q['win']['p'] < .05 for q in pairs)}, "
-          f"blinds in {sum(q['blinds']['p'] < .05 for q in pairs)}; same result everywhere {sum(not (q['win']['better'] + q['win']['worse'] + q['blinds']['better'] + q['blinds']['worse']) for q in pairs)}")
+    for name in ("win", "blinds"):
+        hits = sum(r["result"][name]["p"] < .05 for r in rows)
+        print(f"{name}: {hits} of {len(rows)} confirmed at p<0.05, luck alone gives at most {.05 * len(rows):.1f}")
 
 
 if __name__ == "__main__":

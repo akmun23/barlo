@@ -1,5 +1,6 @@
 """Labels must agree with positions whose answer is known beforehand."""
 from pathlib import Path
+from types import SimpleNamespace
 
 import antezero_sim
 import experiment_multihorizon as mh
@@ -80,7 +81,7 @@ def test_same_plan_in_another_order_is_dropped(setup):
         chosen = native.arms(model, "cpu", 4)
         lists = [v for v in chosen.values() if isinstance(v, list)]
         assert lists and all(v[0] == (roots[i]["action"], tuple(roots[i]["picks"])) for i, v in chosen.items() if isinstance(v, list))
-        assert all(len({a for a, _ in v}) == len(v) <= 4 for v in lists)
+        assert all(len(set(v)) == len(v) for v in lists)
     finally:
         native.close()
 
@@ -90,4 +91,32 @@ def test_compare_leaves_withheld_worlds_out():
     row = lb.compare(x, y)
     assert row["worlds"] == 2 and (row["win"]["better"], row["win"]["worse"]) == (0, 1)
     assert (row["blinds"]["better"], row["blinds"]["worse"]) == (1, 1)
-    assert lb.sign_p(6, 0) == 2 / 64 and lb.sign_p(0, 0) == 1 and np.isclose(lb.sign_p(5, 5), 1)
+    assert lb.one_sided(6, 0) == 1 / 64 and lb.one_sided(0, 0) == 1 and lb.one_sided(0, 6) == 1
+
+
+def test_every_legal_action_is_tested():
+    shop = [(lb.NAMES.index(n), ()) for n in ("BUY_0", "BUY_1", "REROLL", "END_SHOP", "SELL_JOKER_0", "OPEN_1")]
+    target = lb.NAMES.index("USE_CONS_0")
+    every = [*shop, *((target, (k,)) for k in range(8)), (exact.JOKER_ACTION, (1, 0))]
+    packet = SimpleNamespace(plays=np.zeros((1, 4), int), values=np.zeros((1, 4, 2)), order_valid=np.array([[False]]),
+                             order_selector=np.array([[-1]]), order_features=np.zeros((1, 1, 6)), order_picks=np.full((1, 1, 24), -1))
+    out = lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
+    assert {a for a, _ in out} == {a for a, _ in [*shop, (target, ())]} - {shop[3][0]}
+    assert sum(a == target for a, _ in out) == 3
+    # An order the engine finds better is tested, one that gains nothing is not.
+    packet.order_valid[:], packet.order_selector[:], packet.order_picks[0, 0, :2] = True, exact.JOKER_SELECTOR, (1, 0)
+    assert (exact.JOKER_ACTION, (1, 0)) not in lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
+    packet.order_features[0, 0, 0] = .5
+    assert (exact.JOKER_ACTION, (1, 0)) in lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
+
+
+def test_race_finds_the_best_move_and_skips_dead_ones():
+    rng = np.random.default_rng(1)
+    strength = {"own": .3, "weak": .1, "best": .8, "poor": .2, "bad": 0.}
+
+    def play(tasks):
+        return {t: [0, 1, 0, 0] if t[0] == 1 else [int(rng.random() < strength[t[1]]), 5, 10, 0] for t in tasks}
+
+    left, seen, dull = lb.race({0: list(strength), 1: ["a", "b"]}, (8, 16, 32), play)
+    assert left[0][0] == "best" and len(left[0]) == 2 and dull == {1}
+    assert len(seen[0, "best"]) == 56 and len(seen[1, "a"]) == 8
