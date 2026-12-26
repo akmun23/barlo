@@ -31,8 +31,10 @@ case "$VERSION" in
         ;;
     v20-preview-lifecycle)
         STATUS=dormant-candidate
-        PATCHES+=('49abc38be2d5a1cbe713e7feb37eaba7e10b30d0c0757047a66017050a21b507 antezero-preview-lifecycle-v19-research.patch')
-        EXPECTED_SOURCE=6cb6d1f4dad07e102ff1c2b22a816b40802eb3e91f8109f8dba9ab92dcc04843
+        PATCHES+=('7589cd6296236f873bc40a5802cc895cab186c1702b0a7223dd806cbc8942074 antezero-preview-lifecycle-v19-research.patch')
+        # The final source adds a test-only assertion correction after the reference build.
+        EXPECTED_SOURCE=1bfcb8f41dab0f05abe6924f20bf35d8b3723818ca43cabaadf26522f365578d
+        REFERENCE_BUILD_SOURCE=6cb6d1f4dad07e102ff1c2b22a816b40802eb3e91f8109f8dba9ab92dcc04843
         REFERENCE_NATIVE=986471b321cb6d4c3e41f22a824664b82b2bcfd54adbafd9d29f5d0e3d2fd33b
         REFERENCE_WHEEL=6c81e07c62c6ddebaebf1aea8e8c53bb2ac72374b4eb6ea9622c1815f3badf79
         ;;
@@ -61,6 +63,7 @@ done
 SOURCE="$(cd "$WORK" && find . -type f -printf '%P\0' | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
 echo "source $SOURCE"
 test "$SOURCE" = "$EXPECTED_SOURCE"
+echo "reference_build_source ${REFERENCE_BUILD_SOURCE:-$EXPECTED_SOURCE}"
 echo "reference_native $REFERENCE_NATIVE"
 echo "reference_wheel $REFERENCE_WHEEL"
 if [[ "$MODE" == verify ]]; then
@@ -96,6 +99,7 @@ mkdir "$OUT"
     echo "base $PIN"
     printf 'patch %s\n' "${PATCHES[@]}"
     echo "source $SOURCE"
+    echo "reference_build_source ${REFERENCE_BUILD_SOURCE:-$EXPECTED_SOURCE}"
     echo "reference_native $REFERENCE_NATIVE"
     echo "reference_wheel $REFERENCE_WHEEL"
     echo "cargo_build_jobs $CARGO_BUILD_JOBS"
