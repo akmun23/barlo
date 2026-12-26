@@ -45,6 +45,11 @@ class ModelEntry:
     format: str = ""
     min_client_version: str = ""
     contract: dict[str, Any] = field(default_factory=dict)
+    author: str = ""
+    author_url: str = ""
+    source_url: str = ""
+    license: str = ""
+    attribution: str = ""
 
     @property
     def url(self) -> str:
@@ -112,6 +117,11 @@ def _entries() -> dict[str, ModelEntry]:
             format=item.get("format", ""),
             min_client_version=item.get("min_client_version", ""),
             contract=contract,
+            author=item.get("author", ""),
+            author_url=item.get("author_url", ""),
+            source_url=item.get("source_url", ""),
+            license=item.get("license", ""),
+            attribution=item.get("attribution", ""),
         )
     return entries
 

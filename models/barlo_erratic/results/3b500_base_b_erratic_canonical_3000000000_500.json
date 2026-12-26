@@ -1,5 +1,5 @@
 {
- "model": "/mnt/c/Users/nicho/DTU/barlo-internal/weights/barlo_general/model.pt",
+ "model": "weights/barlo_general/model.pt",
  "deck": "b_erratic",
  "stake": 8,
  "seed_base": 3000000000,

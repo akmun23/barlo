@@ -1,0 +1,969 @@
+diff --git a/agent/src/antezero_agent/config.py b/agent/src/antezero_agent/config.py
+index 3d3e51d..862bddf 100644
+--- a/agent/src/antezero_agent/config.py
++++ b/agent/src/antezero_agent/config.py
+@@ -46,6 +46,7 @@ class Config:
+     disable_softlocks: bool = True    # a pack where nothing can be picked can always be skipped (not in the real game)
+     obs_hide_face_down: bool = False  # face-down cards (The House, The Wheel, ...) show nothing of themselves
+     reorder_mask: bool = False        # mask REORDER_JOKERS where the joker order cannot change the next action
++    hand_reorder: bool = False        # offer REORDER_HAND where the order of the held cards can change a play's score
+ 
+     # ---- reward ------------------------------------------------------------------------------------------------------
+     reward_mode: str = "blinds"       # blinds | best_score | money
+diff --git a/agent/src/antezero_agent/env.py b/agent/src/antezero_agent/env.py
+index 1369a82..6c88f18 100644
+--- a/agent/src/antezero_agent/env.py
++++ b/agent/src/antezero_agent/env.py
+@@ -70,7 +70,7 @@ def _action_names():
+     names += ["SKIP_PACK"] + [f"SELL_JOKER_{i}" for i in range(J)] + [f"SELL_CONS_{i}" for i in range(C)]
+     names += [f"USE_CONS_{i}" for i in range(C)] + [f"JOKER_RIGHT_{i}" for i in range(J - 1)]
+     names += [f"JOKER_FRONT_{i}" for i in range(J)] + [f"JOKER_BACK_{i}" for i in range(J)]
+-    names += ["REORDER_JOKERS"] + PLAY_HAND_ACTIONS
++    names += ["REORDER_JOKERS"] + PLAY_HAND_ACTIONS + ["REORDER_HAND"]
+     return names
+ 
+ 
+@@ -81,6 +81,7 @@ SEL_VERBS = (
+     + [f"PICK_{i}" for i in range(8)]
+     + ["REORDER_JOKERS"]
+     + PLAY_HAND_ACTIONS
++    + ["REORDER_HAND"]
+ )
+ N_SEL_VERBS = len(SEL_VERBS)
+ 
+@@ -310,7 +311,8 @@ def env_kwargs(cfg):
+                    obs_hide_face_down=cfg["obs_hide_face_down"], reward_win_log=cfg["win_log"],
+                    reward_skip_deferred=cfg["reward_skip_deferred"], reward_money=cfg["reward_mode"] == "money",
+                    money_per_reward=cfg["money_per_reward"], reward_best_score=cfg["reward_mode"] == "best_score")
+-    options.update({k: cfg[k] for k in ("reward_blind", "reward_win", "reward_deckfix", "reorder_mask") if k in cfg})
++    options.update({k: cfg[k] for k in ("reward_blind", "reward_win", "reward_deckfix", "reorder_mask", "hand_reorder")
++                    if k in cfg})
+     return options
+ 
+ 
+diff --git a/agent/src/antezero_agent/models/policy.py b/agent/src/antezero_agent/models/policy.py
+index 17a1c22..41945e5 100644
+--- a/agent/src/antezero_agent/models/policy.py
++++ b/agent/src/antezero_agent/models/policy.py
+@@ -92,6 +92,19 @@ def value_grid(lo, hi, bins):
+     return (edges, centers, sigma.item()) if ok else None
+ 
+ 
++def from_actions_v1(state_dict, logit=-6.0):
++    """The weights of a policy trained before REORDER_HAND, with the outputs that action needs. The other outputs
++    are unchanged. The new action starts with the constant logit `logit` and picks cards like REORDER_JOKERS."""
++    glob, verb = "glob_head", "sel_verb.weight"
++    n_glob, n_verb = len(action_table()[2]), len(SEL_VERBS)
++    if len(state_dict[verb]) != n_verb - 1 or len(state_dict[f"{glob}.weight"]) != n_glob - 1:
++        raise ValueError("not the weights of a policy with the actions before REORDER_HAND")
++    w, b, v = state_dict[f"{glob}.weight"], state_dict[f"{glob}.bias"], state_dict[verb]
++    return {**state_dict, f"{glob}.weight": torch.cat([w, torch.zeros_like(w[:1])]),
++            f"{glob}.bias": torch.cat([b, torch.full_like(b[:1], logit)]),
++            verb: torch.cat([v, v[SEL_VERBS.index("REORDER_JOKERS")][None]])}
++
++
+ class Policy(nn.Module):
+     """See the module docstring. deck_emb: deck and stake id embeddings (for training on more than one deck / stake).
+     value_bins: 0 for a scalar value, else an HL-Gauss categorical value of that many bins over value_range (config
+diff --git a/agent/tests/test_core_env.py b/agent/tests/test_core_env.py
+index 7e63f1e..b4343ac 100644
+--- a/agent/tests/test_core_env.py
++++ b/agent/tests/test_core_env.py
+@@ -17,8 +17,8 @@ def core_env_arrays():
+     return (
+         np.zeros(OBS_SIZE, dtype=np.float32),
+         np.zeros(44, dtype=np.float32),
+-        np.zeros(152, dtype=np.uint8),
+-        np.zeros((32, 3), dtype=np.int32),
++        np.zeros(153, dtype=np.uint8),
++        np.zeros((33, 3), dtype=np.int32),
+         np.zeros(32, dtype=np.int32),
+     )
+ 
+@@ -128,7 +128,7 @@ def test_a_step_refused_for_an_output_array_is_not_taken(output):
+     i, bad = {
+         "strided": (0, np.zeros(2 * OBS_SIZE, dtype=np.float32)[::2]),
+         "short": (0, np.zeros(10, dtype=np.float32)),
+-        "fortran": (3, np.asfortranarray(np.zeros((32, 3), dtype=np.int32))),
++        "fortran": (3, np.asfortranarray(np.zeros((33, 3), dtype=np.int32))),
+     }[output]
+     outputs = [*arrays[:i], bad, *arrays[i + 1 :]]
+     with pytest.raises(ValueError):
+diff --git a/agent/tests/test_hand_reorder.py b/agent/tests/test_hand_reorder.py
+new file mode 100644
+index 0000000..eadb1b5
+--- /dev/null
++++ b/agent/tests/test_hand_reorder.py
+@@ -0,0 +1,44 @@
++"""REORDER_HAND: the action, its place in the policy, and policies trained before it."""
++
++import pytest
++import torch
++
++import antezero_sim as az
++from antezero_agent.config import parse
++from antezero_agent.env import ACTIONS, SEL_VERBS, BalatroEnv, env_kwargs
++from antezero_agent.models.policy import Policy, from_actions_v1
++
++GROUPS, OBS_SIZE = az.balatro_obs_layout()
++NEW = ("glob_head.weight", "glob_head.bias", "sel_verb.weight")
++
++
++def test_the_action_and_its_verb_come_after_all_older_ones():
++    assert (len(ACTIONS), ACTIONS[151], ACTIONS[152]) == (153, "PLAY_PAIR", "REORDER_HAND")
++    assert (len(SEL_VERBS), SEL_VERBS[31], SEL_VERBS[32]) == (33, "PLAY_PAIR", "REORDER_HAND")
++
++
++@pytest.mark.parametrize("offered", [False, True])
++def test_a_run_offers_it_only_with_its_option(offered):
++    cfg = vars(parse(["out_dir=unused"] + ["hand_reorder=true"] * offered))
++    assert env_kwargs(cfg)["hand_reorder"] is offered
++    env = BalatroEnv(**env_kwargs(cfg))
++    _, info = env.reset(seed=1)
++    assert info["action_mask"].shape == (153,)
++
++
++def test_older_weights_give_the_same_policy_with_one_action_more():
++    torch.manual_seed(0)
++    new = Policy(GROUPS, d=32, layers=1, heads=2).eval()
++    for p in (new.glob_head.weight, new.glob_head.bias, new.verb_head.weight):
++        torch.nn.init.normal_(p)
++    x = torch.zeros(2, OBS_SIZE + 44)
++    want = new(x)[0]
++    old = {k: v[:-1] if k in NEW else v for k, v in new.state_dict().items()}
++    with pytest.raises(RuntimeError, match="size mismatch"):
++        new.load_state_dict(old)
++    new.load_state_dict(from_actions_v1(old))
++    logits = new(x)[0]
++    assert torch.equal(logits[:, :-1], want[:, :-1])
++    assert (logits[:, -1] == -6).all()
++    with pytest.raises(ValueError, match="before REORDER_HAND"):
++        from_actions_v1(new.state_dict())
+diff --git a/agent/tests/test_rl_train.py b/agent/tests/test_rl_train.py
+index 29eea04..f112c43 100644
+--- a/agent/tests/test_rl_train.py
++++ b/agent/tests/test_rl_train.py
+@@ -112,7 +112,11 @@ def test_a_non_finite_observation_stops_the_run_with_a_dump(tmp_path, monkeypatc
+     def bad_step(self, *a, **k):
+         out = step(self, *a, **k)
+         calls["n"] += 1
+-        if calls["n"] == 20:   # in update 4's rollout (after update 3)
++        if calls["n"] == 26:   # in update 4's rollout (after update 3)
++            # A terminal step immediately resets its lane; the new game's
++            # diagnostic trajectory correctly starts with no actions.
++            calls["fresh"] = bool(out[2][3] or out[3][3])
++            calls["seed"] = int(self.reset_seeds[3])
+             self.obs_buffer[3, 8206] = np.inf
+             self.obs_buffer[5, 10] = np.nan
+         return out
+@@ -123,7 +127,11 @@ def test_a_non_finite_observation_stops_the_run_with_a_dump(tmp_path, monkeypatc
+     assert rec["update"] == 3 and rec["envs"] == [3, 5]
+     assert rec["cols"] == {"3": [8206], "5": [10]} and rec["vals"] == {"3": ["inf"], "5": ["nan"]}
+     g = rec["games"]["3"]
+-    assert {"seed", "acts", "picks", "combo"} <= set(g) and len(g["acts"]) == len(g["picks"]) > 0
++    assert {"seed", "acts", "picks", "combo"} <= set(g) and len(g["acts"]) == len(g["picks"])
++    if calls["fresh"]:
++        assert not g["acts"] and g["seed"] == calls["seed"]
++    else:
++        assert g["acts"], "a non-reset lane must retain its played actions"
+     assert (run / "ckpt.pt").read_bytes() == ck_before   # (resumed at update 2, died in update 4's rollout)
+ 
+ 
+diff --git a/sim/py/src/balatro/env.rs b/sim/py/src/balatro/env.rs
+index 5e04574..f5168ac 100644
+--- a/sim/py/src/balatro/env.rs
++++ b/sim/py/src/balatro/env.rs
+@@ -49,6 +49,7 @@ pub(super) fn config(options: Option<&Bound<'_, PyDict>>) -> PyResult<BalConfig>
+ 			"step_cost" => c.step_cost = option(&key, v)?,
+ 			"toggle_cost" => c.toggle_cost = option(&key, v)?,
+ 			"reorder_mask" => c.reorder_mask = option(&key, v)?,
++			"hand_reorder" => c.hand_reorder = option(&key, v)?,
+ 			"disable_softlocks" => c.disable_softlocks = option(&key, v)?,
+ 			"obs_hide_face_down" => c.hide_face_down = option(&key, v)?,
+ 			"record" => c.record = option(&key, v)?,
+@@ -94,27 +95,29 @@ enum Seed<'a> {
+ 
+ /// One game of Balatro with `RLBalatro`'s lean actions and observation.
+ ///
+-/// The 152 actions: 0 play, 1 discard, 2 select the blind, 3 skip it, 4
++/// The 153 actions: 0 play, 1 discard, 2 select the blind, 3 skip it, 4
+ /// reroll the boss, 5 cash out (the env does that itself), 6 leave the shop,
+ /// 7 reroll it, 8..15 buy shop card `i`, 16..23 buy and use it, 24..27 redeem
+ /// voucher `i`, 28..31 open booster `i`, 32..39 take pack card `i`, 40 skip
+ /// the pack, 41..60 sell joker `i`, 61..70 sell consumable `i`, 71..80 use
+-/// consumable `i`, 140 reorder the jokers, and 141..151 play a declared
+-/// poker hand (`balatro_hands()` order, without High Card). Actions 81..139
+-/// are never legal: they are joker moves of `RLBalatro` that its lean
+-/// actions do not use, kept for the numbering.
++/// consumable `i`, 140 reorder the jokers, 141..151 play a declared poker
++/// hand (`balatro_hands()` order, without High Card), and 152 reorder the
++/// hand (only with `hand_reorder`). Actions 81..139 are never legal: they are
++/// joker moves of `RLBalatro` that its lean actions do not use, kept for the
++/// numbering.
+ ///
+-/// 32 of the actions are selection verbs, which take cards: play, discard,
+-/// the ten uses, the eight pack picks, the reorder and the eleven declared
+-/// hands, numbered 0 to 31 in this order. `reset_into` and `step_into` write
+-/// five arrays, which must be C-contiguous and have these shapes and dtypes:
++/// 33 of the actions are selection verbs, which take cards: play, discard,
++/// the ten uses, the eight pack picks, the joker reorder, the eleven declared
++/// hands and the hand reorder, numbered 0 to 32 in this order. `reset_into`
++/// and `step_into` write five arrays, which must be C-contiguous and have
++/// these shapes and dtypes:
+ ///
+ /// - `obs`, float32 `(8282,)`: the observation (`balatro_obs_layout`);
+ /// - `sel`, float32 `(44,)`: all 0 but entry 7, the chips the blind still
+ ///   needs;
+-/// - `mask`, uint8 `(152,)`: 1 for each legal action (all 0 once the game is
++/// - `mask`, uint8 `(153,)`: 1 for each legal action (all 0 once the game is
+ ///   over);
+-/// - `specs`, int32 `(32, 3)`: for each selection verb the fewest and the
++/// - `specs`, int32 `(33, 3)`: for each selection verb the fewest and the
+ ///   most cards to pick (the most is `-1` if the verb is not legal or takes
+ ///   no cards) and the bit set of the cards that can be picked first;
+ /// - `hctx`, int32 `(32,)`: the hand a policy computes the pick masks of
+@@ -136,9 +139,10 @@ enum Seed<'a> {
+ /// blind's chips a played hand scores; `reward_blue_seal` for each Blue Seal
+ /// the deck gains; `reward_skip_deferred` to pay a skipped blind when the
+ /// next one is beaten; `step_cost` taken from every step and `toggle_cost`
+-/// from a joker reorder; `reorder_mask` to mask joker reorders where the
+-/// order cannot change what the next action does; `disable_softlocks` to
+-/// allow skipping a pack the game would be stuck in; `obs_hide_face_down`
++/// from a reorder; `hand_reorder` to offer the hand reorder where the order
++/// of the held cards can change what a play does; `reorder_mask` to mask joker
++/// reorders where the order cannot change what the next action does;
++/// `disable_softlocks` to allow skipping a pack the game would be stuck in; `obs_hide_face_down`
+ /// to show nothing of face-down cards; `record` to keep the game's script.
+ ///
+ /// Raises `TypeError` for an unknown option or a value of the wrong type, and
+diff --git a/sim/py/src/balatro/vec_env.rs b/sim/py/src/balatro/vec_env.rs
+index 41210ec..8bb7881 100644
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -45,7 +45,7 @@ fn input<'a, T: Element, D: Dimension>(
+ /// The arrays of `reset_all` and `step_all` are the five of
+ /// `BalatroCoreEnv` with a leading axis of `num_envs`: `obs` float32
+ /// `(num_envs, 8282)`, `sel` float32 `(num_envs, 44)`, `masks` uint8
+-/// `(num_envs, 152)`, `specs` int32 `(num_envs, 32, 3)` and `hctx` int32
++/// `(num_envs, 153)`, `specs` int32 `(num_envs, 33, 3)` and `hctx` int32
+ /// `(num_envs, 32)`, all C-contiguous.
+ ///
+ /// Raises `ValueError` for what `BalatroCoreEnv` refuses and for a
+diff --git a/sim/src/balatro/action_ids.rs b/sim/src/balatro/action_ids.rs
+index 468d7a9..3516538 100644
+--- a/sim/src/balatro/action_ids.rs
++++ b/sim/src/balatro/action_ids.rs
+@@ -9,10 +9,10 @@ use crate::num;
+ 
+ /// The number of actions: the length of the mask that
+ /// [`BalEnv::write_all_obs`](super::BalEnv::write_all_obs) writes.
+-pub const N_ACTIONS: usize = 152;
++pub const N_ACTIONS: usize = 153;
+ /// The number of selection verbs, the actions that take cards (see
+ /// [`sel_verb_index`]).
+-pub const N_SEL_VERBS: usize = 32;
++pub const N_SEL_VERBS: usize = 33;
+ /// The ints in a verb's row of the selection specs: the fewest and the most
+ /// cards to pick, and the cards that can be picked first as a bit set.
+ pub const SPEC_WIDTH: usize = 3;
+@@ -79,7 +79,14 @@ pub const ACT_REORDER_JOKERS: usize = ACT_JOKER_BACK + MAX_JOKERS;
+ /// can still be completed to that hand, and the picks can stop once they
+ /// hold it; cards picked after that are free.
+ pub const ACT_PLAY_HAND: usize = ACT_REORDER_JOKERS + 1;
+-const _: () = assert!(ACT_PLAY_HAND + (N_HANDS - 1) == N_ACTIONS);
++/// Move the picked hand cards to the front of the hand, in pick order: the
++/// cards held while a hand is played score from left to right. Legal while a
++/// hand is selected, only with
++/// [`BalConfig::hand_reorder`](super::BalConfig::hand_reorder), where the
++/// order of the held cards can change what a play does, and once until
++/// another action than a reorder is taken.
++pub const ACT_REORDER_HAND: usize = ACT_PLAY_HAND + (N_HANDS - 1);
++const _: () = assert!(ACT_REORDER_HAND + 1 == N_ACTIONS);
+ 
+ pub(super) const SEL_VERB_PLAY: usize = 0;
+ pub(super) const SEL_VERB_DISCARD: usize = 1;
+@@ -87,12 +94,14 @@ pub(super) const SEL_VERB_USE_CONS: usize = 2;
+ pub(super) const SEL_VERB_PICK: usize = SEL_VERB_USE_CONS + MAX_CONS;
+ pub(super) const SEL_VERB_REORDER_JOKERS: usize = SEL_VERB_PICK + MAX_PACK;
+ pub(super) const SEL_VERB_PLAY_HAND: usize = SEL_VERB_REORDER_JOKERS + 1;
+-const _: () = assert!(SEL_VERB_PLAY_HAND + (N_HANDS - 1) == N_SEL_VERBS);
++pub(super) const SEL_VERB_REORDER_HAND: usize = SEL_VERB_PLAY_HAND + (N_HANDS - 1);
++const _: () = assert!(SEL_VERB_REORDER_HAND + 1 == N_SEL_VERBS);
+ 
+ /// The number of action `a` among the selection verbs, the actions that take
+ /// cards: [`ACT_PLAY`], [`ACT_DISCARD`], the ten [`ACT_USE_CONS`] and the
+-/// eight [`ACT_PICK`] actions, [`ACT_REORDER_JOKERS`] and the eleven
+-/// [`ACT_PLAY_HAND`] actions, in this order. `None` for any other action.
++/// eight [`ACT_PICK`] actions, [`ACT_REORDER_JOKERS`], the eleven
++/// [`ACT_PLAY_HAND`] actions and [`ACT_REORDER_HAND`], in this order. `None`
++/// for any other action.
+ #[inline]
+ #[must_use]
+ pub fn sel_verb_index(a: usize) -> Option<usize> {
+@@ -108,6 +117,8 @@ pub fn sel_verb_index(a: usize) -> Option<usize> {
+ 		Some(SEL_VERB_REORDER_JOKERS)
+ 	} else if (ACT_PLAY_HAND..ACT_PLAY_HAND + N_HANDS - 1).contains(&a) {
+ 		Some(SEL_VERB_PLAY_HAND + (a - ACT_PLAY_HAND))
++	} else if a == ACT_REORDER_HAND {
++		Some(SEL_VERB_REORDER_HAND)
+ 	} else {
+ 		None
+ 	}
+@@ -125,6 +136,8 @@ pub(super) fn sel_verb_action(v: usize) -> usize {
+ 		ACT_PICK + (v - SEL_VERB_PICK)
+ 	} else if v == SEL_VERB_REORDER_JOKERS {
+ 		ACT_REORDER_JOKERS
++	} else if v == SEL_VERB_REORDER_HAND {
++		ACT_REORDER_HAND
+ 	} else {
+ 		ACT_PLAY_HAND + (v - SEL_VERB_PLAY_HAND)
+ 	}
+diff --git a/sim/src/balatro/bal_config.rs b/sim/src/balatro/bal_config.rs
+index b17ee1d..00ca26d 100644
+--- a/sim/src/balatro/bal_config.rs
++++ b/sim/src/balatro/bal_config.rs
+@@ -63,12 +63,16 @@ pub struct BalConfig {
+ 	pub reward_skip_deferred: bool,
+ 	/// Subtracted from the reward of every step.
+ 	pub step_cost: f32,
+-	/// Subtracted from the reward of a joker reorder.
++	/// Subtracted from the reward of a reorder of the jokers or the hand.
+ 	pub toggle_cost: f32,
+ 	/// Mask [`ACT_REORDER_JOKERS`](super::ACT_REORDER_JOKERS) where the order
+ 	/// of the jokers cannot change what the next action does (see
+ 	/// `order_mask`).
+ 	pub reorder_mask: bool,
++	/// Offer [`ACT_REORDER_HAND`](super::ACT_REORDER_HAND) where the order of
++	/// the held cards can change what a play does (see `order_mask`). Off,
++	/// the action is never legal: the rules of action schema v1.
++	pub hand_reorder: bool,
+ 	/// Let a pack be skipped where the game refuses the skip (an Arcana or
+ 	/// Spectral pack with an empty hand), which can leave no action at all:
+ 	/// a softlock in the real game. Without it, a run that gets stuck there
+@@ -132,6 +136,7 @@ impl Default for BalConfig {
+ 			step_cost: 0.0,
+ 			toggle_cost: 0.0,
+ 			reorder_mask: false,
++			hand_reorder: false,
+ 			disable_softlocks: false,
+ 			hide_face_down: false,
+ 			record: false,
+diff --git a/sim/src/balatro/bal_env.rs b/sim/src/balatro/bal_env.rs
+index 2fb5b49..ef6e19e 100644
+--- a/sim/src/balatro/bal_env.rs
++++ b/sim/src/balatro/bal_env.rs
+@@ -3,9 +3,10 @@
+ use std::sync::Arc;
+ 
+ use super::action_ids::{
+-	ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_JOKERS, ACT_REROLL_BOSS, ACT_SELECT_BLIND, ACT_SKIP_BLIND,
+-	MAX_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK, SEL_VERB_USE_CONS,
+-	decode_non_select_action, hand_verb_target, sel_verb_index, simple_action, verb_card,
++	ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_HAND, ACT_REORDER_JOKERS, ACT_REROLL_BOSS,
++	ACT_SELECT_BLIND, ACT_SKIP_BLIND, MAX_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK,
++	SEL_VERB_USE_CONS, decode_non_select_action, hand_verb_target, sel_verb_index, simple_action,
++	verb_card,
+ };
+ use super::bal_config::{BalConfig, ConfigError};
+ use super::bal_step_info::BalStepInfo;
+@@ -44,6 +45,8 @@ pub struct BalEnv {
+ 	/// The jokers were reordered since the last other action: one reorder
+ 	/// per decision.
+ 	jokers_reordered: bool,
++	/// The hand was reordered since the last action other than a reorder.
++	hand_reordered: bool,
+ 	start: Option<Start>,
+ 	episode_start: Option<i32>,
+ 	core_cache: Option<CoreCtx>,
+@@ -78,6 +81,8 @@ enum Move<'a> {
+ 	Plain(usize),
+ 	/// [`ACT_REORDER_JOKERS`] with the jokers to move to the front.
+ 	ReorderJokers(&'a [usize]),
++	/// [`ACT_REORDER_HAND`] with the hand cards to move to the front.
++	ReorderHand(&'a [usize]),
+ 	/// A selection verb with its cards.
+ 	Select {
+ 		action: usize,
+@@ -85,6 +90,16 @@ enum Move<'a> {
+ 	},
+ }
+ 
++/// The moves `(from, to)` that bring the cards at the positions `order` to the
++/// front, in that order.
++fn moves_to_front(order: &[usize]) -> impl Iterator<Item = (u8, u8)> + '_ {
++	order.iter().enumerate().filter_map(|(k, &picked)| {
++		// Every earlier pick from its right has moved this card one place right.
++		let earlier = order[..k].iter().filter(|&&e| e > picked).count();
++		(picked + earlier != k).then(|| (num::byte(picked + earlier), num::byte(k)))
++	})
++}
++
+ impl BalEnv {
+ 	/// An environment with the options `cfg`. Its game is a placeholder
+ 	/// until the first [`reset`](Self::reset).
+@@ -105,6 +120,7 @@ impl BalEnv {
+ 			steps: 0,
+ 			endless: false,
+ 			jokers_reordered: false,
++			hand_reordered: false,
+ 			start: None,
+ 			episode_start: None,
+ 			core_cache: None,
+@@ -149,6 +165,7 @@ impl BalEnv {
+ 		self.steps = 0;
+ 		self.endless = self.start.is_some() && self.g.run_won() && self.cfg.endless();
+ 		self.jokers_reordered = false;
++		self.hand_reordered = false;
+ 		self.rewards.start(&self.g.areas);
+ 		if let Some(start) = &self.start {
+ 			self.recorder.start_from(&start.point.script);
+@@ -180,6 +197,7 @@ impl BalEnv {
+ 			core: self.core_cache.as_ref(),
+ 			cfg: &self.cfg,
+ 			jokers_reordered: self.jokers_reordered,
++			hand_reordered: self.hand_reordered,
+ 		}
+ 	}
+ 
+@@ -352,6 +370,7 @@ impl BalEnv {
+ 				return;
+ 			}
+ 			self.jokers_reordered = false;
++			self.hand_reordered = false;
+ 			if self.g.flow.state == State::RoundEval && prev_state != State::RoundEval {
+ 				self.rewards
+ 					.blind_beaten(&self.cfg, &self.g.run, self.endless, info);
+@@ -365,7 +384,8 @@ impl BalEnv {
+ 	/// positions in pick order, or joker positions for
+ 	/// [`ACT_REORDER_JOKERS`], each allowed by
+ 	/// [`pick_rule`](Self::pick_rule) after the ones before it. The forced
+-	/// cards are always included and are not listed. Any other action
++	/// cards are always included and are not listed, but for
++	/// [`ACT_REORDER_HAND`], which selects nothing. Any other action
+ 	/// ignores `cards`.
+ 	///
+ 	/// An action that the mask does not allow, or cards that the rule does
+@@ -386,7 +406,7 @@ impl BalEnv {
+ 		};
+ 		let mut order = [0usize; MAX_HAND];
+ 		let mut len = 0;
+-		if a != ACT_REORDER_JOKERS {
++		if a != ACT_REORDER_JOKERS && a != ACT_REORDER_HAND {
+ 			for (i, pc) in self.g.areas.hand.cards.iter().take(MAX_HAND).enumerate() {
+ 				if pc.forced.is_locked() {
+ 					order[len] = i;
+@@ -422,6 +442,8 @@ impl BalEnv {
+ 		let order = &order[..len];
+ 		let mv = if a == ACT_REORDER_JOKERS {
+ 			Move::ReorderJokers(order)
++		} else if a == ACT_REORDER_HAND {
++			Move::ReorderHand(order)
+ 		} else {
+ 			Move::Select {
+ 				action: a,
+@@ -489,19 +511,15 @@ impl BalEnv {
+ 	/// Each move takes one joker from further right, so the other jokers
+ 	/// keep their order behind them.
+ 	fn reorder_jokers(&mut self, order: &[usize]) {
+-		for (k, &picked) in order.iter().enumerate() {
+-			// Every earlier pick from its right has moved this joker one place right.
+-			let from = picked
+-				+ order[..k]
+-					.iter()
+-					.filter(|&&earlier| earlier > picked)
+-					.count();
+-			if from != k {
+-				self.reorder(Action::MoveJoker {
+-					from: num::byte(from),
+-					to: num::byte(k),
+-				});
+-			}
++		for (from, to) in moves_to_front(order) {
++			self.reorder(Action::MoveJoker { from, to });
++		}
++	}
++
++	/// The same for the hand cards at the positions `order`.
++	fn reorder_hand(&mut self, order: &[usize]) {
++		for (from, to) in moves_to_front(order) {
++			self.reorder(Action::MoveHand { from, to });
+ 		}
+ 	}
+ 
+@@ -539,6 +557,11 @@ impl BalEnv {
+ 				self.reorder_jokers(order);
+ 				self.auto_advance(&mut info);
+ 			}
++			Move::ReorderHand(order) => {
++				self.hand_reordered = true;
++				info.reward -= self.cfg.toggle_cost;
++				self.reorder_hand(order);
++			}
+ 			Move::Select { action, selection } => {
+ 				self.step_valid_action(action, Some(selection), &mut info);
+ 			}
+@@ -592,6 +615,7 @@ impl BalEnv {
+ 
+ 		if sim_act.is_some_and(|act| self.exec_action(act)) {
+ 			self.jokers_reordered = false;
++			self.hand_reordered = false;
+ 		} else {
+ 			info.illegal = true;
+ 		}
+diff --git a/sim/src/balatro/legal.rs b/sim/src/balatro/legal.rs
+index 7fbd457..f85d306 100644
+--- a/sim/src/balatro/legal.rs
++++ b/sim/src/balatro/legal.rs
+@@ -3,15 +3,16 @@
+ 
+ use super::action_ids::{
+ 	ACT_BUY, ACT_BUY_USE, ACT_CASH_OUT, ACT_DISCARD, ACT_END_SHOP, ACT_OPEN, ACT_PICK, ACT_PLAY,
+-	ACT_PLAY_HAND, ACT_REDEEM, ACT_REORDER_JOKERS, ACT_REROLL, ACT_REROLL_BOSS, ACT_SELECT_BLIND,
+-	ACT_SELL_CONS, ACT_SELL_JOKER, ACT_SKIP_BLIND, ACT_SKIP_PACK, ACT_USE_CONS, MAX_PICKS,
+-	N_ACTIONS, N_SEL_VERBS, SEL_VERB_PICK, SEL_VERB_REORDER_JOKERS, SEL_VERB_USE_CONS, SPEC_WIDTH,
+-	hand_verb_target, sel_verb_action, verb_card,
++	ACT_PLAY_HAND, ACT_REDEEM, ACT_REORDER_HAND, ACT_REORDER_JOKERS, ACT_REROLL, ACT_REROLL_BOSS,
++	ACT_SELECT_BLIND, ACT_SELL_CONS, ACT_SELL_JOKER, ACT_SKIP_BLIND, ACT_SKIP_PACK, ACT_USE_CONS,
++	MAX_PICKS, N_ACTIONS, N_SEL_VERBS, SEL_VERB_PICK, SEL_VERB_REORDER_HAND,
++	SEL_VERB_REORDER_JOKERS, SEL_VERB_USE_CONS, SPEC_WIDTH, hand_verb_target, sel_verb_action,
++	verb_card,
+ };
+ use super::bal_config::BalConfig;
+ use super::hand_eval::{CoreCtx, HS_ANY, MAX_HAND, N_HANDS, Picks, core_rule};
+ use super::obs::{MAX_BOOST, MAX_CONS, MAX_JOKERS, MAX_PACK, MAX_SHOP, MAX_VOUCH};
+-use super::order_mask::order_may_matter;
++use super::order_mask::{held_order_may_matter, order_may_matter};
+ use super::script::skip_refused;
+ use crate::actions::Action;
+ use crate::card::{AnyCard, Card, CardMask, Kind, PlayingCard};
+@@ -38,6 +39,8 @@ pub(super) struct Legal<'a> {
+ 	pub(super) cfg: &'a BalConfig,
+ 	/// The jokers were reordered since the last other action.
+ 	pub(super) jokers_reordered: bool,
++	/// The hand was reordered since the last action other than a reorder.
++	pub(super) hand_reordered: bool,
+ }
+ 
+ fn needs_target(card: &Card) -> bool {
+@@ -96,6 +99,9 @@ impl Legal<'_> {
+ 				m[ACT_PLAY_HAND + h] = u8::from((av >> h) & 1 != 0);
+ 			}
+ 			m[ACT_DISCARD] = u8::from(nh > 0 && self.g.round.discards_left > 0.0);
++			m[ACT_REORDER_HAND] = u8::from(
++				self.cfg.hand_reorder && !self.hand_reordered && held_order_may_matter(self.g),
++			);
+ 		}
+ 		if st == State::BlindSelect {
+ 			m[ACT_SELECT_BLIND] = 1;
+@@ -237,6 +243,13 @@ impl Legal<'_> {
+ 		}
+ 		let hc = &self.g.areas.hand.cards;
+ 		let nh = hc.len().min(MAX_HAND);
++		if v == SEL_VERB_REORDER_HAND {
++			return Some(SelSpec {
++				lo: 1,
++				hi: nh.min(MAX_PICKS),
++				eligible: CardMask::first(nh).bits(),
++			});
++		}
+ 		let target_card = if (SEL_VERB_USE_CONS..SEL_VERB_PICK + MAX_PACK).contains(&v) {
+ 			Some(verb_card(&self.g.areas, v)?)
+ 		} else {
+diff --git a/sim/src/balatro/mod.rs b/sim/src/balatro/mod.rs
+index c6b96d7..1b9ac0f 100644
+--- a/sim/src/balatro/mod.rs
++++ b/sim/src/balatro/mod.rs
+@@ -1,8 +1,8 @@
+-//! A native implementation of `RLBalatro`'s lean-actions environment: 152
+-//! discrete actions, 32 of them selection verbs that take cards, plays that
+-//! declare their poker hand, steps without a decision taken by the
+-//! environment itself, episodes that start from recorded games, and its
+-//! observation of 8282 floats.
++//! A native implementation of `RLBalatro`'s lean-actions environment, with
++//! one action more, [`ACT_REORDER_HAND`]: 153 discrete actions, 33 of them
++//! selection verbs that take cards, plays that declare their poker hand,
++//! steps without a decision taken by the environment itself, episodes that
++//! start from recorded games, and its observation of 8282 floats.
+ 
+ mod action_ids;
+ mod bal_config;
+diff --git a/sim/src/balatro/order_mask.rs b/sim/src/balatro/order_mask.rs
+index 8bf6d39..eb7bcb2 100644
+--- a/sim/src/balatro/order_mask.rs
++++ b/sim/src/balatro/order_mask.rs
+@@ -16,10 +16,12 @@
+ //! sums are exact in any order, which they are in every game played from a
+ //! new run: far below 2^53. A state made by hand with larger or fractional
+ //! values is outside the rule.
++//!
++//! [`held_order_may_matter`] is the same question about the cards held in hand.
+ 
+ use super::MAX_PICKS;
+ use crate::card::{Card, PlayingCard};
+-use crate::data::{Edition, Enhancement, Joker, Rarity};
++use crate::data::{Edition, Enhancement, Joker, Rank, Rarity};
+ use crate::game::{Game, State};
+ use crate::joker::{BlindAct, Money, Op, OrderRole, Pass, Special, order_role};
+ use crate::num;
+@@ -117,6 +119,43 @@ fn brainstorm_could_copy_at_next_pack(tags: &Tags, jokers: &[Card]) -> bool {
+ 	tags.blind_choice_pending() && has_special(jokers, Special::ActsAtPackOpen)
+ }
+ 
++/// Whether the order of the cards held in hand may change what a play does:
++/// the rule that offers [`ACT_REORDER_HAND`](super::ACT_REORDER_HAND).
++///
++/// The held cards score from left to right. Shoot the Moon and Raised Fist
++/// add to the mult, Baron and Steel cards multiply it, so their order counts
++/// where both can happen; two multiplications by the same 1.5 commute.
++/// Raised Fist also picks the last of the lowest cards, which counts where
++/// two cards of one rank differ in what a play reads of a held card.
++///
++/// Reserved Parking rolls for each card alone, so an order changes its luck
++/// and not its odds.
++///
++/// Like the rule for jokers it errs toward "may matter", and it reads
++/// nothing of a face-down card: one may be any card.
++pub(super) fn held_order_may_matter(g: &Game) -> bool {
++	let (hand, jokers) = (&g.areas.hand.cards, &g.areas.jokers);
++	let owns = |j: Joker| jokers.iter().any(|c| c.core.face_down || joker_of(c) == j);
++	let any = |f: &dyn Fn(&PlayingCard) -> bool| hand.iter().any(|c| c.core.face_down || f(c));
++	let raised = owns(Joker::RaisedFist);
++	let adds = raised || (owns(Joker::ShootTheMoon) && any(&|c| c.has_rank(Rank::Queen)));
++	if hand.len() < 2 || !adds {
++		return false;
++	}
++	let multiplies = any(&|c| c.enhancement == Enhancement::Steel)
++		|| (owns(Joker::Baron) && any(&|c| c.has_rank(Rank::King)));
++	let ties = || {
++		hand.iter().enumerate().any(|(i, a)| {
++			hand[i + 1..].iter().any(|b| {
++				a.core.face_down
++					|| b.core.face_down
++					|| (a.rank == b.rank && (a.core.debuff, a.seal) != (b.core.debuff, b.seal))
++			})
++		})
++	};
++	multiplies || (raised && ties())
++}
++
+ /// The mult operations of one scoring pass.
+ #[derive(Clone, Copy, Default)]
+ struct PassOps {
+diff --git a/sim/tests/reorder_hand.rs b/sim/tests/reorder_hand.rs
+new file mode 100644
+index 0000000..7878e4b
+--- /dev/null
++++ b/sim/tests/reorder_hand.rs
+@@ -0,0 +1,312 @@
++//! The hand reorder of the native environment (`sim::balatro`): it is only
++//! there with `BalConfig::hand_reorder`, it moves the picked cards to the
++//! front, and where it is not offered no order of the held cards changes what
++//! a play scores.
++
++use std::sync::Arc;
++
++use sim::balatro::{
++	ACT_DISCARD, ACT_PLAY, ACT_REORDER_HAND, ACT_REORDER_JOKERS, BalConfig, BalEnv, HS_CTX,
++	N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH, StartPoint, load_starts, sel_verb_index,
++};
++use sim::card::Forced;
++use sim::data::{Back, Enhancement, Joker, Rank, Seal, Suit};
++use sim::inject::Inject;
++use sim::rng::Xorshift;
++use sim::{Action, Game, Stake, canon, num};
++
++const WALK_SEED: u64 = 0x51_7cc1_b727_220a;
++
++fn env_at(game: Game, hand_reorder: bool) -> BalEnv {
++	let mut env = BalEnv::try_new(BalConfig {
++		hand_reorder,
++		record: true,
++		..BalConfig::default()
++	})
++	.expect("the default options with the hand reorder are valid");
++	let start = StartPoint {
++		game,
++		script: String::new(),
++		id: Some(0),
++	};
++	env.set_start(Some(Arc::new(start)), false);
++	env.reset("START");
++	env
++}
++
++/// The action mask and the row of the hand reorder in the selection specs.
++fn allowed(env: &mut BalEnv) -> ([u8; N_ACTIONS], [i32; SPEC_WIDTH]) {
++	let mut obs = vec![0.0; OBS_SIZE];
++	let (mut sel, mut hctx) = ([0.0; SEL_F], [0; HS_CTX]);
++	let (mut mask, mut specs) = ([0; N_ACTIONS], [0; N_SEL_VERBS * SPEC_WIDTH]);
++	env.write_all_obs(&mut obs, &mut sel, &mut mask, &mut specs, &mut hctx);
++	let verb = sel_verb_index(ACT_REORDER_HAND).expect("the hand reorder takes cards");
++	let row = &specs[verb * SPEC_WIDTH..][..SPEC_WIDTH];
++	(mask, row.try_into().expect("a row of the specs"))
++}
++
++fn offered(game: &Game) -> bool {
++	allowed(&mut env_at(game.clone(), true)).0[ACT_REORDER_HAND] != 0
++}
++
++/// A first hand against a blind too big to beat, of the cards `cards` with
++/// their enhancement and seal, and the jokers `jokers`.
++fn hand(jokers: &[Joker], cards: &[(Rank, Enhancement, Option<Seal>)]) -> Game {
++	let mut game = Game::new_run("REORDER", Back::Red, Stake::White);
++	for &joker in jokers {
++		game.inject(Inject::joker(joker));
++	}
++	game.step(Action::SelectBlind)
++		.expect("the first blind can be played");
++	game.blind.chips = 1e12;
++	game.areas.hand.cards.truncate(cards.len());
++	for (card, &(rank, enhancement, seal)) in game.areas.hand.cards.iter_mut().zip(cards) {
++		card.rank = rank;
++		card.suit = Suit::Spades;
++		card.enhancement = enhancement;
++		card.seal = seal;
++	}
++	game
++}
++
++const PLAIN: Enhancement = Enhancement::Base;
++const STEEL: Enhancement = Enhancement::Steel;
++
++/// The chips of playing the card at `card` after moving `front` to the front.
++fn score(game: &Game, front: &[i32], card: usize) -> f64 {
++	let mut env = env_at(game.clone(), true);
++	let id = game.areas.hand.cards[card].core.id;
++	if !front.is_empty() {
++		assert!(!env.step_select(num::id(ACT_REORDER_HAND), front).illegal);
++	}
++	let cards = &env.game().areas.hand.cards;
++	let at = cards
++		.iter()
++		.position(|c| c.core.id == id)
++		.expect("a reorder keeps every card");
++	assert!(!env.step_select(num::id(ACT_PLAY), &[num::id(at)]).illegal);
++	env.game().round.chips
++}
++
++#[test]
++fn queens_moved_before_kings_and_steel_cards_score_more() {
++	use Joker as J;
++	let kings = hand(&[J::ShootTheMoon, J::Baron], &[
++		(Rank::King, PLAIN, None),
++		(Rank::King, PLAIN, None),
++		(Rank::Queen, PLAIN, None),
++		(Rank::Two, PLAIN, None),
++	]);
++	// High Card with a 2: 5 + 2 chips and 1 mult, +13 for the Queen, X1.5 for each King.
++	assert_eq!(
++		score(&kings, &[], 3),
++		(7.0 * (1.0 * 2.25 + 13.0_f64)).floor()
++	);
++	assert_eq!(score(&kings, &[2], 3), (7.0 * (14.0 * 2.25_f64)).floor());
++
++	let steel = hand(&[J::RaisedFist], &[
++		(Rank::Ace, STEEL, None),
++		(Rank::Nine, PLAIN, None),
++		(Rank::Two, PLAIN, None),
++	]);
++	assert!(score(&steel, &[1, 0], 2) > score(&steel, &[], 2));
++}
++
++#[test]
++fn raised_fist_reads_the_last_of_the_lowest_cards() {
++	let game = hand(&[Joker::RaisedFist], &[
++		(Rank::Ace, PLAIN, None),
++		(Rank::Nine, PLAIN, Some(Seal::Red)),
++		(Rank::Nine, PLAIN, None),
++	]);
++	assert!(offered(&game));
++	assert!(score(&game, &[2], 0) > score(&game, &[], 0));
++}
++
++#[test]
++fn it_is_offered_only_where_the_held_order_can_count() {
++	use Joker as J;
++	let court = [
++		(Rank::King, PLAIN, None),
++		(Rank::Queen, PLAIN, None),
++		(Rank::Two, PLAIN, None),
++	];
++	let steel = [(Rank::King, STEEL, None), (Rank::Queen, PLAIN, None)];
++	assert!(offered(&hand(&[J::ShootTheMoon, J::Baron], &court)));
++	assert!(offered(&hand(&[J::ShootTheMoon], &steel)));
++	assert!(offered(&hand(&[J::RaisedFist], &steel)));
++	for jokers in [&[][..], &[J::Baron, J::Mime], &[J::ShootTheMoon], &[
++		J::RaisedFist,
++	]] {
++		assert!(!offered(&hand(jokers, &court)), "{jokers:?}");
++	}
++	assert!(!offered(&hand(&[J::Baron, J::Mime], &steel)));
++	// Nothing tells what a face-down card is.
++	let mut hidden = hand(&[J::ShootTheMoon], &court[..2]);
++	hidden.areas.hand.cards[0].core.face_down = true;
++	let mut other = hidden.clone();
++	other.areas.hand.cards[0].rank = Rank::Two;
++	assert!(offered(&hidden) && offered(&other));
++}
++
++#[test]
++fn without_the_option_the_action_is_never_legal() {
++	let game = hand(&[Joker::ShootTheMoon, Joker::Baron], &[
++		(Rank::King, PLAIN, None),
++		(Rank::Queen, PLAIN, None),
++	]);
++	let mut env = env_at(game, false);
++	let (mask, spec) = allowed(&mut env);
++	assert_eq!((mask[ACT_REORDER_HAND], spec), (0, [0, -1, 0]));
++	assert!(env.step_select(num::id(ACT_REORDER_HAND), &[1]).illegal);
++}
++
++#[test]
++fn it_opens_again_after_another_action_but_not_after_a_joker_reorder() {
++	let queen = (Rank::Queen, PLAIN, None);
++	let mut cards = vec![(Rank::King, PLAIN, None); 4];
++	cards.extend([queen; 4]);
++	let game = hand(&[Joker::ShootTheMoon, Joker::Baron], &cards);
++	let mut env = env_at(game, true);
++	assert_eq!(allowed(&mut env).1, [1, 5, 0xff]);
++	assert!(!env.step_select(num::id(ACT_REORDER_HAND), &[4, 5]).illegal);
++	assert_eq!(allowed(&mut env).0[ACT_REORDER_HAND], 0);
++	assert!(
++		!env.step_select(num::id(ACT_REORDER_JOKERS), &[1, 0])
++			.illegal
++	);
++	let mask = allowed(&mut env).0;
++	assert_eq!((mask[ACT_REORDER_HAND], mask[ACT_REORDER_JOKERS]), (0, 0));
++	assert!(!env.step_select(num::id(ACT_DISCARD), &[7]).illegal);
++	let mask = allowed(&mut env).0;
++	assert_eq!((mask[ACT_REORDER_HAND], mask[ACT_REORDER_JOKERS]), (1, 1));
++}
++
++/// A forced card is part of every selection, but a reorder selects nothing.
++#[test]
++fn a_forced_card_can_be_moved_or_left_where_it_is() {
++	let mut game = hand(&[Joker::ShootTheMoon, Joker::Baron], &[
++		(Rank::King, PLAIN, None),
++		(Rank::King, PLAIN, None),
++		(Rank::Queen, PLAIN, None),
++	]);
++	game.areas.hand.cards[1].forced = Forced::Locked { place: 0 };
++	let ids = |g: &Game| -> Vec<u32> { g.areas.hand.cards.iter().map(|c| c.core.id).collect() };
++	let old = ids(&game);
++	for (picks, want) in [(vec![2], [2, 0, 1]), (vec![1, 2], [1, 2, 0])] {
++		let mut env = env_at(game.clone(), true);
++		assert!(!env.step_select(num::id(ACT_REORDER_HAND), &picks).illegal);
++		assert_eq!(ids(env.game()), want.map(|i| old[i]));
++	}
++}
++
++#[test]
++fn a_recorded_hand_reorder_replays_to_the_same_game() {
++	let mut env = BalEnv::try_new(BalConfig {
++		hand_reorder: true,
++		record: true,
++		..BalConfig::default()
++	})
++	.expect("the options are valid");
++	env.reset("REORDER");
++	assert!(!env.step_select(2, &[]).illegal);
++	let old = env.script().to_owned();
++	// The rule offers no reorder without the jokers, so the moves are recorded by a play.
++	assert!(!env.step_select(num::id(ACT_PLAY), &[4, 1]).illegal);
++	let lines = |s: &str| s.lines().filter(|l| !l.is_empty()).count();
++	assert!(env.script()[old.len()..].starts_with("move_hand"));
++	let point = load_starts(env.script(), &[lines(env.script()) - 1])
++		.expect("the recording replays")
++		.pop()
++		.expect("one start point was asked for");
++	assert_eq!(canon::from_sim(&point.game), canon::from_sim(env.game()));
++}
++
++fn shuffled(n: usize, rng: &mut Xorshift) -> Vec<usize> {
++	let mut order: Vec<usize> = (0..n).collect();
++	for i in (1..n).rev() {
++		order.swap(i, rng.below(i + 1));
++	}
++	order
++}
++
++/// Random hands with the jokers and cards that act on held cards: where the
++/// reorder is not offered, every order of the hand scores and pays the same.
++/// (Reserved Parking is left out: the order only decides which card gets which
++/// roll of the dice, so it changes the luck and not the odds.)
++#[test]
++fn where_it_is_not_offered_no_held_order_changes_a_play() {
++	use Joker as J;
++	const POOL: [Joker; 13] = [
++		J::ShootTheMoon,
++		J::Baron,
++		J::RaisedFist,
++		J::Mime,
++		J::Blueprint,
++		J::Brainstorm,
++		J::Joker,
++		J::Cavendish,
++		J::Photograph,
++		J::Bull,
++		J::Blackboard,
++		J::SteelJoker,
++		J::Smiley,
++	];
++	const RANKS: [Rank; 6] = [
++		Rank::King,
++		Rank::Queen,
++		Rank::Jack,
++		Rank::Nine,
++		Rank::Three,
++		Rank::Two,
++	];
++	let rng = &mut Xorshift::new(WALK_SEED);
++	let (mut hidden, mut useful) = (0, 0);
++	for _ in 0..6_000 {
++		let jokers: Vec<Joker> = (0..=rng.below(3))
++			.map(|_| POOL[rng.below(POOL.len())])
++			.collect();
++		let cards: Vec<_> = (0..3 + rng.below(6))
++			.map(|_| {
++				let enhancement = if rng.chance(0.15) {
++					STEEL
++				} else if rng.chance(0.05) {
++					Enhancement::Stone
++				} else {
++					PLAIN
++				};
++				let seal = rng.chance(0.1).then_some(Seal::Red);
++				(RANKS[rng.below(RANKS.len())], enhancement, seal)
++			})
++			.collect();
++		let mut game = hand(&jokers, &cards);
++		for card in &mut game.areas.hand.cards {
++			card.core.debuff = rng.chance(0.05);
++		}
++		let n = game.areas.hand.cards.len();
++		let played = rng.below(n);
++		let play = |order: &[usize]| {
++			let mut g = game.clone();
++			g.areas.hand.cards = order.iter().map(|&i| game.areas.hand.cards[i]).collect();
++			let at = order
++				.iter()
++				.position(|&i| i == played)
++				.expect("an order holds every card");
++			g.step(Action::Play([at].into_iter().collect()))
++				.expect("a card can be played");
++			(g.round.chips, g.run.dollars)
++		};
++		let want = play(&(0..n).collect::<Vec<_>>());
++		let changed = (0..6).any(|_| play(&shuffled(n, rng)) != want);
++		if offered(&game) {
++			useful += u32::from(changed);
++		} else {
++			hidden += 1;
++			assert!(!changed, "{jokers:?} {cards:?} playing {played}");
++		}
++	}
++	assert!(
++		hidden >= 3_000 && useful >= 300,
++		"{hidden} hidden, {useful} useful"
++	);
++}

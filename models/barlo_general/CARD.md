@@ -1,4 +1,4 @@
-# Barlo General (v2)
+# Barlo (v2)
 
 All 15 decks, Gold Stake generalist. All-decks Gold fine-tune of the upstream
 AnteZero Run95 generalist: 600 updates at fixed lr 1e-5 (512 envs x 64 steps,

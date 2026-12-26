@@ -1,6 +1,6 @@
 """Publish exported Barlo safetensors artifacts and update the signed registry.
 
-The publish flow (PLAN.md §5.4.2):
+The publish flow:
 1. Export ``model.pt`` with ``scripts/export_inference.py`` to
    ``model.safetensors`` + ``model.json``.
 2. Upload both files to Hugging Face in a single commit and capture the commit
@@ -356,6 +356,11 @@ def publish_exported_model(
         format=manifest["format"],
         contract=contract,
     )
+    provenance = manifest.get("provenance")
+    if isinstance(provenance, dict):
+        for key in ("author", "author_url", "source_url", "license", "attribution"):
+            if key not in entry and provenance.get(key):
+                entry[key] = provenance[key]
     update_registry_file(registry_path, model_id, entry)
     registry_bytes = registry_path.read_bytes()
     trusted_comment = f"timestamp:{time.time():.0f}\tfile:{registry_path.name}\tprehashed"

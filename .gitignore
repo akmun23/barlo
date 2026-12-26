@@ -6,6 +6,7 @@ __pycache__/
 .venv/
 .venv-azm/
 *.egg-info/
+uv.lock
 
 # Model weights (live on Hugging Face; see models/registry.json)
 *.pt

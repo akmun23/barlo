@@ -1,6 +1,6 @@
 # Barlo Blue
 
-Blue Deck, Gold Stake. **Same weights as Barlo General (v2)** — the all-decks
+Blue Deck, Gold Stake. **Same weights as Barlo (v2)** — the all-decks
 Gold fine-tune soup (u450-u600) of the upstream Run95 generalist. No separate
 Blue specialist is published. Released 2026-12-22 (supersedes the previous
 Run95-base checkpoint, still retrievable at HF revision

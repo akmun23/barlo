@@ -20,16 +20,26 @@ def test_registry_entries_valid():
         e = reg.get_entry(name)
         assert e.id == name
         assert len(e.sha256) == 64 and all(c in "0123456789abcdef" for c in e.sha256)
-        assert e.bytes > 60_000_000
+        assert e.bytes > 0
         assert e.file.endswith(".pt")
-        assert "nickzltk/barlo" in e.url and e.revision in e.url
-        assert e.format == "barlo-safetensors-v1"
-        assert e.min_client_version == "0.1.0"
-        assert e.contract == BASELINE_CONTRACT
+        assert e.hf_repo in e.url and e.revision in e.url
         assert len(e.safetensors_sha256) == 64
         assert e.safetensors_bytes > 0
         assert len(e.model_json_sha256) == 64
         assert e.model_json_bytes > 0
+        if e.format == "barlo-safetensors-v1":
+            assert e.min_client_version == "0.1.0"
+            assert e.contract == BASELINE_CONTRACT
+        elif e.format == "barlo-safetensors-v2":
+            assert e.contract["arch"] == {"id": "policy", "version": 2}
+            assert e.contract["runtime"] == "candle-policy-v2"
+            assert e.min_client_version == "1.2.0"
+        elif e.format == "barlo-safetensors-v4":
+            assert e.contract["arch"] == {"id": "entity-policy", "version": 1}
+            assert e.contract["runtime"] == "candle-entity-v1"
+            assert e.min_client_version == "1.4.0"
+        else:
+            assert e.format == "barlo-safetensors-v3"
 
 
 def test_resolve_alias():

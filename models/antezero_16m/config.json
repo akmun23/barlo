@@ -1,0 +1,37 @@
+{
+  "name": "AnteZero-16M",
+  "author": "happyPydog",
+  "author_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+  "source_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+  "model_file": "antezero_16m/model.pt",
+  "model_sha256": "66a92e1268f805340c83a4cceb03f7cc7ff6c058d9e4afc74c6ea2d447a5d7e8",
+  "model_bytes": 65796787,
+  "model_config": {
+    "arch": "policy",
+    "d_model": 384,
+    "layers": 8,
+    "heads": 12,
+    "deck_emb": true,
+    "value_bins": 64,
+    "value_range": [
+      -2.0,
+      78.0
+    ]
+  },
+  "contract": {
+    "obs_schema": "barlo-obs-v1",
+    "action_schema": "barlo-actions-v1",
+    "env_schema": "barlo-env-v1",
+    "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+    "arch": {
+      "id": "policy",
+      "version": 2
+    },
+    "runtime": "candle-policy-v2",
+    "state": {
+      "kind": "stateless"
+    },
+    "required_features": [],
+    "optional_features": []
+  }
+}

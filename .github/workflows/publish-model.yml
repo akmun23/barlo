@@ -2,7 +2,7 @@ name: Publish model artifacts
 
 # Export a registered model.pt to model.safetensors + model.json, upload both
 # to HF in one commit, verify the HF tree against locally computed hashes/bytes,
-# update + sign models/registry.json, and open a registry PR (PLAN.md §5.4.2).
+# update + sign models/registry.json, and open a registry PR.
 #
 # Trigger: workflow_dispatch with model_id, or tag `model-<id>-v*` (e.g.
 # `model-barlo-green-v2`). Secrets: HF_TOKEN (HF write), BARLO_REGISTRY_SIGNING_KEY
@@ -15,9 +15,9 @@ on:
         required: true
         type: string
       min_client_version:
-        description: Minimum barlo-client version
+        description: Minimum barlo-client version (default: registry entry min_client_version, else 0.1.0)
         required: false
-        default: "0.1.0"
+        default: ""
         type: string
   push:
     tags: ["model-*-v*"]
@@ -40,7 +40,7 @@ jobs:
         run: |
           missing=0
           if [ -z "$HF_TOKEN" ]; then
-            echo "::error::Repository secret HF_TOKEN is missing or empty. Add a Hugging Face token with write access to nickzltk/barlo (Settings -> Secrets and variables -> Actions -> New repository secret)."
+            echo "::error::Repository secret HF_TOKEN is missing or empty. Add a Hugging Face token with write access to the target model repository (Settings -> Secrets and variables -> Actions -> New repository secret)."
             missing=1
           fi
           if [ -z "$BARLO_REGISTRY_SIGNING_KEY" ]; then
@@ -69,7 +69,17 @@ jobs:
               echo "tag $TAG does not look like model-<id>-v<version>" >&2
               exit 1
             fi
-            MIN_CLIENT_VERSION="0.1.0"
+            MIN_CLIENT_VERSION=""
+          fi
+          if [ -z "$MIN_CLIENT_VERSION" ]; then
+            MIN_CLIENT_VERSION="$(python3 - "$MODEL_ID" <<'PY'
+          import json, sys
+          model_id = sys.argv[1]
+          reg = json.load(open("models/registry.json", encoding="utf-8"))
+          entry = reg["models"].get(model_id, {})
+          print(entry.get("min_client_version") or "0.1.0")
+          PY
+          )"
           fi
           echo "model_id=$MODEL_ID" >> "$GITHUB_OUTPUT"
           echo "min_client_version=$MIN_CLIENT_VERSION" >> "$GITHUB_OUTPUT"

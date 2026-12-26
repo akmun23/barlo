@@ -1,0 +1,14 @@
+{
+  "name": "AnteZero-16M",
+  "author": "happyPydog",
+  "source_url": "https://huggingface.co/happyPydog/AnteZero-16M",
+  "source_revision": "30900a45ddc06c585fd7f5d89e99231ff2ca7219",
+  "evaluation_protocol": "Author-reported; greedy play without search, all 15 decks at Gold Stake, 534 fixed deals per deck (seeds 900000000..900008009), one training seed; panel reused during development.",
+  "final_panel": {
+    "wins": 3604,
+    "games": 8010,
+    "win_rate": 0.44993882646691635,
+    "updates": 20000
+  },
+  "notes": "Independently trained reproduction of AnteZero Large (16,439,137 parameters, 64-bin HL-Gauss value head). Not independently reproduced by Barlo."
+}

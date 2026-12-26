@@ -111,3 +111,80 @@ def test_canonical_refill_fixed_seed_queues(monkeypatch):
     assert all(r["steps"] == r["softlocks_avoided"] for r in rows)
     assert useful == sum(r["steps"] for r in rows)
     assert computed >= useful
+
+
+def test_literal_panel_closes_every_env_on_reset_failure(monkeypatch):
+    import sys
+    import types
+
+    torch = pytest.importorskip("torch")
+    from barlo.eval import _literal_panel
+
+    instances = []
+
+    class Env:
+        def __init__(self, **_):
+            self.closed = False
+            instances.append(self)
+
+        def set_deck(self, *_):
+            pass
+
+        def reset(self, **_):
+            if len(instances) == 2:
+                raise RuntimeError("reset failed")
+            return {}, {}
+
+        def close(self):
+            assert not self.closed
+            self.closed = True
+
+    monkeypatch.setitem(sys.modules, "antezero_agent.env", types.SimpleNamespace(BalatroEnv=Env))
+    with pytest.raises(RuntimeError, match="reset failed"):
+        _literal_panel(None, torch.device("cpu"), {}, "b_red", 8, 32000000, 3, 3, 3)
+    assert len(instances) == 2 and all(e.closed for e in instances)
+
+
+def test_literal_panel_closes_active_envs_if_policy_raises(monkeypatch):
+    import sys
+    import types
+
+    import numpy as np
+    torch = pytest.importorskip("torch")
+    from barlo.eval import _literal_panel
+
+    instances = []
+
+    class Env:
+        obs_buffer = np.zeros(2, dtype=np.float32)
+
+        def __init__(self, **_):
+            self.closed = False
+            instances.append(self)
+
+        def set_deck(self, *_):
+            pass
+
+        def reset(self, **_):
+            return {"selection": np.zeros(1, dtype=np.float32)}, {"action_mask": np.ones(1, dtype=bool)}
+
+        def sel_specs(self):
+            return np.zeros((1, 3), dtype=np.int32)
+
+        def hand_ctx(self):
+            return np.zeros(1, dtype=np.int32)
+
+        def close(self):
+            assert not self.closed
+            self.closed = True
+
+    class Model:
+        pick_cards = None
+
+        def act(self, *_args, **_kwargs):
+            raise RuntimeError("policy failed")
+
+    monkeypatch.setitem(sys.modules, "antezero_agent.env", types.SimpleNamespace(BalatroEnv=Env))
+    with pytest.raises(RuntimeError, match="policy failed"):
+        _literal_panel(Model(), torch.device("cpu"), {}, "b_red", 8, 32000000, 3, 3, 3)
+    assert len(instances) == 3 and all(e.closed for e in instances)

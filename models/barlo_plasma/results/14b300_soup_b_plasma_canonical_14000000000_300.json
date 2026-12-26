@@ -1,5 +1,5 @@
 {
- "model": "/mnt/c/Users/nicho/DTU/barlo-internal/artifacts/az_runs/plasma_last4_soup.pt",
+ "model": "artifacts/az_runs/plasma_last4_soup.pt",
  "deck": "b_plasma",
  "stake": 8,
  "seed_base": 14000000000,
