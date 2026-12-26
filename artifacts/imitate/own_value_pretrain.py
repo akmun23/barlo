@@ -1,57 +1,124 @@
-"""Calibrate a terminal-win critic on own full games without changing the policy."""
+"""Calibrate the current actor's terminal critic on its own complete games.
+
+Readouts are cached by exact actor, source and simulator identity. Source games
+are disjoint across fit, epoch selection and final acceptance. The policy
+weights are copied unchanged; an unqualified critic is never saved.
+"""
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
+import antezero_sim
 import numpy as np
 import torch
 from computed import load_policy, on_device
 from imitate import cool, gpu
+from label_journal import Journal, encode, sha
 from own_terminal_teacher import BASE, Native
 from selfplay_own import add_win_head, forward_dual
 from torch import nn
 
 
-def examples():
-    # Entire runs, not observations, assigned to validation.
+def examples(source, per_game):
     rows = []
-    for line in gzip.open(BASE / "own_harvest_69000.jsonl.gz", "rt"):
-        ep = json.loads(line)
-        if ep["outcome"]["terminated"]:
-            rows.extend(ep["roots"])
+    with gzip.open(source, "rt") as f:
+        for line in f:
+            ep = json.loads(line)
+            if not ep["outcome"]["terminated"] or ep["outcome"]["truncated"] or not ep["roots"]:
+                continue
+            # Equal-weight source games; sample early, middle and late decision roots.
+            roots = ep["roots"]
+            for i in np.linspace(0, len(roots) - 1, min(per_game, len(roots)), dtype=int):
+                rows.append(dict(roots[i], outcome=ep["outcome"]))
     return rows
 
 
+def partition(seed):
+    return int.from_bytes(hashlib.blake2b(str(int(seed)).encode(), digest_size=8).digest(), "little") % 5
+
+
 @torch.no_grad()
-def extract(path, rows):
-    native = Native(rows, 384)
-    dev = torch.device("cuda")
-    data, labels, group = [], [], []
-    cool()
-    with gpu():
-        model, _ = load_policy(path, native.env.groups, str(dev))
-        model = add_win_head(model, path).to(dev).eval()
-        for start in range(0, len(rows), native.n):
-            inds = [i for i in range(start, min(start + native.n, len(rows))) if native.ids[i] >= 0]
-            if not inds:
-                continue
-            active = native.reset([(i, 69_991_000_000) for i in inds], False)
-            on, b, comp = native.input_rows(active)
-            valid = np.array(native.verify(on, inds))
-            obs, sel, _, _, hctx = b
-            x = torch.from_numpy(np.concatenate([obs, sel], 1)).to(dev)
-            _, _, ro = forward_dual(model, x, obs, on_device(dev, comp, hctx))
-            data.append(ro.cpu().numpy()[valid])
-            accepted = [rows[i] for i, ok in zip(inds, valid, strict=True) if ok]
-            labels.extend(float(r["outcome"]["won"]) for r in accepted)
-            group.extend(int(r["seed"]) % 5 == 0 for r in accepted)
-        head = model.terminal_win.cpu()
-    native.close()
-    return torch.from_numpy(np.concatenate(data)), torch.tensor(labels), torch.tensor(group, dtype=torch.bool), head
+def extract(args, rows):
+    wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
+    meta = dict(
+        model=sha(args.start),
+        source=sha(args.source),
+        native=sha(wheel),
+        per_game=args.roots_per_game,
+        device=args.device,
+        slots=args.slots,
+        version=2,
+    )
+    tasks = [(i,) for i in range(len(rows))]
+    journal = Journal(BASE / "own_value_features.sqlite3", "critic-readout", encode(meta))
+    dev = torch.device(args.device)
+    model = None
+    if dev.type == "cuda":
+        cool()
+    try:
+        saved = journal.load(tasks)
+        pending = [i for (i,) in tasks if (i,) not in saved]
+        print(json.dumps(dict(resumed=len(saved), total=len(rows), provenance=meta)), flush=True)
+        if not rows:
+            raise RuntimeError("no complete source games")
+        for start in range(0, len(pending), args.slots):
+            ix = pending[start : start + args.slots]
+            native = Native([rows[i] for i in ix], len(ix))
+            try:
+                reachable = [i for i in range(len(ix)) if native.ids[i] >= 0]
+                values = {(i,): None for i in ix}
+                if not reachable:
+                    journal.write([(i,) for i in ix], values)
+                    saved.update(values)
+                    continue
+                active = native.reset([(i, 69_991_000_000) for i in reachable], False)
+                on, b, comp = native.input_rows(active)
+                valid = native.verify(on, reachable)
+                with gpu() if dev.type == "cuda" else contextlib.nullcontext():
+                    if model is None:
+                        model, _ = load_policy(args.start, native.env.groups, "cpu")
+                        model = add_win_head(model, args.start).eval()
+                    model.to(dev)
+                    obs, sel, _, _, hctx = b
+                    x = torch.from_numpy(np.concatenate([obs, sel], 1)).to(dev)
+                    _, _, ro = forward_dual(model, x, obs, on_device(dev, comp, hctx))
+                    vals = ro.cpu().numpy()
+                    if dev.type == "cuda":
+                        model.to("cpu")
+                        torch.cuda.empty_cache()
+                values.update(
+                    {
+                        (ix[i],): vals[k].tolist() if ok else None
+                        for k, (i, ok) in enumerate(zip(reachable, valid, strict=True))
+                    }
+                )
+                journal.write([(i,) for i in ix], values)
+                saved.update(values)
+                print(json.dumps(dict(completed=len(saved), total=len(rows))), flush=True)
+            finally:
+                native.close()
+        if model is None:
+            native = Native(rows[:1], 1)
+            try:
+                model, _ = load_policy(args.start, native.env.groups, "cpu")
+                model = add_win_head(model, args.start).eval()
+            finally:
+                native.close()
+        valid = [i for (i,) in tasks if saved[i,] is not None]
+        if not valid:
+            raise RuntimeError("no replay-verified critic readouts")
+        x = torch.tensor([saved[i,] for i in valid], dtype=torch.float32)
+        y = torch.tensor([float(rows[i]["outcome"]["won"]) for i in valid])
+        split = torch.tensor([partition(rows[i]["seed"]) for i in valid])
+        return x, y, split, model.terminal_win.cpu(), meta
+    finally:
+        journal.close()
 
 
 def metrics(head, x, y):
@@ -68,47 +135,74 @@ def metrics(head, x, y):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--start", default=str(BASE / "own_curriculum_candidate.pt"))
-    p.add_argument("--out", default=str(BASE / "own_value_pretrained.pt"))
-    p.add_argument("--epochs", type=int, default=20)
+    p.add_argument("--start", default=str(BASE / "b_25_last.pt"))
+    p.add_argument("--out", default=str(BASE / "b25_terminal_calibrated.pt"))
+    p.add_argument("--source", default=str(BASE / "overnight_coverage.jsonl.gz"))
+    p.add_argument("--epochs", type=int, default=15)
+    p.add_argument("--roots-per-game", type=int, default=3)
+    p.add_argument("--slots", type=int, default=128)
+    p.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
     args = p.parse_args()
     torch.manual_seed(174)
     torch.set_num_threads(2)
-    rows = examples()
-    x, y, held, head = extract(args.start, rows)
+    rows = examples(args.source, args.roots_per_game)
+    x, y, split, head, meta = extract(args, rows)
+    tr, va, te = split >= 2, split == 1, split == 0
+    if not all(bool(z.any()) for z in (tr, va, te)):
+        raise RuntimeError("all three source-game partitions must be represented")
+    base_state = {k: v.detach().clone() for k, v in head.state_dict().items()}
+    base_val = metrics(head, x[va], y[va])
+    best = (base_val["nll"], base_state, base_val, 0)
     print(
         json.dumps(
             dict(
                 accepted=len(y),
                 rejected=len(rows) - len(y),
-                train=int((~held).sum()),
-                held=int(held.sum()),
-                baseline=metrics(head, x[held], y[held]),
+                train=int(tr.sum()),
+                val=int(va.sum()),
+                test=int(te.sum()),
+                baseline_val=base_val,
             )
         ),
         flush=True,
     )
     opt = torch.optim.AdamW(head.parameters(), lr=1e-3, weight_decay=0.01)
-    tr = torch.where(~held)[0]
-    best = None
+    ids = torch.where(tr)[0]
     for epoch in range(args.epochs):
-        for j in tr[torch.randperm(len(tr))].split(256):
-            v = nn.functional.binary_cross_entropy_with_logits(head(x[j]).squeeze(-1), y[j])
+        for j in ids[torch.randperm(len(ids))].split(256):
+            loss = nn.functional.binary_cross_entropy_with_logits(head(x[j]).squeeze(-1), y[j])
             opt.zero_grad()
-            v.backward()
+            loss.backward()
             opt.step()
-        m = metrics(head, x[held], y[held])
+        m = metrics(head, x[va], y[va])
         print(json.dumps(dict(epoch=epoch + 1, **m)), flush=True)
-        if best is None or m["nll"] < best[0]:
+        if m["nll"] < best[0]:
             best = (m["nll"], {k: v.detach().clone() for k, v in head.state_dict().items()}, m, epoch + 1)
-    ck = torch.load(args.start, map_location="cpu", weights_only=True)
-    ck["terminal_head"] = best[1]
-    ck["terminal_calibration"] = dict(held_metrics=best[2], epoch=best[3], rows=len(y), split="whole seed%5")
-    dest = Path(args.out)
-    tmp = dest.with_suffix(".tmp")
-    torch.save(ck, tmp)
-    tmp.replace(dest)
-    print(json.dumps(ck["terminal_calibration"]), flush=True)
+    head.load_state_dict(base_state)
+    base_test = metrics(head, x[te], y[te])
+    head.load_state_dict(best[1])
+    test = metrics(head, x[te], y[te])
+    enabled = best[3] > 0 and test["nll"] < base_test["nll"] and test["brier"] < base_test["brier"]
+    report = dict(
+        qualified=enabled,
+        validation=best[2],
+        baseline_validation=base_val,
+        test=test,
+        baseline_test=base_test,
+        epoch=best[3],
+        rows=len(y),
+        split="whole seed hash%5; validation=1; test=0",
+        provenance=meta,
+    )
+    if enabled:
+        ck = torch.load(args.start, map_location="cpu", weights_only=True)
+        ck["terminal_head"] = best[1]
+        ck["terminal_calibration"] = report
+        dest = Path(args.out)
+        tmp = dest.with_suffix(".tmp")
+        torch.save(ck, tmp)
+        tmp.replace(dest)
+    print(json.dumps(report), flush=True)
 
 
 if __name__ == "__main__":

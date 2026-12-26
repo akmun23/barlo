@@ -57,6 +57,29 @@ def draw(m, z):
     return a, pk, logp.index_add(0, r, e)
 
 
+def test_critic_split_does_not_correlate_with_sequential_deck_order():
+    from own_value_pretrain import partition
+
+    for deck in range(15):
+        assert {partition(77_000_000_000 + i) for i in range(deck, 3600, 15)} == set(range(5))
+
+
+def test_terminal_advantages_preserve_long_horizon_and_reset_boundary():
+    from selfplay_own import terminal_advantages
+
+    values = np.full((65, 3), 0.5, np.float32)
+    won = np.zeros((64, 3), np.float32)
+    end = np.zeros((64, 3), bool)
+    won[63, 0] = 1
+    end[63, 0] = end[31, 1] = True
+    values[-1, 2] = 0.8
+    advantage = terminal_advantages(values, won, end)
+    assert np.allclose(advantage[:, 0], 0.5)
+    assert np.allclose(advantage[:32, 1], -0.5)
+    assert np.allclose(advantage[32:, 1], 0.0)
+    assert np.allclose(advantage[:, 2], 0.3)
+
+
 def test_cpu_computed_does_not_mutate_public_fool_feature():
     from computed import COLS, FOOL, GLOB, PLAYS, ROWS
 

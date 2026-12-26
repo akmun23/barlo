@@ -48,6 +48,23 @@ def forward_dual(m, x, obs, c):
     return o, m.terminal_win(ro).squeeze(-1), ro
 
 
+def terminal_advantages(values, won_reward, end):
+    """Undiscounted terminal-return contrast within the current rollout.
+
+    Across a continuing episode the calibrated win probability telescopes to
+    the last prediction; a true terminal contributes its actual win label.
+    Never leak the next episode's reset value across a termination boundary.
+    Timeout segments remain excluded by the caller's validity mask.
+    """
+    out = np.empty_like(won_reward)
+    tail = np.zeros(values.shape[1], np.float32)
+    for t in reversed(range(len(won_reward))):
+        cont = ~end[t]
+        tail = won_reward[t] + cont * (values[t + 1] + tail) - values[t]
+        out[t] = tail
+    return out
+
+
 class Arena:
     def __init__(self, n, steps, seed, start_frac, threads=6, focus_deck=None):
         self.n, self.T = n, steps
@@ -157,13 +174,13 @@ class Arena:
                 )
                 starts[i] = t + 1
             self.start(over)
-        adv, wa = (np.zeros((T, n), np.float32) for _ in range(2))
-        g, wg = np.zeros(n, np.float32), np.zeros(n, np.float32)
+        adv = np.zeros((T, n), np.float32)
+        g = np.zeros(n, np.float32)
         for t in reversed(range(T)):
             cont = ~end[t]
             g = rew[t] + val[t + 1] * cont - val[t] + 0.95 * cont * g
-            wg = won_reward[t] + win_val[t + 1] * cont - win_val[t] + 0.95 * cont * wg
-            adv[t], wa[t] = g, wg
+            adv[t] = g
+        wa = terminal_advantages(win_val, won_reward, end)
 
         # The shaped critic also excludes current-rollout timeout segments from the update.
         def flat(q):
