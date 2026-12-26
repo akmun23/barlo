@@ -28,7 +28,7 @@ from antezero_agent.env import ACTIONS
 from computed import load_policy
 from imitate import cool, gpu
 from label_journal import JOURNAL, encode, sha, task_hash
-from mechanic_terminal_teacher import PREPARED, stage_tasks
+from mechanic_terminal_teacher import PREPARED, check_plan_collisions, stage_tasks
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
 from selfplay_own import add_win_head
@@ -255,8 +255,10 @@ class Provenance:
             self.prepared_cache = {}
         if stem not in self.prepared_cache or self.prepared_cache[stem][0] is not report:
             try:
-                raw = (BASE / f"{stem}.plan.json").read_bytes()
+                path = BASE / f"{stem}.plan.json"
+                raw = path.read_bytes()
                 plan = json.loads(raw)
+                check_plan_collisions(path, [e["root"] for e in plan["roots"]], PREPARED[stem])
                 source = "overnight_coverage.jsonl.gz"
                 if plan.get("source_path", source) != source or plan.get("source_sha") != sha(BASE / source):
                     raise ValueError("prepared source differs")
@@ -274,6 +276,8 @@ class Provenance:
         return "unverified"
 
     def label(self, stem, report, r, actions, values, seeds):
+        if stem == "typed_capacity_targets":
+            return "auxiliary_not_terminal"
         if stem in PREPARED:
             return self.prepared_label(stem, report, r, actions, values, seeds)
         prefix = journal_prefix(stem, report) + ":"

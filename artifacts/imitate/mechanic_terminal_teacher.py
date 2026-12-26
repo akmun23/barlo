@@ -314,6 +314,114 @@ def stage_tasks(arms, stage, count, seed_fn=worlds):
     return [(i, a, w) for i, cs in arms.items() for w in seed_fn(i, stage, count) for a in cs]
 
 
+def validate_typed_auxiliary(path, meta, terminal_rows):
+    """Recognize only the isolated typed-target schema, never terminal labels."""
+    from own_unified_preferences import seed_group, split
+
+    if path.name != "typed_capacity_targets.plan.json" or meta.get("schema") != "typed-target-plan-v1":
+        return False
+    columns = {
+        "schema",
+        "source_path",
+        "source_sha",
+        "wheel_sha",
+        "model_sha",
+        "ranker_sha",
+        "selector_seed",
+        "source_plans",
+        "held_eval_panels",
+        "source_groups",
+        "roots",
+        "arms",
+        "decks",
+        "antes",
+        "phases",
+        "source_splits",
+        "source_result",
+        "plan_roots",
+        "qualified",
+    }
+    # The auxiliary exporter has its own typed_capacity_targets.sqlite3 and
+    # TYPED-WORLD namespace. Any terminal stages/config/evidence are invalid
+    # under this narrowly recognized schema, even if they do not intersect.
+    if set(meta) - columns or meta.get("source_path") != "overnight_coverage.jsonl.gz":
+        raise ValueError("invalid typed auxiliary schema or terminal namespace")
+    if meta.get("source_sha") != sha(path.parent / meta["source_path"]):
+        raise ValueError("typed auxiliary source changed")
+    for key in ("wheel_sha", "model_sha", "ranker_sha"):
+        digest = meta.get(key)
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+            raise ValueError("invalid typed auxiliary identity")
+    linked = {}
+    for stem, digest in meta["source_plans"].items():
+        if Path(stem).name != stem or not stem.endswith(".plan") or stem == path.stem:
+            raise ValueError("invalid typed auxiliary source plan reference")
+        source = path.parent / (stem + ".json")
+        if sha(source) != digest:
+            raise ValueError("typed auxiliary source plan changed")
+        linked[stem] = {
+            (seed_group(e["root"]), str(e["root"]["seed"]), tuple(e["root"]["fingerprint"]))
+            for e in json.loads(source.read_text())["roots"]
+        }
+    groups, seeds, fps = set(), set(), set()
+    counts = collections.Counter()
+    byseed = {str(r["seed"]): seed_group(r) for r in terminal_rows}
+    byfp = {tuple(r["fingerprint"]): seed_group(r) for r in terminal_rows}
+    for e in meta["roots"]:
+        if set(e) != {"root", "actions", "evidence"}:
+            raise ValueError("typed auxiliary cannot contain terminal records")
+        r, evidence = e["root"], e["evidence"]
+        if set(evidence) != {"source_plan", "source_group", "split", "source_outcome"}:
+            raise ValueError("invalid typed auxiliary evidence schema")
+        group, part, seed, fp = seed_group(r), split(r), str(r["seed"]), tuple(r["fingerprint"])
+        if (
+            evidence["source_group"] != group
+            or evidence["split"] != part
+            or group in groups
+            or seed in seeds
+            or fp in fps
+            or len(fp) != 2
+            or byseed.get(seed, group) != group
+            or byfp.get(fp, group) != group
+        ):
+            raise ValueError("typed auxiliary seed-group/split identity mismatch")
+        origin = evidence["source_plan"]
+        if origin is not None and (origin not in linked or (group, seed, fp) not in linked[origin]):
+            raise ValueError("typed auxiliary source root changed")
+        groups.add(group)
+        seeds.add(seed)
+        fps.add(fp)
+        counts[part] += 1
+    if not groups or meta.get("source_groups") != len(groups) or meta.get("source_splits") != dict(counts):
+        raise ValueError("typed auxiliary group support mismatch")
+    return True
+
+
+def check_plan_collisions(path, rows, stages):
+    from own_unified_preferences import seed_group
+
+    seed_ids = {str(r["seed"]) for r in rows}
+    fingerprints = {tuple(r["fingerprint"]) for r in rows}
+    groups = {seed_group(r) for r in rows}
+    for other in path.parent.glob("*.plan.json"):
+        if other == path:
+            continue
+        meta = json.loads(other.read_text())
+        reserved = meta.get("stages", meta.get("config", {}).get("stages", ()))
+        if isinstance(reserved, (list, tuple)) and set(stages).intersection(reserved):
+            raise ValueError(f"world namespace collision with {other.name}")
+        if validate_typed_auxiliary(other, meta, rows):
+            continue
+        for entry in meta.get("roots", []):
+            root = entry.get("root", entry)
+            if (
+                str(root.get("seed")) in seed_ids
+                or tuple(root.get("fingerprint", ())) in fingerprints
+                or ("script" in root and seed_group(root) in groups)
+            ):
+                raise ValueError(f"root identity collision with {other.name}")
+
+
 def prepared_plan(stem, args):
     if stem not in PREPARED:
         raise ValueError(f"unknown prepared curriculum {stem}")
@@ -337,19 +445,7 @@ def prepared_plan(stem, args):
         if plan.get(key) != sha(file):
             raise ValueError(f"prepared plan has absent or changed {key}")
     rows = [r["root"] for r in plan["roots"]]
-    seed_ids = {r["seed"] for r in rows}
-    fingerprints = {tuple(r["fingerprint"]) for r in rows}
-    for other in BASE.glob("*.plan.json"):
-        if other == path:
-            continue
-        meta = json.loads(other.read_text())
-        reserved = meta.get("stages", meta.get("config", {}).get("stages", ()))
-        if isinstance(reserved, (list, tuple)) and set(stages).intersection(reserved):
-            raise ValueError(f"world namespace collision with {other.name}")
-        for entry in meta.get("roots", []):
-            root = entry.get("root", entry)
-            if root.get("seed") in seed_ids or tuple(root.get("fingerprint", ())) in fingerprints:
-                raise ValueError(f"root identity collision with {other.name}")
+    check_plan_collisions(path, rows, stages)
     arms = {i: [macro(*a) for a in r["actions"]] for i, r in enumerate(plan["roots"])}
     if (
         not rows

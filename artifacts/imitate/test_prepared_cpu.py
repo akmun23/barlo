@@ -168,3 +168,55 @@ def test_strict_prepared_receipt_mode_and_tamper(mode, tmp_path, monkeypatch):
     other = "cuda-bf16" if mode == "cpu-fp32" else "cpu-fp32"
     p.runs[1] = (name, dict(meta, version=version.replace(mode, other)))
     assert not p.prepared(stem, report, plan, digest)
+
+
+def test_typed_auxiliary_overlap_requires_exact_canonical_split(tmp_path):
+    source = tmp_path / "overnight_coverage.jsonl.gz"
+    source.write_bytes(b"fixture")
+    terminal_path = tmp_path / "last_blind_rescue_teacher.plan.json"
+    root = dict(deck="b_red", seed=1, script="seed X", fingerprint=[1, 2])
+    terminal_path.write_text(json.dumps({"roots": [{"root": root}], "stages": [8430, 8431]}))
+    typed_path = tmp_path / "typed_capacity_targets.plan.json"
+    part = trainer.split(root)
+    evidence = dict(
+        source_plan=terminal_path.stem,
+        source_group=trainer.seed_group(root),
+        split=part,
+        source_outcome="loss",
+    )
+    aux = dict(
+        schema="typed-target-plan-v1",
+        source_path=source.name,
+        source_sha=journal.sha(source),
+        model_sha="a" * 64,
+        wheel_sha="b" * 64,
+        ranker_sha="c" * 64,
+        source_plans={terminal_path.stem: journal.sha(terminal_path)},
+        source_groups=1,
+        source_splits={part: 1},
+        roots=[dict(root=root, actions=[[0, []]], evidence=evidence)],
+    )
+    typed_path.write_text(json.dumps(aux))
+    teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
+    # Exact same seed is allowed ONLY for this verified auxiliary modality.
+    clone = tmp_path / "some_other_terminal.plan.json"
+    clone.write_text(json.dumps({"roots": [{"root": dict(root, seed=2, fingerprint=[4, 5])}]}))
+    with pytest.raises(ValueError, match="root identity collision"):
+        teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
+    clone.unlink()
+    aux["roots"][0]["evidence"]["split"] = "test" if part != "test" else "train"
+    typed_path.write_text(json.dumps(aux))
+    with pytest.raises(ValueError, match="split identity mismatch"):
+        teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
+    evidence["split"] = part
+    aux["stages"] = [9990, 9991]  # terminal namespace must be absent, even disjoint
+    typed_path.write_text(json.dumps(aux))
+    with pytest.raises(ValueError, match="schema or terminal namespace"):
+        teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
+    del aux["stages"]
+    evidence["source_group"] = "wrong"
+    typed_path.write_text(json.dumps(aux))
+    with pytest.raises(ValueError, match="split identity mismatch"):
+        teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
+    proof = trainer.Provenance.__new__(trainer.Provenance)
+    assert proof.label("typed_capacity_targets", {}, {}, [], [], []) == "auxiliary_not_terminal"
