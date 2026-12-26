@@ -544,14 +544,19 @@ def test_refill_scheduler_matches_fixed_task_identity_trace_and_outcomes(monkeyp
     import numpy as np
     import own_terminal_teacher as teacher_native
 
-    def fixture():
+    def fixture(cold=True):
         n = teacher_native.Native.__new__(teacher_native.Native)
         n.n = 2
         n.rows = [{"deck": "b_red"}]
         n.buf = (np.zeros((2, 1)), np.zeros((2, 1)), np.ones((2, 4), bool), np.zeros((2, 1)), np.zeros((2, 1)))
         n.public_computed = {0: (np.array([1.0]),)}
         seed, turn = np.zeros(2, int), np.zeros(2, int)
-        n.computed = SimpleNamespace(rows=lambda _, on: (np.where(seed[on, None] == 5, 2.0, 1.0),))
+        # Deliberately hidden-dependent synthetic preview: a warm state-only
+        # cache masks the seed-dependent change, a cold reset reveals it.
+        cache = {}
+        def computed(_, on):
+            return (np.asarray([[cache.setdefault(int(j), 2.0 if seed[j] == 5 else 1.0)] for j in on]),)
+        n.computed = SimpleNamespace(rows=computed)
         calls = []
 
         def reset(requests, reseed, lanes=None):
@@ -560,6 +565,8 @@ def test_refill_scheduler_matches_fixed_task_identity_trace_and_outcomes(monkeyp
             mask = np.zeros(2, np.uint8)
             for k, (_, s) in zip(lanes, requests, strict=True):
                 seed[k], turn[k], mask[k] = s, 0, 1
+                if cold:
+                    cache.pop(k, None)
             return mask
 
         def step(act, picks, active, *_):
@@ -591,6 +598,13 @@ def test_refill_scheduler_matches_fixed_task_identity_trace_and_outcomes(monkeyp
     assert old == new and a == b and len(refill_steps) < len(fixed_steps)
     assert new[tasks[3]] is None and new[tasks[5]] is None and new[tasks[6]] is None
     assert tasks[6] not in b and tasks[7] not in b and all(x[0] == (0, (3, 0)) for x in b.values())
+    # The intentionally wrong warm-reset fixture demonstrates why a same-lane
+    # cache is not proof of hidden invariance: it accepts the known bad world.
+    warm, _ = fixture(cold=False)
+    warm_trace = collections.defaultdict(list)
+    c = warm.grade(None, "cpu", tasks, trace=lambda t, x, p: warm_trace[t].append((x, p)))
+    assert c[tasks[7]] is not None and tasks[7] in warm_trace
+    assert old[tasks[7]] is None and tasks[7] not in a
     with pytest.raises(ValueError, match="invalid refill"):
         refill.grade_refill(None, "cpu", tasks + tasks[:1])
 
