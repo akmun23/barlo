@@ -85,3 +85,84 @@ def test_joint_four_fingers_hands_and_native_planet_delta():
     v = g.clone()
     v.resample_hidden("PUBLICTEST")
     np.testing.assert_array_equal(structure_vector(g), structure_vector(v))
+
+
+def test_typed_auxiliary_omits_unknown_scores_and_invalid_panels():
+    import torch
+    from strategic_capacity import TypedCapacityHead, typed_loss, typed_targets
+
+    v = np.zeros((3, 63), np.float32)
+    v[:, 0] = [1, 0.5, 1]
+    v[2, 3:8] = [0.5, 2, 1, 0, 0.25]
+    t, m = typed_targets(v)
+    assert m[0, :, 0].all() and not m[0, :, 1].any() and not m[1].any() and m[2, 0].all()
+    target, mask = torch.tensor(t), torch.tensor(m)
+    target[~mask] = float("nan")
+    pred = torch.zeros_like(target, requires_grad=True)
+    typed_loss(pred, target, mask).backward()
+    assert torch.isfinite(pred.grad).all() and not pred.grad[~mask].any() and pred.grad[0, 0, 0] != 0
+    torch.manual_seed(42)
+    head = TypedCapacityHead(8, 2)
+    readout, target_slot, cards = torch.randn(1, 8), torch.randn(1, 8), torch.randn(1, 5, 8)
+    present = torch.tensor([[True, True, False, False, False]])
+    a = head(readout, target_slot, cards, torch.tensor([0]), present)
+    b = head(readout, target_slot, cards[:, [1, 0, 2, 3, 4]], torch.tensor([0]), present)
+    assert a.shape == (1, 12, 5) and not torch.equal(a, b)
+
+
+def test_typed_export_preserves_missing_order_and_rejects_hidden_leak(tmp_path, monkeypatch):
+    import json
+
+    import strategic_capacity as s
+    from antezero_agent.env import ACTIONS
+    from label_journal import sha
+
+    source = tmp_path / "overnight_coverage.jsonl.gz"
+    source.write_bytes(b"own source fixture")
+    root = dict(deck="b_red", seed=1, script="seed SAME deck b_red stake 8", fingerprint=[1, 2])
+    actions = [[ACTIONS.index("END_SHOP"), []], [ACTIONS.index("BUY_0"), []], [ACTIONS.index("USE_CONS_0"), [1, 0]]]
+    path = tmp_path / "plan.json"
+    path.write_text(
+        json.dumps(
+            dict(
+                source_sha=sha(source),
+                model_sha="model",
+                ranker_sha="ranker",
+                wheel_sha="wheel",
+                roots=[dict(root=root, actions=actions)],
+            )
+        )
+    )
+
+    class Fake:
+        core = None
+        n = 1
+        rows = [root]
+        change = False
+
+        def __init__(self):
+            self.core = self
+
+        def reset(self, rs, redeal):
+            self.redeal = redeal
+            return np.ones(len(rs), np.uint8)
+
+        def verify(self, on, ids):
+            return [True] * len(ids)
+
+        def typed_previews(self, on, seqs, worlds):
+            assert worlds == 24 and len(seqs[0]) == 2
+            x = [1.0, 4.0, 2.0] + [0.0] * 60
+            if self.change and self.redeal:
+                x[3] = 0.25
+            return [[x[:] for _ in cs] for cs in seqs]
+
+    monkeypatch.setattr(s, "BASE", tmp_path)
+    monkeypatch.setattr(s, "actor_check", lambda _, d: {(i, a) for i, cs in d.items() for a in cs})
+    fake = Fake()
+    result = s.typed_records(fake, path)
+    assert [r["status"] for r in result["records"]] == ["valid", "valid", "unsupported_or_illegal_macro"]
+    assert result["records"][-1]["values"] is None and result["plan_sha"] == sha(path)
+    fake.change = True
+    with pytest.raises(RuntimeError, match="hidden"):
+        s.typed_records(fake, path)

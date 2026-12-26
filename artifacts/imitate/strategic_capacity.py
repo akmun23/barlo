@@ -19,7 +19,9 @@ from pathlib import Path
 import numpy as np
 import torch
 from antezero_agent.env import ACTIONS, DECKS
-from computed import load_policy
+from computed import forward, load_policy, on_device
+from label_journal import sha
+from mechanic_terminal_teacher import actor_check
 from opus_strategic_ranker import (
     ANTE,
     BLIND_SELECT,
@@ -33,6 +35,8 @@ from opus_strategic_ranker import (
 )
 from own_terminal_teacher import BASE, MODEL, Native
 from skip_capacity_ranker import BUDGET_NAMES, TAG_NAMES, key, tag_columns
+from torch import nn
+from train_blind_preferences import macro
 
 PLAIN = {
     "SELECT_BLIND": "select",
@@ -65,6 +69,186 @@ def plan(action):
             if i.isdigit():
                 return [f"{native} {i}" + (" 0" if mask else "")]
     return None
+
+
+# Offline typed preview target only. The actor never runs a native typed
+# simulation at inference, and these weights never enter its state_dict.
+TYPED_HANDS, TYPED_COLS, TYPED_WORLDS = 12, 5, 24
+
+
+def typed_targets(values):
+    """Observed zeros are evidence; invalid worlds and absent conditional scores are not."""
+    v = np.asarray(values, dtype=np.float32)
+    if v.ndim != 2 or v.shape[1] != 3 + TYPED_HANDS * TYPED_COLS or not np.isfinite(v).all():
+        raise ValueError("bad native typed capacity shape or nonfinite value")
+    raw = v[:, 3:].reshape(-1, TYPED_HANDS, TYPED_COLS).copy()
+    if (v[:, 0] < 0).any() or (v[:, 0] > 1).any() or (v[:, 1:] < 0).any():
+        raise ValueError("invalid capacity values")
+    if (raw[..., 0] > 1).any() or (raw[..., 4] > raw[..., 0] + 1e-6).any():
+        raise ValueError("clear probability exceeds available hand probability")
+    # Partial samples can be selection-biased (e.g. unknown face-down hands),
+    # so train only complete valid panels; zero score for an unavailable type
+    # remains a real unconditional observation, unlike its conditional mean.
+    mask = np.broadcast_to(v[:, 0, None, None] == 1, raw.shape).copy()
+    mask[..., 1] &= raw[..., 0] > 0
+    raw[..., 1:4] = np.log1p(raw[..., 1:4])
+    return raw, mask
+
+
+class TypedCapacityHead(nn.Module):
+    """Small training-only auxiliary head conditioned on a public candidate.
+
+    Shared contextual readout and action-target token, a candidate verb/slot
+    embedding and five ordered selected-card projections. No separate actor
+    checkpoint format, inference head, or native calls at deployment.
+    """
+
+    def __init__(self, d, n_actions):
+        super().__init__()
+        self.action = nn.Embedding(n_actions, 32)
+        self.pick = nn.Linear(d, 32)
+        self.net = nn.Sequential(
+            nn.Linear(2 * d + 32 + 5 * 33, 128), nn.GELU(), nn.Linear(128, TYPED_HANDS * TYPED_COLS)
+        )
+
+    def forward(self, readout, target, cards, act, present):
+        p = self.pick(cards.float()) * present[..., None]
+        x = torch.cat((readout.float(), target.float(), self.action(act), p.flatten(1), present.float()), 1)
+        return self.net(x).reshape(-1, TYPED_HANDS, TYPED_COLS)
+
+
+def typed_predictions(model, head, dev, inp, root_ids, actions, picks):
+    """One shared encoder pass per distinct public root, then flattened candidate heads.
+
+    ``inp`` follows train_blind_preferences.pack; root_ids indexes those rows.
+    The actor must already have validated all candidate macros.
+    """
+
+    def to(q):
+        return torch.as_tensor(np.ascontiguousarray(q), device=dev)
+
+    x = to(inp[0])
+    c = on_device(dev, inp[4:], inp[3])
+    captured = []
+    hook = model.verb_head.register_forward_pre_hook(lambda _, args: captured.append(args[0]))
+    try:
+        o = forward(model, x, inp[0], c, amp=False)
+    finally:
+        hook.remove()
+    if len(captured) != 1:
+        raise RuntimeError("typed auxiliary expected exactly one shared encoder")
+    h = captured[0]
+    r, a, p = to(root_ids).long(), to(actions).long(), to(picks).long()
+    # Same stable packed ordering as policy._rows: global/readout rows first,
+    # then present actor card rows. Action tokens never refer to tags/deck tail.
+    original = model.atok[a]
+    slot = (original - 4).clamp(min=0)
+    cm = (
+        x[:, model.card_off : model.card_off + model.card_rows * model.cf].reshape(len(x), model.card_rows, model.cf)[
+            ..., 0
+        ]
+        > 0
+    )
+    if ((original >= 4) & ~cm[r, slot]).any():
+        raise ValueError("typed auxiliary candidate targets an absent public slot")
+    at = torch.where(original < 4, original, 3 + cm.long().cumsum(1)[r, slot])
+    cards = o[2][r[:, None], p.clamp(min=0)]
+    joker_order = model.sel_vmap[a] == model.sel_verb_reorder_jokers
+    if (joker_order[:, None] & (p >= o[5].shape[1])).any():
+        raise ValueError("typed auxiliary Joker order exceeds visible selection")
+    joker_cards = o[5][r[:, None], p.clamp(min=0, max=o[5].shape[1] - 1)]
+    cards = torch.where(joker_order[:, None, None], joker_cards, cards)
+    return head(h[r, 0], h[r, at], cards, a, p >= 0)
+
+
+def typed_loss(prediction, target, mask):
+    """Masked BCE for probabilities; robust log-score regression for magnitudes."""
+    if prediction.shape != target.shape or mask.shape != target.shape:
+        raise ValueError("typed auxiliary target shape mismatch")
+    losses = []
+    for i in range(TYPED_COLS):
+        keep = mask[..., i]
+        p, t = prediction[..., i][keep], target[..., i][keep]
+        if p.numel():
+            objective = nn.functional.binary_cross_entropy_with_logits if i in (0, 4) else nn.functional.smooth_l1_loss
+            losses.append(objective(p, t))
+    # Empty panels do not create an auxiliary objective or NaN gradient.
+    return torch.stack(losses).mean() if losses else prediction[mask].sum()
+
+
+def typed_records(native, plan_path):
+    """Export paired native features separately from the terminal preference labels.
+
+    Only direct no-pick actor macros have an unambiguous action-code adapter.
+    Ordered picks (including Death) must use a later native macro API, never a
+    guessed bitmask. Missing macros and invalid worlds stay explicit in records.
+    The caller writes this returned object to a separate ignored research file.
+    """
+    if not hasattr(native.core, "typed_previews"):
+        raise RuntimeError("typed records require an isolated typed-capacity wheel")
+    raw = plan_path.read_bytes()
+    manifest = json.loads(raw)
+    source = manifest.get("source_path", "overnight_coverage.jsonl.gz")
+    if Path(source).name != source or manifest.get("source_sha") != sha(BASE / source):
+        raise ValueError("typed export requires exact source harvest")
+    rows = [e["root"] for e in manifest["roots"]]
+    if rows != native.rows:
+        raise ValueError("typed export requires exact immutable plan roots")
+    arms = {i: [macro(*a) for a in e["actions"]] for i, e in enumerate(manifest["roots"])}
+    direct = {i: [a for a in cs if not a[1] and plan(a[0]) is not None] for i, cs in arms.items()}
+    legal = actor_check(native, direct)
+    records = []
+    for start in range(0, len(rows), native.n):
+        ids = list(range(start, min(start + native.n, len(rows))))
+        proposals = [[a for a in direct[i] if (i, a) in legal] for i in ids]
+        seqs = [[plan(a[0]) for a in cs] for cs in proposals]
+        # Same exact actor fingerprints, two different source hidden states;
+        # typed preview itself uses the same fixed independent public worlds.
+        first = None
+        for seed, redeal in ((0, False), (73_997_413_001, True)):
+            live = native.reset([(i, seed) for i in ids], redeal)
+            on = np.flatnonzero(live)
+            if not all(native.verify(on, ids)):
+                raise RuntimeError("typed target public root replay mismatch")
+            result = native.core.typed_previews(on.tolist(), seqs, TYPED_WORLDS)
+            if first is None:
+                first = result
+            elif first != result:
+                raise RuntimeError("typed target changed with source hidden state")
+        for i, cs, values in zip(ids, proposals, first, strict=True):
+            if values:
+                typed_targets(values)  # shape and numeric validation
+            available = dict(zip(cs, values, strict=True))
+            for a in arms[i]:
+                v = available.get(a)
+                records.append(
+                    dict(
+                        root_index=i,
+                        deck=rows[i]["deck"],
+                        seed=rows[i]["seed"],
+                        fingerprint=rows[i]["fingerprint"],
+                        action=a,
+                        plan=plan(a[0]) if a in available else None,
+                        values=v,
+                        status="valid"
+                        if v is not None and v[0] == 1
+                        else "invalid_worlds"
+                        if v is not None
+                        else "unsupported_or_illegal_macro",
+                    )
+                )
+    return dict(
+        schema="typed-capacity-v1",
+        plan_sha=hashlib.sha256(raw).hexdigest(),
+        source_sha=manifest["source_sha"],
+        plan_model=manifest["model_sha"],
+        plan_ranker=manifest["ranker_sha"],
+        plan_native=manifest["wheel_sha"],
+        target_native=sha(next(Path(__import__("antezero_sim").__file__).parent.glob("*.so"))),
+        worlds=TYPED_WORLDS,
+        world_namespace=f"TYPED-WORLD-0..{TYPED_WORLDS - 1}",
+        records=records,
+    )
 
 
 BASE_NAMES = ["capacity " + n for n in BUDGET_NAMES]
