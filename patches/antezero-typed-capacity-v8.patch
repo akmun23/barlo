@@ -1,0 +1,164 @@
+--- a/sim/src/obs/budget_preview.rs
++++ b/sim/src/obs/budget_preview.rs
+@@ -236,3 +236,119 @@
+ 	}
+ 	out
+ }
++
++/// Three public resource columns followed by five columns for each native
++/// HandType::ALL: availability, conditional score/need, unconditional score/need
++/// (zero when absent), lower sample decile, one-hand clear. Not sequential clear.
++pub const TYPED_CAPACITY_COLUMNS: usize = 3 + 5 * HandType::ALL.len();
++
++// Exact enumeration of a visible small hand in one independently reseeded
++// chance world. The native scorer supplies uncapped scores and hand type.
++// A prohibited type is unavailable; larger or concealed hands are invalid.
++fn typed_scores(g: &Game) -> Option<[Option<f64>; HandType::ALL.len()]> {
++	if g.flow.phase != Phase::Round
++		|| g.is_terminal()
++		|| g.areas.hand.cards.len() > 10
++		|| super::hidden_scoring_state(&g.areas)
++	{
++		return None;
++	}
++	let mut actions = Vec::new();
++	g.legal_actions(&mut actions);
++	let flags = g.areas.eval_flags();
++	let mut scratch = crate::game::Scratch::default();
++	let mut best = [None; HandType::ALL.len()];
++	for action in actions {
++		let Action::Play(mask) = action else { continue };
++		let Some((hand, _)) =
++			super::candidates::rough_score(&g.areas, &g.blind, &g.hands, mask, flags).core
++		else {
++			continue;
++		};
++		let score = scratch.copy(g, &g.rng).preview_play(mask).ok()?;
++		let at = &mut best[hand.index()];
++		*at = Some(at.map_or(score, |old: f64| old.max(score)));
++	}
++	Some(best)
++}
++
++/// First-hand type capacity after a supplied observed legal action sequence.
++/// Common independent hypothetical draws/RNG per action. A sample is exact over
++/// every legal play in its visible hand for that RNG, not an expectation over
++/// chance or sequential hand consumption (see budget_preview for the latter).
++#[must_use]
++pub fn typed_capacity(g: &Game, plan: &[Action], worlds: usize) -> [f32; TYPED_CAPACITY_COLUMNS] {
++	let mut out = [0.0; TYPED_CAPACITY_COLUMNS];
++	if worlds == 0 {
++		return out;
++	}
++	let mut samples = Vec::with_capacity(worlds);
++	for seed in 0..worlds {
++		let mut v = g.clone();
++		v.resample_hidden(&format!("TYPED-WORLD-{seed}"));
++		if plan.iter().any(|&a| v.step_observed(a).is_err()) || !enter_round(&mut v) {
++			continue;
++		}
++		let Some(scores) = typed_scores(&v) else {
++			continue;
++		};
++		let need = (v.blind.chips - v.round.chips).max(1.0);
++		samples.push((
++			v.round.hands_left,
++			v.round.discards_left,
++			scores.map(|x| x.map(|y| y / need)),
++		));
++	}
++	if samples.is_empty() {
++		return out;
++	}
++	let n = samples.len() as f64;
++	let f = |x: f64| crate::num::feat(x.clamp(0.0, 1.0e6));
++	out[0] = f(n / worlds as f64);
++	out[1] = f(samples.iter().map(|x| x.0).sum::<f64>() / n);
++	out[2] = f(samples.iter().map(|x| x.1).sum::<f64>() / n);
++	for h in HandType::ALL {
++		let q = h.index();
++		let available = samples.iter().filter_map(|x| x.2[q]).collect::<Vec<_>>();
++		let mut ratios = samples
++			.iter()
++			.map(|x| x.2[q].unwrap_or(0.0))
++			.collect::<Vec<_>>();
++		ratios.sort_by(f64::total_cmp);
++		let total = available.iter().sum::<f64>();
++		let offset = 3 + 5 * q;
++		out[offset..offset + 5].copy_from_slice(&[
++			f(available.len() as f64 / n),
++			f(total / available.len().max(1) as f64),
++			f(total / n),
++			f(ratios[(ratios.len() - 1) / 10]),
++			f(available.iter().filter(|&&s| s >= 1.0).count() as f64 / n),
++		]);
++	}
++	out
++}
++
++#[cfg(test)]
++mod typed_tests {
++	use super::*;
++	use crate::Stake;
++	use crate::data::Back;
++
++	#[test]
++	fn typed_visible_legality_resources_and_redeal() {
++		let g = Game::new_run("TYPED1", Back::Black, Stake::Gold);
++		let a = typed_capacity(&g, &[Action::SelectBlind], 2);
++		assert_eq!(a[0], 1.0);
++		assert_eq!(a[1], 3.0);
++		assert!(a[3 + 5 * HandType::HighCard.index()] > 0.0);
++		assert!(a[3 + 5 * HandType::FlushFive.index()] == 0.0);
++		let mut other = g.clone();
++		other.resample_hidden("TYPED-other-real-world");
++		assert_eq!(a, typed_capacity(&other, &[Action::SelectBlind], 2));
++		assert_eq!(typed_capacity(&g, &[Action::CashOut], 2)[0], 0.0);
++		assert_eq!(typed_capacity(&g, &[], 0)[0], 0.0);
++		for r in a[3..].chunks_exact(5) {
++			assert!(r[0] <= 1.0 && r[4] <= r[0] && r[2] <= r[1] + 1e-5);
++		}
++	}
++}
+--- a/sim/src/obs/mod.rs
++++ b/sim/src/obs/mod.rs
+@@ -23,7 +23,10 @@
+ mod tokens;
+ mod zone;
+ 
+-pub use budget_preview::{BUDGET_COLUMNS, TAG_CONTEXT_COLUMNS, budget_preview, public_tag_context};
++pub use budget_preview::{
++	BUDGET_COLUMNS, TAG_CONTEXT_COLUMNS, TYPED_CAPACITY_COLUMNS, budget_preview,
++	public_tag_context, typed_capacity,
++};
+ pub use build_preview::{
+ 	BuildPreview, Capacity, ItemPreview, PREVIEW_CACHE, PREVIEW_HANDS, PREVIEW_ITEM_HANDS,
+ 	PREVIEW_LOG_MAX, PREVIEW_RATIO_MAX, best_play, build_preview, capacity, virtual_round,
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -287,6 +287,25 @@
+ 			}).collect()
+ 		})))
+ 	}
++	/// Research-only per-hand-type first-hand capacity of candidate action sequences, per active
++	/// lane. No game state is exported. Each sequence uses the same independent
++	/// hypothetical futures, and the actual simulator scores every legal play in supported visible hands.
++	fn typed_previews(
++		&self, py: Python<'_>, lanes: Vec<usize>, plans: Vec<Vec<Vec<String>>>, worlds: usize,
++	) -> PyResult<Vec<Vec<Vec<f32>>>> {
++		if lanes.len() != plans.len() || worlds == 0 || lanes.iter().any(|&i| i >= self.envs.len()) {
++			return Err(PyValueError::new_err("invalid typed preview lanes or worlds"));
++		}
++		let plans = plans.into_iter().map(|p| p.into_iter().map(|seq| {
++			seq.into_iter().map(|s| s.parse::<sim::actions::Action>()
++				.map_err(|e| PyValueError::new_err(e.to_string()))).collect::<PyResult<Vec<_>>>()
++		}).collect::<PyResult<Vec<_>>>()).collect::<PyResult<Vec<_>>>()?;
++		Ok(py.detach(|| self.pool.install(|| {
++			lanes.par_iter().zip(&plans).map(|(&i, p)| {
++				p.iter().map(|seq| sim::obs::typed_capacity(self.envs[i].game(), seq, worlds).to_vec()).collect()
++			}).collect()
++		})))
++	}
+ 	/// Computed inputs of the envs with `active` != 0 (the other rows are left as they are): float32 `glob`
+ 	/// (n, 34) and `items` (n, 78, 4), int32 `plays` (n, 64) card masks (-1: none), float32 `values` (n, 64, 2)
+ 	/// with each play's share of the chips still needed and its chance to clear.
