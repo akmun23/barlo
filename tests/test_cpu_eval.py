@@ -25,7 +25,7 @@ def test_compact_valid_tokens_and_parameter_identity():
     torch.testing.assert_close(wrapper(x,pad),stock(x,pad),rtol=0,atol=0)
 
 
-def test_greedy_eval_real_model_parity():
+def test_greedy_eval_real_model_parity(monkeypatch):
     """Only runs with the verified local published weights; never downloads."""
     import hashlib
     import json
@@ -35,6 +35,7 @@ def test_greedy_eval_real_model_parity():
     from antezero_agent.env import BalatroEnv, env_kwargs
     from antezero_agent.models import load as load_model
 
+    from barlo import cpu_eval
     from barlo.cpu_eval import enable_cpu_eval_compaction, greedy_eval_step
     from barlo.eval import DEFAULTS
     from barlo.models.registry import get_entry, resolve_cache_path
@@ -53,8 +54,16 @@ def test_greedy_eval_real_model_parity():
         model, _ = load_model(weights, envs[0].groups, 'cpu')
         model.float().eval()
         assert enable_cpu_eval_compaction(model, torch.device('cpu'))
-        picked = unpicked = False
-        for _ in range(8):
+        picked = unpicked = mixed = False
+        picker_sizes = []
+        original_picker = cpu_eval._greedy_picker
+
+        def capture_picker(*args):
+            picker_sizes.append(len(args[1]))
+            return original_picker(*args)
+
+        monkeypatch.setattr(cpu_eval, "_greedy_picker", capture_picker)
+        for _ in range(48):
             os = [env._obs() for env in envs]
             x = torch.from_numpy(np.stack([np.concatenate((env.obs_buffer,o['selection'])) for env,o in zip(envs,os)]))
             mask = torch.from_numpy(np.stack([env.action_masks() for env in envs]))
@@ -63,7 +72,13 @@ def test_greedy_eval_real_model_parity():
             hctx = torch.from_numpy(hctx_np).long()
             with torch.no_grad():
                 a, _, v, pk, *_ = model.act(x,mask,spec,hctx,hctx_np,amp=False,greedy=True)
+                before = len(picker_sizes)
                 b, picks, value = greedy_eval_step(model,x,mask,spec,hctx,hctx_np)
+            vi = model.sel_vmap[a]
+            hi = spec.gather(1, vi.clamp(min=0)[:,None,None].expand(-1,1,3)).squeeze(1)[:,1]
+            active = int(((vi>=0)&(hi>=0)).sum())
+            assert picker_sizes[before:] == ([active] if active else [])
+            mixed |= 0 < active < len(envs)
             assert torch.equal(a,b) and torch.equal(pk,picks) and torch.equal(v,value)
             picked |= bool((picks>=0).any())
             unpicked |= bool((picks<0).all())
@@ -71,7 +86,24 @@ def test_greedy_eval_real_model_parity():
                 _,_,term,tr,_=env.step((int(a[i]),[int(k) for k in pk[i] if k>=0]))
                 if term or tr:
                     env.reset(options={'seed_str':str(46440300+i)})
-        assert picked and unpicked
+        assert picked and unpicked and mixed
     finally:
         for env in envs:
             env.close()
+
+
+def test_unverified_encoder_uses_stock_act():
+    from barlo.cpu_eval import greedy_eval_step
+
+    class Model:
+        enc = object()
+        training = False
+        pick_cards = None
+
+        def act(self, x, mask, spec, hctx, hctx_np, **kwargs):
+            assert kwargs["greedy"] and not kwargs["amp"]
+            return torch.tensor([2]), None, torch.tensor([3.0]), torch.full((1,5), -1), None, None
+
+    a, picks, value = greedy_eval_step(Model(), torch.zeros(1,3), torch.ones(1,4,dtype=torch.bool),
+                                       torch.zeros(1,1,3,dtype=torch.long), torch.zeros(1,2,dtype=torch.long), None)
+    assert a.tolist() == [2] and picks.tolist() == [[-1]*5] and value.tolist() == [3.0]
