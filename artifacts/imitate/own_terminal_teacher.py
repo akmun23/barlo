@@ -78,13 +78,20 @@ class Native:
         self.n = slots
         self.public_computed = {}
 
-    def reset(self, requests, reseed):
+    def reset(self, requests, reseed, lanes=None):
         active = np.zeros(self.n, np.uint8)
         seeds = np.zeros(self.n, np.uint64)
-        for lane, (r, seed) in enumerate(requests):
+        lanes = range(len(requests)) if lanes is None else list(lanes)
+        if (
+            len(lanes) != len(requests)
+            or len(set(lanes)) != len(lanes)
+            or any(not 0 <= lane < self.n for lane in lanes)
+        ):
+            raise ValueError("bad native reset lane allocation")
+        for lane, (r, seed) in zip(lanes, requests, strict=True):
             if self.ids[r] < 0:
                 raise ValueError("unreplayable root")
-            self.env.set_start(lane, self.pool, self.ids[r], reseed)
+            self.env.set_start(int(lane), self.pool, self.ids[r], reseed)
             active[lane] = 1
             seeds[lane] = seed
         self.core.reset_active(seeds, active, *self.buf)
@@ -132,7 +139,7 @@ class Native:
         return res
 
     @torch.no_grad()
-    def grade(self, model, dev, tasks):
+    def grade(self, model, dev, tasks, trace=None):
         # A task is (root, candidate, shared future-seed).
         results = {}
         for start in range(0, len(tasks), self.n):
@@ -171,6 +178,9 @@ class Native:
                         if hasattr(self.ranker, "native_context"):
                             self.ranker.native_context(self.core, on)
                         act[on], picks[on] = self.ranker.act(model, dev, *(a[on] for a in self.buf), comp, decks)
+                if trace is not None:
+                    for j in on:
+                        trace(batch[j], int(act[j]), tuple(int(k) for k in picks[j] if k >= 0))
                 info = self.core.step_active(act, picks, active, *self.buf)
                 bad = on[info["illegal"][on].astype(bool)]
                 if len(bad):
@@ -192,6 +202,94 @@ class Native:
                 if steps > 10000:
                     raise RuntimeError("native termination bound did not trigger")
             print(json.dumps(dict(progress=min(start + self.n, len(tasks)), total=len(tasks))), flush=True)
+        return results
+
+    @torch.no_grad()
+    def grade_refill(self, model, dev, tasks, trace=None):
+        """One deterministic <=4*n task window, refilling completed lanes.
+
+        The caller journals the whole window atomically; interrupted work is
+        discarded and starts at the identical window boundary on resume.
+        Every newly sampled root is independently verified before its forced
+        ordered macro, including all computed actor observations.
+        """
+        if len(tasks) > 4 * self.n or len(set(tasks)) != len(tasks):
+            raise ValueError("invalid refill task window")
+        live = np.zeros(self.n, np.uint8)
+        jobs = np.full(self.n, -1, np.int64)
+        steps = np.zeros(self.n, np.int64)
+        cursor, results = 0, {}
+        act = np.full(self.n, -1, np.int32)
+        picks = np.full((self.n, 5), -1, np.int32)
+        while live.any() or cursor < len(tasks):
+            first = np.zeros(self.n, bool)
+            refill = np.flatnonzero(~live.astype(bool))[: len(tasks) - cursor]
+            if len(refill):
+                batch = tasks[cursor : cursor + len(refill)]
+                jobs[refill] = np.arange(cursor, cursor + len(refill))
+                cursor += len(refill)
+                steps[refill] = 0
+                reset = self.reset([(i, s) for i, _, s in batch], True, lanes=refill)
+                on, b, comp = self.input_rows(reset)
+                if not np.array_equal(on, refill):
+                    raise RuntimeError("native refill rows changed order")
+                valid = self.verify(on, [i for i, _, _ in batch])
+                for j, lane in enumerate(refill):
+                    i, a, s = batch[j]
+                    if (
+                        not valid[j]
+                        or not b[2][j, action_index(a)]
+                        or not all(
+                            np.array_equal(arr[j], ref) for arr, ref in zip(comp, self.public_computed[i], strict=True)
+                        )
+                    ):
+                        results[i, a, s] = None
+                    else:
+                        live[lane] = 1
+                        first[lane] = True
+            on = np.flatnonzero(live)
+            if not len(on):
+                continue
+            act.fill(-1)
+            picks.fill(-1)
+            for lane in on[first[on]]:
+                _, a, _ = tasks[jobs[lane]]
+                act[lane] = action_index(a)
+                cards = action_cards(a)
+                picks[lane, : len(cards)] = cards
+            continuing = live.copy()
+            continuing[first] = 0
+            go = np.flatnonzero(continuing)
+            if len(go):
+                comp = self.computed.rows(continuing, go)
+                ranker = getattr(self, "ranker", None)
+                if ranker is None:
+                    act[go], picks[go] = greedy([model], dev, *(a[go] for a in self.buf), comp)
+                else:
+                    decks = [DECKS.index(self.rows[tasks[jobs[j]][0]]["deck"]) for j in go]
+                    if hasattr(ranker, "native_context"):
+                        ranker.native_context(self.core, go)
+                    act[go], picks[go] = ranker.act(model, dev, *(a[go] for a in self.buf), comp, decks)
+            if trace is not None:
+                for j in on:
+                    trace(tasks[jobs[j]], int(act[j]), tuple(int(k) for k in picks[j] if k >= 0))
+            info = self.core.step_active(act, picks, live, *self.buf)
+            steps[on] += 1
+            for lane in on[info["illegal"][on].astype(bool)]:
+                if not first[lane]:
+                    raise RuntimeError("continuation proposed illegal action")
+                results[tasks[jobs[lane]]] = None
+                live[lane] = 0
+            on = np.flatnonzero(live)
+            for lane in on[(info["terminated"] | info["truncated"])[on].astype(bool)]:
+                results[tasks[jobs[lane]]] = (
+                    [bool(info["won"][lane]), int(info["ante"][lane])] if info["terminated"][lane] else None
+                )
+                live[lane] = 0
+            if np.any(steps > 10000):
+                raise RuntimeError("native termination bound did not trigger")
+        if set(results) != set(tasks):
+            raise RuntimeError("refill window did not account for every task")
         return results
 
     def close(self):

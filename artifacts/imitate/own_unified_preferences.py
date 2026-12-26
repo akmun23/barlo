@@ -206,10 +206,13 @@ class Provenance:
             return {}
         parts = version.split(":")
         if stem in CLEAN_STEMS:
+            from label_journal import REFILL_NATIVE_SHA
+
             if (
                 self.native != CLEAN_NATIVE
+                or (parts[0] == "prepared-3" and REFILL_NATIVE_SHA != self.native)
                 or len(parts) != 9
-                or parts[0] != "prepared-2"
+                or parts[0] not in ("prepared-2", "prepared-3")
                 or parts[1] not in ("cuda-fp32", "cpu-fp32")
                 or parts[5] != digest
                 or parts[7:] != ["2", "6" if parts[1] == "cuda-fp32" else "2"]

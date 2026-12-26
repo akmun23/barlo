@@ -14,6 +14,8 @@ import torch
 
 def test_prepared_cpu_mock_journal_and_resume(tmp_path, monkeypatch):
     monkeypatch.setattr(journal, "JOURNAL", tmp_path / "labels.sqlite")
+    real_sha = journal.sha
+    monkeypatch.setattr(journal, "sha", lambda p: "historical" if str(p).endswith(".so") else real_sha(p))
     monkeypatch.setattr(journal, "PAUSE", tmp_path / "pause")
     monkeypatch.setattr(teacher, "BASE", tmp_path)
     monkeypatch.setattr(teacher, "JOURNAL", journal.JOURNAL)
@@ -534,3 +536,107 @@ def test_order_proposal_ordered_prefix_unknown_stop_and_zero_adapter():
     a = adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]]))
     b = adapter.pick_delta(proposals, f, valid, torch.tensor([[1, 0]]))
     assert a[0, 2] != b[0, 2] and a[0, 4] == b[0, 4] == 0
+
+
+def test_refill_scheduler_matches_fixed_task_identity_trace_and_outcomes(monkeypatch):
+    import collections
+
+    import numpy as np
+    import own_terminal_teacher as teacher_native
+
+    def fixture():
+        n = teacher_native.Native.__new__(teacher_native.Native)
+        n.n = 2
+        n.rows = [{"deck": "b_red"}]
+        n.buf = (np.zeros((2, 1)), np.zeros((2, 1)), np.ones((2, 4), bool), np.zeros((2, 1)), np.zeros((2, 1)))
+        n.public_computed = {0: (np.array([1.0]),)}
+        seed, turn = np.zeros(2, int), np.zeros(2, int)
+        n.computed = SimpleNamespace(rows=lambda _, on: (np.where(seed[on, None] == 5, 2.0, 1.0),))
+        calls = []
+
+        def reset(requests, reseed, lanes=None):
+            assert reseed
+            lanes = list(range(len(requests))) if lanes is None else list(lanes)
+            mask = np.zeros(2, np.uint8)
+            for k, (_, s) in zip(lanes, requests, strict=True):
+                seed[k], turn[k], mask[k] = s, 0, 1
+            return mask
+
+        def step(act, picks, active, *_):
+            calls.append(tuple(seed[np.flatnonzero(active)]))
+            turn[active.astype(bool)] += 1
+            return dict(
+                illegal=active.astype(bool) & (seed == 6) & (turn == 1),
+                terminated=active.astype(bool) & (turn >= seed) & (seed != 7),
+                truncated=active.astype(bool) & (turn >= seed) & (seed == 7),
+                won=seed % 2 == 0,
+                ante=np.minimum(seed, 8),
+            )
+
+        n.reset = reset
+        n.verify = lambda on, _: [seed[j] != 4 for j in on]
+        n.core = SimpleNamespace(step_active=step)
+        return n, calls
+
+    def greedy(_m, _dev, obs, *_):
+        return np.ones(len(obs), np.int32), np.tile(np.array([2, 1, -1, -1, -1], np.int32), (len(obs), 1))
+
+    monkeypatch.setattr(teacher_native, "greedy", greedy)
+    tasks = [(0, (0, (3, 0)), s) for s in (1, 8, 2, 7, 3, 6, 4, 5)]
+    fixed, fixed_steps = fixture()
+    refill, refill_steps = fixture()
+    a, b = collections.defaultdict(list), collections.defaultdict(list)
+    old = fixed.grade(None, "cpu", tasks, trace=lambda t, x, p: a[t].append((x, p)))
+    new = refill.grade_refill(None, "cpu", tasks, trace=lambda t, x, p: b[t].append((x, p)))
+    assert old == new and a == b and len(refill_steps) < len(fixed_steps)
+    assert new[tasks[3]] is None and new[tasks[5]] is None and new[tasks[6]] is None
+    assert tasks[6] not in b and tasks[7] not in b and all(x[0] == (0, (3, 0)) for x in b.values())
+    with pytest.raises(ValueError, match="invalid refill"):
+        refill.grade_refill(None, "cpu", tasks + tasks[:1])
+
+
+def test_refill_journal_atomic_window_resume_and_quarantine(tmp_path, monkeypatch):
+    monkeypatch.setattr(journal, "require_clean_native", lambda _: None)
+    monkeypatch.setattr(journal, "ROOT", tmp_path)
+    monkeypatch.setattr(journal.time, "sleep", lambda _: None)
+    model_path, ranker_path = tmp_path / "model", tmp_path / "ranker"
+    model_path.write_bytes(b"actor")
+    ranker_path.write_bytes(b"ranker")
+    real_sha = journal.sha
+    monkeypatch.setattr(journal, "sha", lambda p: journal.CLEAN_NATIVE if str(p).endswith(".so") else real_sha(p))
+    torch.set_num_threads(2)
+    torch.set_float32_matmul_precision("highest")
+    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+    model = torch.nn.Linear(2, 2).eval()
+    model.eval_fp32 = True
+    stem = journal.CLEAN_STEM
+    version = "prepared-3:cpu-fp32:2:2:2:digest:fixture:2:2"
+    tasks = [(0, (0, ()), i) for i in range(10)]
+    rows = [{"deck": "b_red", "seed": 1, "script": "seed X", "fingerprint": [1, 2]}]
+    calls = []
+    fail = True
+
+    def grade(model, dev, window):
+        calls.append(window)
+        if fail and len(calls) == 2:
+            raise KeyboardInterrupt
+        return {t: [True, 8] for t in window}
+
+    native = SimpleNamespace(rows=rows, n=2, grade_refill=grade)
+    args = (stem + "-discovery", native, model, "cpu", tasks, "grade", model_path, ranker_path)
+    monkeypatch.setattr(journal, "REFILL_NATIVE_SHA", None)
+    with pytest.raises(ValueError, match="not qualified"):
+        journal.run_batched(*args, version=version)
+    assert not journal.journal_path(stem).exists()
+    monkeypatch.setattr(journal, "REFILL_NATIVE_SHA", journal.CLEAN_NATIVE)
+    with pytest.raises(KeyboardInterrupt):
+        journal.run_batched(*args, version=version)
+    with sqlite3.connect(journal.journal_path(stem)) as db:
+        assert db.execute("select count(*) from results").fetchone()[0] == 8
+    fail = False
+    assert len(journal.run_batched(*args, version=version)) == 10
+    assert calls == [tasks[:8], tasks[8:], tasks[8:]]
+    with sqlite3.connect(journal.journal_path(stem)) as db:
+        db.execute("delete from results where task=?", (journal.encode(tasks[0]),))
+    with pytest.raises(ValueError, match="non-prefix"):
+        journal.run_batched(*args, version=version)

@@ -37,6 +37,7 @@ from label_journal import (
     JOURNAL,
     SELECTED_CLEAN,
     encode,
+    journal_batch_size,
     journal_path,
     journal_version,
     require_clean_native,
@@ -812,7 +813,12 @@ def prepared_plan(stem, args):
     if precision is None:
         raise ValueError("unsupported prepared device")
     if clean:
-        version = f"prepared-2:{device}-fp32:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}:2:{2 if device == 'cpu' else 6}"
+        from label_journal import REFILL_NATIVE_SHA
+
+        refill = REFILL_NATIVE_SHA == native_hash
+        if refill and args.slots != 64:
+            raise ValueError("qualified continuous grading uses exactly 64 resident lanes")
+        version = f"prepared-{3 if refill else 2}:{device}-fp32:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}:2:{2 if device == 'cpu' else 6}"
     else:
         version = f"prepared-1:{precision}:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
     return plan, rows, arms, stages, version
@@ -836,7 +842,11 @@ def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
             raise ValueError(f"incompatible prepared journal for {name}")
         saved = {k for (k,) in db.execute("SELECT task FROM results WHERE name=?", (matches[0][0],))}
     count = len(saved)
-    if count > len(tasks) or (count != len(tasks) and count % native.n) or saved != {encode(t) for t in tasks[:count]}:
+    if (
+        count > len(tasks)
+        or (count != len(tasks) and count % journal_batch_size(version, native.n))
+        or saved != {encode(t) for t in tasks[:count]}
+    ):
         raise ValueError(f"incomplete or non-prefix prepared checkpoint for {name}")
 
 

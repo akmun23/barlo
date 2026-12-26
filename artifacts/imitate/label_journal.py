@@ -164,10 +164,22 @@ class Journal:
         self.db.close()
 
 
+# Remains dormant until independent actual V19 FP32 matched-rollout parity.
+REFILL_NATIVE_SHA: str | None = None
+
+
+def refill_version(version):
+    return isinstance(version, str) and version.startswith("prepared-3:")
+
+
+def journal_batch_size(version, slots):
+    return 4 * slots if refill_version(version) else slots
+
+
 def journal_version(version, dev):
     """Preserve old identities; prepared versions already bind precision."""
     device = torch.device(dev).type
-    if isinstance(version, str) and version.startswith("prepared-2:"):
+    if isinstance(version, str) and version.startswith(("prepared-2:", "prepared-3:")):
         parts = version.split(":")
         precision = {"cuda": "cuda-fp32", "cpu": "cpu-fp32"}.get(device)
         native_threads = "6" if device == "cuda" else "2"
@@ -193,7 +205,7 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
     cuda = torch.device(dev).type == "cuda"
     bound_version = journal_version(version, dev)
     clean = is_clean_stage(name)
-    if clean != (isinstance(version, str) and version.startswith("prepared-2:")):
+    if clean != (isinstance(version, str) and version.startswith(("prepared-2:", "prepared-3:"))):
         raise ValueError("clean prepared identity requires its own strict journal")
     prepared_fp32 = clean or (isinstance(version, str) and version.startswith("prepared-1:") and not cuda)
     if prepared_fp32 and (
@@ -204,6 +216,11 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
         raise ValueError("prepared FP32 requires explicit FP32 actor and highest matmul precision")
     if clean:
         require_clean_native(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
+    refill = refill_version(version)
+    if refill and (
+        REFILL_NATIVE_SHA != CLEAN_NATIVE or method != "grade" or extra or int(version.split(":")[2]) != native.n
+    ):
+        raise ValueError("continuous terminal refill is not qualified for this exact generation/window")
     if clean and (
         sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != CLEAN_NATIVE
         or torch.get_num_threads() != 2
@@ -222,10 +239,13 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
         result = j.load(tasks)
         pending = [t for t in tasks if t not in result]
         print(encode(dict(journal=name, resumed=len(result), total=len(tasks))), flush=True)
-        for start in range(0, len(pending), native.n):
+        window = journal_batch_size(version, native.n)
+        if refill and (len(result) != len(tasks) and len(result) % window or set(result) != set(tasks[: len(result)])):
+            raise ValueError("incomplete or non-prefix refill checkpoint")
+        for start in range(0, len(pending), window):
             while pause_path(name).exists():
                 time.sleep(2)
-            batch = pending[start : start + native.n]
+            batch = pending[start : start + window]
             with gpu() if cuda else contextlib.nullcontext():
                 model.to(dev).eval()
                 try:
@@ -234,7 +254,11 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
                         if prepared_fp32
                         else contextlib.nullcontext()
                     ):
-                        values = getattr(native, method)(model, dev, batch, *extra)
+                        values = (
+                            native.grade_refill(model, dev, batch)
+                            if refill
+                            else getattr(native, method)(model, dev, batch, *extra)
+                        )
                 finally:
                     model.to("cpu")
                     if cuda:
