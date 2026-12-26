@@ -52,7 +52,7 @@ def cashout(t):
     put(t, "hand")
 
 
-def pair(o, x, y, left, right, mutate=None):
+def pair(o, x, y, left, right, mutate=None, *, pack_info=None):
     arms = [(NAMES.index(name), p) for name, p in (left, right)]
     mask = np.zeros(exact.N_ACTIONS, np.uint8)
     spec = np.tile(np.array([0, -1, 0], np.int32), (exact.N_SELECTORS, 1))
@@ -83,10 +83,19 @@ def pair(o, x, y, left, right, mutate=None):
         hctx=ctx.tolist(),
         zone_counts=counts.tolist(),
     )
+    episode=None
+    if pack_info is not None:
+        shape,origin=pack_info
+        opened=dict(decision_index=0,family='blind' if origin.startswith('auto:') else 'shop',action=NAMES.index('SKIP_BLIND' if origin.startswith('auto:') else 'OPEN_0'),picks=[],public_items={} if origin.startswith('auto:') else {str(NAMES.index('OPEN_0')):origin})
+        previous=[opened]
+        if shape[2]<shape[1]:
+            previous.append(dict(decision_index=1,family=root['family'],action=NAMES.index('PICK_0'),picks=[],pack_shape=[shape[0],shape[1],shape[1]]))
+        root.update(decision_index=len(previous),pack_shape=list(shape))
+        episode=dict(roots=[*previous,root],decision_trace=[[r['action'],r['picks']] for r in (*previous,root)])
     steps = [m.capture(root, o, a, t, world="synthetic") for a, t in zip(arms, (x, y))]
     if mutate:
         mutate(o, steps)
-    rows = m.event_comparisons(root, o, mask, spec, ctx, counts, history, *steps)
+    rows = m.event_comparisons(root, o, mask, spec, ctx, counts, history, *steps,episode=episode)
     assert all(c.evidence.stage == Stage.NOMINATED and not c.evidence.weight and {c.first, c.second} == set(arms) for c in rows)
     return {(c.evidence.mechanic, c.evidence.item) for c in rows}
 
@@ -401,3 +410,71 @@ def test_checked_event_economy_hook_preserves_modifier_semantics():
     # The acquired item must retain its actual observed modifier.
     group(x,'jokers')[0,11]=0
     assert ('eternal','j_joker') not in pair(*args)
+
+
+@pytest.mark.parametrize('kind,phase,base,item,alternative',[
+    ('arcana','tarot_pack',3,'c_hermit','c_temperance'),('celestial','planet_pack',3,'c_pluto','c_mercury'),
+    ('standard','standard_pack',3,'c_base','m_bonus'),('buffoon','buffoon_pack',2,'j_joker','j_jolly'),
+    ('spectral','spectral_pack',2,'c_wraith','c_ankh'),
+])
+@pytest.mark.parametrize('size,extra,choices,remaining',[('normal',0,1,1),('jumbo',2,1,1),('mega',2,2,2),('mega',2,2,1)])
+def test_exact_pack_decision_event(kind,phase,base,item,alternative,size,extra,choices,remaining):
+    o=state(phase)
+    offers=base+extra
+    n=offers-(choices-remaining)
+    o[30]=remaining
+    put(o,'pack',item,*([alternative]*(n-1)))
+    if kind=='standard':
+        group(o,'pack')[:n,2]=np.arange(2,2+n)
+        group(o,'pack')[:n,3]=1
+    x,y=o.copy(),o.copy()
+    put(y,'pack')
+    y[30]=0
+    y[m._PHASES.index(phase)],y[3]=0,1
+    if remaining>1:
+        rows=group(x,'pack')
+        rows[:n-1]=rows[1:n]
+        rows[n-1:]=0
+        group(x,'counts')[0,6]=n-1
+        x[30]=remaining-1
+    else:
+        x=y.copy()
+        if kind=='arcana':
+            o[12]=y[12]=4
+            x[12]=8
+        elif kind=='celestial':
+            i=m._HANDS.index('HighCard')
+            group(x,'hand_levels')[i,:3]+=(1,5,1)
+        elif kind=='standard':
+            row=put(x,'deck','c_base')[0]
+            row[2:4]=2,1
+            row[16]=2
+            x[29]=o[29]+1
+        else:
+            put(x,'jokers',item if kind=='buffoon' else 'j_joker')
+    rule=f'p_{kind}_{size}:{remaining}'
+    origin=f'p_{kind}_{size}_1'
+    info=((offers,choices,remaining),origin)
+    args=o,x,y,('PICK_0',()),('SKIP_PACK',())
+    assert (rule,origin) in pair(*args,pack_info=info)
+    if remaining>1:
+        # Control opens an ambiguous next pack: current closure not proven.
+        y[:]=o
+    else:
+        # Both close but no witnessed difference in player state.
+        x[:]=y
+    assert (rule,origin) not in pair(*args,pack_info=info)
+
+
+def test_auto_tag_pack_shape_witness_requires_known_origin():
+    o=state('buffoon_pack')
+    put(o,'pack','j_joker','j_jolly')
+    o[30]=1
+    y=o.copy()
+    put(y,'pack')
+    y[8],y[0],y[30]=0,1,0
+    x=y.copy()
+    put(x,'jokers','j_joker')
+    args=o,x,y,('PICK_0',()),('SKIP_PACK',())
+    assert ('p_buffoon_normal:1','auto:buffoon') in pair(*args,pack_info=((2,1,1),'auto:buffoon'))
+    assert ('p_buffoon_normal:1','auto:buffoon') not in pair(*args)

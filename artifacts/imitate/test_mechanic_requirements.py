@@ -145,6 +145,7 @@ def _comparison_fixture(phase, names, base, *, cards=(), counts=None, specs=()):
     from nebula_loss_shop_teacher import BUILD_ZONES, public_build_item
 
     obs=np.zeros(8282,np.float32)
+    obs[10],obs[38]=2,IDS["center"]["b_red"]+1
     for zone,i,key,rank,suit in cards:
         row=group(obs,zone)[i]
         row[0],row[1],row[2],row[3]=1,IDS["center"][key]+1,rank,suit
@@ -401,7 +402,8 @@ def test_structural_event_join_exact_pairs_and_gate_only():
     assert merged.comparisons[0].evidence.stage==m.Stage.NATIVE_QUALIFIED
     no_effect=replace(event,comparisons=(),unavailable=((arms,"effect ambiguous despite checked legal arms"),))
     legal_only=_join_verified(root,arms,structural,no_effect)
-    assert legal_only.comparisons==structural
+    assert legal_only.comparisons[0].identity==structural[0].identity
+    assert legal_only.comparisons[0].evidence.edge_id==structural[0].identity
     assert legal_only.comparisons[0].evidence.stage==m.Stage.NOMINATED
     for broken in (replace(event,world='successor-public-event-v1:0'),
                    replace(event,step_bindings=event.step_bindings[:1]),
@@ -412,3 +414,27 @@ def test_structural_event_join_exact_pairs_and_gate_only():
         _collect_verified_mechanics(None,None,None,None)
     with pytest.raises(ValueError,match="not qualified"):
         prepare_successor_mechanics(None,None,None,None,device="cpu")
+
+
+def test_exact_distinct_no_target_mechanic_edges_count_one_source_group():
+    from dataclasses import replace
+
+    from mechanic_evidence import Comparison
+    from successor_actor import CANONICAL_ACTIONS as A
+
+    script='seed 17 deck b_red stake 8\n'
+    row=m.Evidence(script,1,'shop','purchase_preserve','j_joker',('acquire','pass'),m.Stage.NATIVE_QUALIFIED)
+    buy=(A.index('BUY_0'),())
+    end=(A.index('END_SHOP'),())
+    reroll=(A.index('REROLL'),())
+    edges=[Comparison('a'*64,buy,b,row) for b in (end,reroll)]
+    rows=[replace(row,edge_id=e.identity) for e in edges]
+    result=m.check(rows,through=m.Stage.NATIVE_QUALIFIED)
+    split=m.source(script)[1]
+    assert len({r.edge_id for r in rows})==2 and result.groups['purchase_preserve',split,m.Stage.NATIVE_QUALIFIED]==1
+    assert result.unbound_edges==0
+    with pytest.raises(ValueError,match='duplicate comparison'):
+        m.check([rows[0],rows[0]])
+    with pytest.raises(ValueError,match='edge identity'):
+        m.admit(replace(row,edge_id='not-a-hash'))
+    assert m.check([row]).unbound_edges==1

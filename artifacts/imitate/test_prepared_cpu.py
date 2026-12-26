@@ -979,7 +979,8 @@ def test_v3_ledger_disposition_and_pack_shape():
     ep = dict(coverage_v3_partition(script),final_script=script,roots=[root])
     key = teacher.v3_root_key(root)
     required = teacher.v3_screening([ep], "build", {key:"qualified"}, {key})
-    assert required == {(ep["split"],"pack-decision","tarot_pack:5:2:1:PICK_0:2"),(ep["split"],"action","PICK_0"),(ep["split"],"horizon-phase","early:tarot_pack")}
+    assert required == {(ep["split"],"pack-decision","tarot_pack:5:2:1:PICK_0:2"),(ep["split"],"action","PICK_0"),(ep["split"],"horizon-phase","early:tarot_pack"),
+                        (ep["split"],"deck-ante","b_red:1"),(ep["split"],"ante-strategy","1:tarot_pack:PICK")}
     with pytest.raises(ValueError, match="screening differs"):
         teacher.v3_screening([ep], "build", {}, {key})
     with pytest.raises(ValueError, match="screening differs"):
@@ -1006,7 +1007,8 @@ def test_v3_joint_shop_pack_quota_from_reachable_source():
     assert teacher.v3_screening([ep], "build", ledger, set()) == {
         (part, "shop-decision", "1:1:BUY_0:0"), (part, "shop-decision", "1:2:BUY_0:0"),
         (part, "pack-decision", "tarot_pack:5:2:2:PICK_0:2"), (part, "pack-decision", "tarot_pack:5:2:1:PICK_0:2"),
-        (part,"horizon-phase","early:shop"),(part,"horizon-phase","early:tarot_pack"),(part,"action","BUY_0"),(part,"action","PICK_0")}
+        (part,"horizon-phase","early:shop"),(part,"horizon-phase","early:tarot_pack"),(part,"action","BUY_0"),(part,"action","PICK_0"),
+        (part,"deck-ante","b_red:1"),(part,"ante-strategy","1:shop:BUY"),(part,"ante-strategy","1:tarot_pack:PICK")}
     with pytest.raises(ValueError, match="screening differs"):
         teacher.v3_screening([ep], "build", {k:v for k,v in ledger.items() if k != teacher.v3_root_key(first_pack)}, set())
 
@@ -1160,8 +1162,9 @@ def test_v3_successor_qualification_canary(case):
         root = entry["root"]
         selected = {teacher.v3_root_key(root)}
         ledger = {teacher.v3_root_key(r): ("outside-role" if not teacher.v3_role_root(ep,r) else r["disposition"] if r["disposition"].startswith("deterministic-") else "qualified" if teacher.v3_root_key(r) in selected else "quota-not-selected") for r in ep["roots"]}
-        req = sorted(map(list,teacher.v3_screening([ep],"build",ledger,selected)))
-        plan = dict(coverage_version=3, actor_schema=harvest.coverage_v3_schema(), source_role="build", stages=teacher.V3_ROLE_STAGES["build"], screening=ledger, pack_requirements=req, roots=[entry])
+        counts={}
+        req = sorted(map(list,teacher.v3_screening([ep],"build",ledger,selected,source_counts=counts)))
+        plan = dict(coverage_version=3, actor_schema=harvest.coverage_v3_schema(), source_role="build", stages=teacher.V3_ROLE_STAGES["build"], screening=ledger, pack_requirements=req, source_ante_counts={k:dict(v) for k,v in counts.items()}, roots=[entry])
         manifest = {"meta":{"actor_schema":plan["actor_schema"]}}
         gate = teacher.validate_v3_plan(plan,manifest,raise_on_failure=False)
         assert not gate["complete"] and gate["missing"]

@@ -652,7 +652,19 @@ def v3_pack_cells(root, action, picks):
     return (("pack-decision", f'{root["family"]}:{size}:{initial}:{remaining}:{V3_ACTIONS[action]}:{len(picks)}'),)
 
 
-def v3_screening(episodes, role, ledger, selected):
+def v3_ante_cells(root,action):
+    """Joint deck/ante and common strategic opportunities, not item Cartesian."""
+    name=V3_ACTIONS[action]
+    if name.startswith(("JOKER_FRONT_","JOKER_BACK_","JOKER_RIGHT_")):
+        return ()
+    verb=family(name)
+    common={"PLAY","DISCARD","SELECT","SKIP","REROLL","BUY","BUY_USE","SELL_JOKER","SELL_CONS","REDEEM","OPEN","PICK","SKIP_PACK","END_SHOP","CASH_OUT","USE_CONS","REORDER"}
+    if root["deck"] not in DECKS or type(root["ante"]) is not int or not 0<=root["ante"]<=8:
+        raise ValueError("coverage-v3 invalid joint deck/ante identity")
+    return (("deck-ante",f'{root["deck"]}:{root["ante"]}'),)+(("ante-strategy",f'{root["ante"]}:{root["family"]}:{verb}'),) if verb in common else (("deck-ante",f'{root["deck"]}:{root["ante"]}'),)
+
+
+def v3_screening(episodes, role, ledger, selected, *, source_counts=None):
     """Every captured source root gets one exact disposition; no aggregate claims."""
     expected, required = {}, set()
     from harvest_coverage import coverage_v3_partition
@@ -685,6 +697,19 @@ def v3_screening(episodes, role, ledger, selected):
                     ns = range(lo, min(hi, bits.bit_count()) + 1) if hi >= 0 else (0,)
                     for n in ns:
                         required.update((ep["split"], dim, value) for dim, value in v3_pack_cells(root, a, [0] * n))
+            if ep["role"]==role and root["family"] in V3_PHASES[role]:
+                cells={(ep["split"],dim,value) for a,*_ in root["legal"] for dim,value in v3_ante_cells(root,a)}
+                eligible=status in ("qualified","quota-not-selected")
+                if eligible:
+                    required.update(cells)
+                if source_counts is not None:
+                    for cell in cells:
+                        count=source_counts.setdefault("|".join(cell),collections.Counter())
+                        count["observed"]+=1
+                        count["eligible"]+=int(eligible)
+                        count["selected"]+=int(status=="qualified")
+                        count["forced"]+=int(status.startswith("deterministic-"))
+                        count["outside_horizon"]+=int(status=="outside-role")
             expected[key] = status
     if ledger != expected or set(selected) != {k for k, v in expected.items() if v == "qualified"}:
         raise ValueError("coverage-v3 screening differs from exact source root ledger")
@@ -723,6 +748,15 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
     if report is not None and (len(records) != len(report.get("roots", [])) or any(not 0 <= i < len(plan["roots"]) for i in records)):
         raise ValueError("coverage-v3 report root identity differs")
     matrix = collections.defaultdict(collections.Counter)
+    ante_matrix=collections.defaultdict(collections.Counter)
+    source_fields={"observed","eligible","selected","forced","outside_horizon"}
+    for key,counts in plan.get("source_ante_counts",{}).items():
+        parts=key.split("|")
+        if (len(parts)!=3 or parts[0] not in ("train","val","test") or parts[1] not in ("deck-ante","ante-strategy")
+                or not isinstance(counts,dict) or set(counts)!=source_fields or any(type(v) is not int or v<0 for v in counts.values())
+                or counts["observed"]!=counts["eligible"]+counts["forced"]+counts["outside_horizon"] or counts["selected"]>counts["eligible"]):
+            raise ValueError("coverage-v3 invalid source ante count proof")
+        ante_matrix[key].update(counts)
     groups, fps, seeds = set(), set(), set()
     reasons = collections.Counter(f"screening:{v}" for v in plan["screening"].values())
     if {v3_root_key(e["root"]) for e in plan["roots"]} != {k for k, v in plan["screening"].items() if v == "qualified"}:
@@ -762,18 +796,71 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
         for a, omission in omitted.items():
             matrix[split, "action", V3_ACTIONS[a]]["available"] += 1
             reasons[f"unrepresented:{omission}"] += 1
+        represented={"|".join((split,dim,value)) for a in arms for dim,value in v3_ante_cells(root,a[0])}
+        informed=set()
+        if reason=="complete":
+            from successor_journal import paired_terminal
+            for u,v in itertools.combinations(range(len(arms)),2):
+                if paired_terminal(record["confirmation"][u],record["confirmation"][v])[3]>0:
+                    informed.update("|".join((split,dim,value)) for a in (arms[u],arms[v]) for dim,value in v3_ante_cells(root,a[0]))
+        for cell in represented:
+            ante_matrix[cell]["native-qualified"]+=1
+            ante_matrix[cell]["confirmation"]+=int(reason=="complete")
+            ante_matrix[cell]["informative"]+=int(cell in informed)
         if not entry.get("native_qualified"):
             raise ValueError("coverage-v3 root lacks exact native actor preflight")
     stage = "confirmation" if report is not None else "native-qualified"
     required = set(v3_requirements(role)) | {tuple(k) for k in plan["pack_requirements"]}
-    missing = ["|".join(k) for k in sorted(required) if not matrix[k][stage]]
+    joint={k for k in required if k[1] in ("deck-ante","ante-strategy")}
+    missing = ["|".join(k) for k in sorted(required-joint) if not matrix[k][stage]]
+    missing.extend("|".join(k) for k in sorted(joint) if not ante_matrix["|".join(k)][stage])
+    if report is not None:
+        missing.extend("|".join(k)+"|informative" for k in sorted(joint) if not ante_matrix["|".join(k)]["informative"])
+    if not plan.get("source_ante_counts"):
+        missing.append("source-ante-counts")
+    elif ({key for key,c in ante_matrix.items() if c["eligible"]}!={"|".join(k) for k in joint}
+            or any(c["native-qualified"]>c["selected"] for c in ante_matrix.values())):
+        raise ValueError("coverage-v3 represented joint roots differ from exact source eligible/selected count")
     result = dict(
-        stage=stage, roots=len(groups), complete=not missing and (report is None or reasons["complete"] == len(groups)),
+        source_role=role, stage=stage, roots=len(groups), complete=not missing and (report is None or reasons["complete"] == len(groups)),
         missing=missing, reasons=dict(reasons), matrix={"|".join(k): dict(v) for k, v in sorted(matrix.items())},
+        ante_matrix={k:dict(v) for k,v in sorted(ante_matrix.items())},
     )
     if raise_on_failure and not result["complete"]:
         raise ValueError(f"coverage-v3 gate incomplete: {missing}; {dict(reasons)}")
     return result
+
+def v3_aggregate_ante_audit(reports):
+    """Pure joint-root coverage accounting; never authenticates production.
+
+    Actual prelabel/learner admission must bind both immutable role plans,
+    source receipts and journals independently before using this result.
+    """
+    if len(reports)!=2 or {r.get("source_role") for r in reports}!=set(V3_PHASES):
+        raise ValueError("coverage-v3 aggregate requires both disjoint role reports")
+    stages={r.get("stage") for r in reports}
+    if len(stages)!=1 or not stages<={"native-qualified","confirmation"}:
+        raise ValueError("coverage-v3 aggregate role stages differ")
+    stage=next(iter(stages))
+    matrix=collections.defaultdict(collections.Counter)
+    for report in reports:
+        for key,counts in report["ante_matrix"].items():
+            matrix[key].update(counts)
+    required={f"{split}|deck-ante|{deck}:{ante}" for split in ("train","val","test") for deck in DECKS for ante in range(1,9)}
+    required.update(key for key,c in matrix.items() if "|ante-strategy|" in key and c["eligible"])
+    gaps={}
+    for key in sorted(required):
+        c=matrix[key]
+        if not c["observed"]:
+            gaps[key]="source-unobserved"
+        elif not c["eligible"]:
+            gaps[key]="no-eligible-role/horizon-choice"
+        elif not c[stage]:
+            gaps[key]="eligible-but-uncovered"
+        elif stage=="confirmation" and not c["informative"]:
+            gaps[key]="confirmed-but-no-signed-effect"
+    return dict(stage=stage,complete=not gaps,missing=gaps,matrix={k:dict(v) for k,v in sorted(matrix.items())})
+
 
 def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE, *, allow_v3=False):
     """Only a complete manifest/export and durable clean generation qualify."""
@@ -935,9 +1022,10 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
         raise ValueError("duplicate clean source roots")
     episodes = clean_episodes(manifest, source, journal)
     if v3:
-        requirements = v3_screening(episodes, plan["source_role"], plan["screening"], {v3_root_key(e["root"]) for e in plan["roots"]})
-        if plan["pack_requirements"] != sorted(map(list, requirements)):
-            raise ValueError("coverage-v3 reachable joint shop/pack quota differs from source")
+        source_counts={}
+        requirements = v3_screening(episodes, plan["source_role"], plan["screening"], {v3_root_key(e["root"]) for e in plan["roots"]},source_counts=source_counts)
+        if plan["pack_requirements"] != sorted(map(list, requirements)) or plan.get("source_ante_counts")!={k:dict(v) for k,v in sorted(source_counts.items())}:
+            raise ValueError("coverage-v3 reachable joint source quota/ante counts differ")
         validate_v3_plan(plan, manifest)
         return manifest, source, journal
     for ep in episodes:

@@ -25,7 +25,7 @@ from itertools import combinations
 
 import numpy as np
 from mechanic_coverage_audit import GROUPS, INV, SPECTRALS, family, group
-from mechanic_evidence import NAMES, Comparison, _all_score, _root_key, derive_comparisons, exact
+from mechanic_evidence import NAMES, Comparison, _all_score, _root_key, derive_comparisons, exact, pack_origin
 from mechanic_requirements import ITEM_EFFECTS, PLANET_HANDS, RULES, Evidence, Stage, admit
 
 _PHASES = "blind hand cashout shop tarot_pack planet_pack spectral_pack standard_pack buffoon_pack over".split()
@@ -166,8 +166,9 @@ def _hiker(before, after, slot, gain):
     return Counter(old) == Counter(new)
 
 
-def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right):
+def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right, *, episode=None):
     """Return registry Comparison tuples, at most NOMINATED, for one matched pair."""
+    from mechanic_deck_evidence import deck_events
     from mechanic_economy_evidence import economy_events
 
     _validate(obs)
@@ -181,7 +182,7 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
     base = root["action"], tuple(root["picks"])
     arms = tuple(dict.fromkeys((base, left.arm, right.arm)))
     # Reuse exact legal specs, context hash, slot table, ordered prefix and STOP checks.
-    derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms)
+    derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms,episode=episode)
     phase = "pack" if root["family"].endswith("_pack") else root["family"]
     hand = _cards(obs)
     jokers = _keys(obs, "jokers")
@@ -197,7 +198,7 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
         p, q = a[1], b[1]
         item = root["public_items"].get(str(a[0]))
 
-        def add(effect, key, targets=(), modifier=""):
+        def add(effect, key, targets=(), modifier="", pack=(), pack_origin=""):
             rule = RULES[effect]
             if phase in rule.phases:
                 row = Evidence(
@@ -210,6 +211,8 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                     Stage.NOMINATED,
                     targets=targets,
                     modifier=modifier,
+                    pack=pack,
+                    pack_origin=pack_origin,
                     planet_hand=PLANET_HANDS.get(key, ""),
                 )
                 admit(row)
@@ -280,6 +283,8 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                 if item in PLANET_HANDS and grows("j_constellation", 0.1, 15):
                     add("consumable_scaling", "j_constellation")
 
+        if phase=="pack" and verb=="PICK" and other=="SKIP_PACK":
+            _pack_event(root,episode,obs,x,y,name,item,add)
         if item and (verb=="BUY" and other=="END_SHOP" or verb=="PICK" and other=="SKIP_PACK"):
             _capacity_event(obs,x,y,item,add)
         if phase=="blind" and name=="SELECT_BLIND" and other=="SKIP_BLIND":
@@ -304,8 +309,48 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
         if phase == "blind" and name in ("REROLL_BOSS", "SKIP_BLIND") and other == "SELECT_BLIND" and y[1]:
             _blind_events(obs, x, y, name, add)
         economy_events(obs,x,y,name,other,item,context,add)
+        deck_events(root,obs,x,y,name,other,item,context,add,p=p,q=q)
     return tuple(result.values())
 
+
+
+def _pack_event(root,episode,obs,x,y,name,item,add):
+    """Actual pack choice transition, never a generic claim about item payoff."""
+    if episode is None or not item or (origin:=pack_origin(episode,root)) is None:
+        return
+    key,kind=origin
+    shape=tuple(root["pack_shape"])
+    offers,choices,remaining=shape
+    old=_rows(obs,"pack")
+    slot=int(name.rsplit("_",1)[1])
+    if (obs[30]!=remaining or len(old)!=offers-(choices-remaining) or slot>=len(old)
+            or INV["center"].get(old[slot,1])!=item):
+        raise ValueError("pack event exact offered slot/choice shape differs")
+    # Ambiguous consecutive auto-tag packs are not proof of the old visit's
+    # closure. Only clearly closed controls (no available next pack) count.
+    if np.any(y[4:9]) or y[30] or len(_rows(y,"pack")):
+        return
+    if remaining>1:
+        # Public stable card face/modifier signatures, not internal copy IDs
+        # or transient contextual features changed by a held consumable.
+        def signatures(rows):
+            return [tuple(r[[1,2,3,4,5,11,12,13,16]]) for r in rows]
+        previous=signatures(old)
+        if (x[:10].argmax()!=obs[:10].argmax() or x[30]!=remaining-1
+                or signatures(_rows(x,"pack"))!=previous[:slot]+previous[slot+1:]):
+            return
+    else:
+        if np.any(x[4:9]) or x[30] or len(_rows(x,"pack")) or x[:10].argmax()!=y[:10].argmax():
+            return
+        # A final pick and skip both close. Require a real observable player
+        # result difference, but do not infer which item-specific effect paid.
+        if (np.array_equal(x[[12,29]],y[[12,29]])
+                and all(np.array_equal(group(x,z),group(y,z)) for z in ("jokers","consumables","hand_levels"))
+                and Counter(_cards(x)+_cards(x,"deck"))==Counter(_cards(y)+_cards(y,"deck"))):
+            return
+    for effect,rule in RULES.items():
+        if rule.pack==shape and (key in rule.items or key=="auto:"+effect.split("_")[1]):
+            add(effect,key,pack=shape,pack_origin=kind)
 
 _PACK_PHASE = dict(zip("tag_charm tag_meteor tag_ethereal tag_standard tag_buffoon".split(), _PHASES[4:9], strict=True))
 _PACK_SHAPE = {"tag_ethereal": (2, 1), "tag_buffoon": (4, 2)}
@@ -602,6 +647,7 @@ class NativeEvents:
     root_key: str
     actor_receipt_sha: str
     step_bindings: tuple[tuple[tuple[int, tuple[int, ...]], str], ...]
+    deck_shortages: tuple[str, ...] = ()
     purpose: str = "diagnostic-only; no terminal labels or learner weights"
 
 
@@ -615,7 +661,7 @@ def checked_native_events(native, root_index, arms, episode):
     from mechanic_evidence import verify_native_source
 
     root = verify_native_source(native, root_index, episode)
-    return _checked_native_events(native, root_index, arms, root)
+    return _checked_native_events(native, root_index, arms, root,episode)
 
 
 def event_world(root):
@@ -623,7 +669,7 @@ def event_world(root):
     return seed, f"successor-public-event-v1:{seed}"
 
 
-def _checked_native_events(native, root_index, arms, root):
+def _checked_native_events(native, root_index, arms, root,episode):
     arms = tuple(arms)
     if len(arms) < 2 or len(set(arms)) != len(arms) or arms[0] != (root["action"], tuple(root["picks"])):
         raise ValueError("event capture missing exact incumbent/arm identity")
@@ -649,7 +695,7 @@ def _checked_native_events(native, root_index, arms, root):
     pairs = {}
     for left, right in combinations(steps, 2):
         try:
-            found = event_comparisons(root, *first, left, right)
+            found = event_comparisons(root, *first, left, right,episode=episode)
             for pair in found:
                 pairs[pair.identity] = pair
             if not found:
@@ -657,5 +703,7 @@ def _checked_native_events(native, root_index, arms, root):
         except UnavailableEvent as exc:
             shortage.append(((left.arm, right.arm), str(exc)))
     receipt_sha = sha256(json.dumps(native.receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    from mechanic_deck_evidence import deck_evidence_shortages
+
     return NativeEvents(tuple(pairs.values()), tuple(dict.fromkeys(shortage)), world, _root_key(root), receipt_sha,
-                        tuple((step.arm, step.binding.hex()) for step in steps))
+                        tuple((step.arm, step.binding.hex()) for step in steps),deck_evidence_shortages(root,first[0],first[5]))

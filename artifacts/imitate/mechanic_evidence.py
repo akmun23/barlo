@@ -28,7 +28,7 @@ def _key(row):
 
 def _card(row):
     # Visible typed face/modifiers only; never infer concealed original rank.
-    return tuple(map(int,row[1:8])) if row[0] and not row[7] else None
+    return (*map(int,row[1:8]),*map(float,row[[14,15,16,22,23,24]])) if row[0] and not row[7] else None
 
 
 def _root_key(root):
@@ -45,7 +45,8 @@ class Comparison:
     @property
     def identity(self):
         # Preserve internal picks order; pair identity itself is orientation-independent.
-        return sha256(json.dumps([self.root_key,self.evidence.mechanic,self.evidence.item,sorted((self.first,self.second))],separators=(",",":")).encode()).hexdigest()
+        return sha256(json.dumps(["successor-mechanic-edge-v2",self.root_key,self.evidence.mechanic,self.evidence.item,self.evidence.contrast,
+                                  self.evidence.pack_origin,self.evidence.pack,self.evidence.copy_slot,sorted((self.first,self.second))],separators=(",",":")).encode()).hexdigest()
 
 
 def pack_origin(episode, root):
@@ -247,6 +248,9 @@ def derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms, *, ep
         for effect in ITEM_EFFECTS.get(boss,()):
             if RULES[effect].contrast==("counter","exposed"):
                 add(effect,boss,reroll,select)
+    from mechanic_deck_evidence import deck_nominations
+
+    deck_nominations(root,obs,context,arms,add)
     return tuple(result[k] for k in sorted(result))
 
 
@@ -302,7 +306,7 @@ def _join_verified(root, arms, structural, events):
         for p in evidence:
             phase="pack" if root["family"] in PACKS else root["family"]
             if (p.root_key != root_key or p.first == p.second or not {p.first, p.second} <= allowed
-                    or p.evidence.stage != Stage.NOMINATED or p.evidence.weight
+                    or p.evidence.stage != Stage.NOMINATED or p.evidence.weight or p.evidence.edge_id
                     or (p.evidence.script,p.evidence.ante,p.evidence.phase)!=(root["script"],root["ante"],phase)
                     or p.evidence.targets and p.evidence.targets!=(p.first[1],p.second[1])):
                 raise ValueError("mechanic pair root/ordered arm/stage differs")
@@ -310,7 +314,7 @@ def _join_verified(root, arms, structural, events):
             # Checked legality alone is not semantic effect qualification.
             # Only actual native event attribution supersedes the structural
             # nomination; both retain the same exact terminal edge identity.
-            pairs[p.identity] = replace(p,evidence=replace(p.evidence,stage=Stage.NATIVE_QUALIFIED)) if semantic else p
+            pairs[p.identity] = replace(p,evidence=replace(p.evidence,edge_id=p.identity,stage=Stage.NATIVE_QUALIFIED if semantic else Stage.NOMINATED))
     return VerifiedMechanics(tuple(pairs[k] for k in sorted(pairs)),tuple(sorted(p.identity for p in structural)),events)
 
 
@@ -325,5 +329,5 @@ def verified_comparisons(native, root_index, arms, episode):
     represented=derive_comparisons(root,b[0][0],b[2][0],b[3][0],b[4][0],packet.zone_counts[0],packet.history[0],arms,episode=episode,packet=packet)
     # The checked common-world steps cover every exact arm; no duplicate
     # native preflight is required here after source/packet verification.
-    events=_checked_native_events(native,root_index,arms,root)
+    events=_checked_native_events(native,root_index,arms,root,episode)
     return _join_verified(root,arms,represented,events)

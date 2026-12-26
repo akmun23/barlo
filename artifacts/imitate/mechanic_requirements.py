@@ -241,6 +241,7 @@ class Evidence:
     modifier: str = ""
     planet_hand: str = ""
     copy_slot: int | None = None  # stable ID of the copying Joker
+    edge_id: str = ""  # derived exact semantic pair identity; empty only for diagnostic rows
 
 
 def verified_fixture_effects(receipt: bytes | None) -> frozenset[tuple[str,str]]:
@@ -348,6 +349,8 @@ def admit(row: Evidence) -> tuple[str, str]:
     if row.pack != rule.pack or any(type(n) is not int for n in row.pack):
         raise ValueError("wrong pack shape or remaining choices")
     _targets(row)
+    if not isinstance(row.edge_id,str) or row.edge_id and (len(row.edge_id)!=64 or set(row.edge_id)-set("0123456789abcdef")):
+        raise ValueError("invalid exact mechanic edge identity")
     if (type(row.stage) is not Stage or type(row.weight) not in (float, int)
             or not isfinite(row.weight) or row.weight < 0
             or (row.weight > 0) != (row.stage == Stage.EFFECTIVE_WEIGHT)
@@ -362,6 +365,7 @@ class Coverage:
     weights: dict[str, float]
     item_groups: dict[tuple[str,str,str,Stage],int]
     missing: frozenset[tuple[str, str]]
+    unbound_edges: int = 0
 
     def require_complete(self) -> None:
         if self.missing:
@@ -370,7 +374,7 @@ class Coverage:
     def require_production_ready(self) -> None:
         # Structural rows and caller weights are not authenticated training.
         # A future verified reader bridge must qualify this gate explicitly.
-        if not PRODUCTION_ENABLED or None in (QUALIFIED_FIXTURE_RECEIPT_SHA, QUALIFIED_FIXTURE_NATIVE_SHA, QUALIFIED_FIXTURE_SOURCE_SHA):
+        if self.unbound_edges or not PRODUCTION_ENABLED or None in (QUALIFIED_FIXTURE_RECEIPT_SHA, QUALIFIED_FIXTURE_NATIVE_SHA, QUALIFIED_FIXTURE_SOURCE_SHA):
             raise ValueError("mechanic production evidence not qualified")
         self.require_complete()
 
@@ -388,9 +392,11 @@ def check(rows, fixture_receipt=None, *, through=Stage.EFFECTIVE_WEIGHT) -> Cove
     groups, items = defaultdict(set),defaultdict(set)
     weights = dict.fromkeys(RULES, 0.0)
     seen = set()
+    unbound=0
     for row in rows:
         group, split = admit(row)
-        key = row.script, row.mechanic, row.item, row.targets
+        unbound+=int(not row.edge_id)
+        key = ("verified-edge",row.edge_id) if row.edge_id else (row.script,row.mechanic,row.item,row.targets)
         if key in seen:
             raise ValueError("duplicate comparison")
         seen.add(key)
@@ -412,4 +418,4 @@ def check(rows, fixture_receipt=None, *, through=Stage.EFFECTIVE_WEIGHT) -> Cove
             train = split == "train"
             if counts[name, split, through if train else min(through,Stage.INFORMATIVE)] < (2 if train else 1):
                 missing.add((name, split))
-    return Coverage(counts, weights, item_counts, frozenset(missing))
+    return Coverage(counts, weights, item_counts, frozenset(missing),unbound)

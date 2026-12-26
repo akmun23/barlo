@@ -55,7 +55,7 @@ def writer_source_digest():
     """Immutable implementation identity, not only model or task count."""
     here=Path(__file__).parent
     names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py",
-           "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_economy_evidence.py","mechanic_requirements.py")
+           "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_economy_evidence.py","mechanic_deck_evidence.py","mechanic_requirements.py")
     return digest([(name,sha(here/name)) for name in names])
 
 
@@ -358,7 +358,7 @@ def _collect_verified_mechanics(native,plan,identity,source_path):
         event_worlds.add(world)
         packets.append(dict(root=event.root_key,world=event.world,actor=event.actor_receipt_sha,
                             structural=result.structural,event_pairs=tuple(oriented(p) for p in event.comparisons),
-                            bindings=event.step_bindings,shortages=event.unavailable,
+                            bindings=event.step_bindings,shortages=event.unavailable,deck_shortages=event.deck_shortages,
                             pairs=tuple(oriented(p) for p in result.comparisons),
                             qualified=tuple(oriented(p) for p in result.comparisons if p.evidence.stage==Stage.NATIVE_QUALIFIED)))
         comparisons.append(result.comparisons)

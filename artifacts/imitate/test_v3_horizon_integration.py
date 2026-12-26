@@ -106,7 +106,7 @@ def test_shop_screening_and_source_isolation(ante):
     public.zone_counts[0, 3] = 1
     entry = nominate(obs, ctx, public, {"END_SHOP": None, "BUY_0": None, "REROLL": None}, phase="shop")
     assert t.v3_catalog(entry)[2][idx("BUY_0"), ()]["item"] == "j_trading"
-    root = dict(entry["root"], ante=ante, shop_in_ante=1, script=script, disposition="action-choice")
+    root = dict(entry["root"], deck="b_red", ante=ante, shop_in_ante=1, script=script, disposition="action-choice")
     ep = dict(part, roots=[root], final_script=script + "end_shop\n")
     key = t.v3_root_key(root)
     required = t.v3_screening([ep], "build", {key: "qualified"}, {key})
@@ -132,3 +132,44 @@ def test_ante0_and_material_omissions_are_explicit():
     entry['evidence']['unrepresented_legal']={str(target):'omitted by heuristic'}
     with pytest.raises(ValueError,match='material legal action omitted'):
         t.v3_catalog(entry)
+
+
+def test_joint_deck_ante_source_counts_and_independent_informative_gate():
+    script=next(f"seed ANTE{i} deck b_red stake 8\n" for i in range(500)
+                if (p:=h.coverage_v3_partition(f"seed ANTE{i} deck b_red stake 8\n"))["role"]=="build" and p["horizon"]=="early")
+    part=h.coverage_v3_partition(script)
+    obs,ctx,*_=fixture()
+    group(obs,"shop")[0,:2]=[1,center("j_trading")]
+    public=packet([(7,0)])
+    public.zone_counts[0,3]=1
+    entry=nominate(obs,ctx,public,{"END_SHOP":None,"BUY_0":None},phase="shop")
+    root=entry["root"]
+    root.update(deck="b_red",ante=1,script=script,seed=1,fingerprint=[1,2],shop_in_ante=1,disposition="action-choice")
+    entry["native_qualified"]=True
+    forced=dict(root,fingerprint=[2,2],disposition="deterministic-action",action=idx("END_SHOP"),picks=[],legal=[[idx("END_SHOP"),0,-1,0]],public_items={})
+    ep=dict(part,roots=[root,forced],final_script=script+"end_shop\n")
+    selected={t.v3_root_key(root)}
+    ledger={t.v3_root_key(root):"qualified",t.v3_root_key(forced):"deterministic-action"}
+    counts={}
+    req=t.v3_screening([ep],"build",ledger,selected,source_counts=counts)
+    joint=f'{part["split"]}|deck-ante|b_red:1'
+    assert dict(counts[joint])==dict(observed=2,eligible=1,selected=1,forced=1,outside_horizon=0)
+    schema={"synthetic":True}
+    plan=dict(coverage_version=3,actor_schema=schema,source_role="build",stages=t.V3_ROLE_STAGES["build"],screening=ledger,
+              pack_requirements=sorted(map(list,req)),source_ante_counts={k:dict(v) for k,v in counts.items()},roots=[entry])
+    manifest={"meta":{"actor_schema":schema}}
+    arms=entry["actions"]
+    record=dict(root_index=0,root=root,actions=arms,seeds=t.worlds(0,plan["stages"][0],8),discovery=[[[False,1]]*8 for _ in arms],
+                confirmation_actions=arms,confirmation_seeds=t.worlds(0,plan["stages"][1],24),confirmation=[[[False,1]]*24 for _ in arms])
+    tied=t.validate_v3_plan(plan,manifest,{"roots":[record]},raise_on_failure=False)
+    assert tied["ante_matrix"][joint]["confirmation"]==1 and tied["ante_matrix"][joint]["informative"]==0
+    assert joint+"|informative" in tied["missing"]
+    record["confirmation"][1]=[[True,9]]*24
+    signed=t.validate_v3_plan(plan,manifest,{"roots":[record]},raise_on_failure=False)
+    assert signed["ante_matrix"][joint]["informative"]==1 and joint+"|informative" not in signed["missing"]
+    report=t.v3_aggregate_ante_audit([signed,dict(source_role="fatal",stage="confirmation",ante_matrix={})])
+    assert report["missing"][f'{part["split"]}|deck-ante|b_black:8']=="source-unobserved"
+    assert joint not in report["missing"]
+    bad=dict(plan,source_ante_counts={**plan["source_ante_counts"],joint:{**plan["source_ante_counts"][joint],"informative":99}})
+    with pytest.raises(ValueError,match="source ante count"):
+        t.validate_v3_plan(bad,manifest,raise_on_failure=False)
