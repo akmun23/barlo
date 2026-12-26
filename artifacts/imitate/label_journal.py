@@ -16,6 +16,20 @@ from imitate import gpu
 ROOT = Path("artifacts/imitate")
 JOURNAL = ROOT / "label_journal.sqlite3"
 PAUSE = ROOT / "pause_labeling"
+CLEAN_NATIVE = "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b"
+CLEAN_STEM = "clean_terminal_teacher_599cae91"
+
+
+def is_clean_stage(name):
+    return name == CLEAN_STEM or name.startswith(CLEAN_STEM + "-")
+
+
+def journal_path(name):
+    return ROOT / "clean_label_journal_599cae91.sqlite3" if is_clean_stage(name) else JOURNAL
+
+
+def pause_path(name):
+    return ROOT / "pause_clean_labeling" if is_clean_stage(name) else PAUSE
 
 
 def sha(path):
@@ -86,6 +100,13 @@ class Journal:
 def journal_version(version, dev):
     """Preserve old identities; prepared versions already bind precision."""
     device = torch.device(dev).type
+    if isinstance(version, str) and version.startswith("prepared-2:"):
+        parts = version.split(":")
+        precision = {"cuda": "cuda-fp32", "cpu": "cpu-fp32"}.get(device)
+        native_threads = "6" if device == "cuda" else "2"
+        if len(parts) != 9 or precision is None or parts[1] != precision or parts[7:] != ["2", native_threads]:
+            raise ValueError("clean prepared version/device precision/thread mismatch")
+        return version
     if isinstance(version, str) and version.startswith("prepared-1:"):
         parts = version.split(":")
         precision = {"cuda": "cuda-bf16", "cpu": "cpu-fp32"}.get(device)
@@ -104,30 +125,42 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
     """
     cuda = torch.device(dev).type == "cuda"
     bound_version = journal_version(version, dev)
-    prepared_cpu = isinstance(version, str) and version.startswith("prepared-1:") and not cuda
-    if prepared_cpu and (
+    clean = is_clean_stage(name)
+    if clean != (isinstance(version, str) and version.startswith("prepared-2:")):
+        raise ValueError("clean prepared identity requires its own strict journal")
+    prepared_fp32 = clean or (isinstance(version, str) and version.startswith("prepared-1:") and not cuda)
+    if prepared_fp32 and (
         not getattr(model, "eval_fp32", False)
         or torch.get_float32_matmul_precision() != "highest"
         or any(p.is_floating_point() and p.dtype != torch.float32 for p in model.parameters())
     ):
-        raise ValueError("prepared CPU requires explicit FP32 actor and highest matmul precision")
+        raise ValueError("prepared FP32 requires explicit FP32 actor and highest matmul precision")
+    if clean and (
+        sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != CLEAN_NATIVE
+        or torch.get_num_threads() != 2
+        or torch.backends.cuda.matmul.allow_tf32
+        or torch.backends.cudnn.allow_tf32
+    ):
+        raise ValueError("clean prepared wheel, threads or FP32 precision changed")
     if not tasks:
         return {}
     # Never resume a GPU policy journal with potentially different CPU arithmetic.
     meta = signature(tasks, native.rows, model_path, ranker_path, method, bound_version)
-    j = Journal(JOURNAL, name, meta)
+    if (json.loads(meta)["native"] == CLEAN_NATIVE) != clean:
+        raise ValueError("corrected native and historical terminal journals may not mix")
+    j = Journal(journal_path(name), name, meta)
     try:
         result = j.load(tasks)
         pending = [t for t in tasks if t not in result]
         print(encode(dict(journal=name, resumed=len(result), total=len(tasks))), flush=True)
         for start in range(0, len(pending), native.n):
-            while PAUSE.exists():
+            while pause_path(name).exists():
                 time.sleep(2)
             batch = pending[start : start + native.n]
             with gpu() if cuda else contextlib.nullcontext():
                 model.to(dev).eval()
                 try:
-                    with torch.autocast("cpu", enabled=False) if prepared_cpu else contextlib.nullcontext():
+                    with torch.autocast(torch.device(dev).type, enabled=False) if prepared_fp32 else contextlib.nullcontext():
                         values = getattr(native, method)(model, dev, batch, *extra)
                 finally:
                     model.to("cpu")

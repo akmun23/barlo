@@ -52,7 +52,7 @@ def roots():
                     yield dict(r, focus="nebula_loss_shop")
 
 
-def visible(g):
+def visible(g, *, material=False):
     o = encode(g, True)
     hf = o["tok_f"][o["tok_i"][:, 0] == 10]
     played = np.rint(np.expm1(hf[:, 3])).astype(int)
@@ -79,13 +79,25 @@ def visible(g):
         for i, (n, cost) in enumerate(packs):
             if n.startswith("p_celestial") and f"open {i}" in legal:
                 candidates[f"OPEN_{i}"] = ("open", n)
+        if material:
+            for i, (n, _) in enumerate(items(o, 2)):
+                if f"sell_joker {i}" in legal:
+                    candidates[f"SELL_JOKER_{i}"] = ("sell_joker", n)
+            for i, (n, _) in enumerate(items(o, 5)):
+                if f"redeem {i}" in legal:
+                    candidates[f"REDEEM_{i}"] = ("voucher", n)
+            if "reroll" in legal:
+                candidates["REROLL"] = ("reroll", None)
     elif g.phase == "pack" and any(n in PLANETS for n, _ in offered):
         if "skip_pack" in legal:
             candidates["SKIP_PACK"] = ("skip", None)
         for i, (n, cost) in enumerate(offered):
             if n in PLANETS and f"pick {i} 0" in legal:
                 candidates[f"PICK_{i}"] = ("pick", n)
-    if not any(k in {"use", "sell", "buy_planet", "buy_use", "open", "pick"} for k, _ in candidates.values()):
+    meaningful = {"use", "sell", "buy_planet", "buy_use", "open", "pick"}
+    if material:
+        meaningful.update(("buy_joker", "sell_joker", "voucher", "reroll"))
+    if not any(k in meaningful for k, _ in candidates.values()):
         return None
     return dict(
         candidates=candidates,

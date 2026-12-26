@@ -27,8 +27,8 @@ import torch
 from antezero_agent.env import ACTIONS
 from computed import load_policy
 from imitate import cool, gpu
-from label_journal import JOURNAL, encode, sha, task_hash
-from mechanic_terminal_teacher import PREPARED, check_plan_collisions, stage_tasks
+from label_journal import CLEAN_NATIVE, CLEAN_STEM, JOURNAL, encode, journal_path, sha, task_hash
+from mechanic_terminal_teacher import PREPARED, check_plan_collisions, clean_episodes, clean_plan_source, stage_tasks
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
 from selfplay_own import add_win_head
@@ -136,8 +136,12 @@ def journal_prefix(stem, report):
 class Provenance:
     def __init__(self, model, native, ranker, qualified=()):
         self.model, self.native, self.ranker = model, native, ranker
+        self.clean = native == CLEAN_NATIVE
+        if self.clean and qualified:
+            raise ValueError("clean training cannot qualify historical native wheels")
         self.qualified = {native, *qualified}
-        self.db = sqlite3.connect(f"file:{JOURNAL}?mode=ro", uri=True) if JOURNAL.is_file() else None
+        journal = journal_path(CLEAN_STEM) if self.clean else JOURNAL
+        self.db = sqlite3.connect(f"file:{journal}?mode=ro", uri=True) if journal.is_file() else None
         self.runs = (
             []
             if self.db is None
@@ -180,15 +184,21 @@ class Provenance:
         if not isinstance(version, str) or version != cm.get("version"):
             return {}
         parts = version.split(":")
-        if (
-            len(parts) != 7
-            or parts[0] != "prepared-1"
-            or parts[1] not in ("cuda-bf16", "cpu-fp32")
-            or parts[5] != digest
+        if stem == CLEAN_STEM:
+            if (
+                self.native != CLEAN_NATIVE or len(parts) != 9 or parts[0] != "prepared-2"
+                or parts[1] not in ("cuda-fp32", "cpu-fp32") or parts[5] != digest
+                or parts[7:] != ["2", "6" if parts[1] == "cuda-fp32" else "2"]
+            ):
+                return {}
+        elif (
+            len(parts) != 7 or parts[0] != "prepared-1"
+            or parts[1] not in ("cuda-bf16", "cpu-fp32") or parts[5] != digest
+            or self.native == CLEAN_NATIVE
         ):
             return {}
         receipt = report.get("prepared_receipt")
-        if (parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
+        if (stem == CLEAN_STEM or parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
             return {}
         slots, discovery, confirm = map(int, parts[2:5])
         if slots <= 0 or not (0 < discovery <= 100 and 0 < confirm <= 100) or not parts[6]:
@@ -259,9 +269,12 @@ class Provenance:
                 raw = path.read_bytes()
                 plan = json.loads(raw)
                 check_plan_collisions(path, [e["root"] for e in plan["roots"]], PREPARED[stem])
-                source = "overnight_coverage.jsonl.gz"
-                if plan.get("source_path", source) != source or plan.get("source_sha") != sha(BASE / source):
-                    raise ValueError("prepared source differs")
+                if stem == CLEAN_STEM:
+                    clean_plan_source(plan, self.model, self.ranker, self.native)
+                else:
+                    source = "overnight_coverage.jsonl.gz"
+                    if plan.get("source_path", source) != source or plan.get("source_sha") != sha(BASE / source):
+                        raise ValueError("prepared source differs")
                 prepared = self.prepared(stem, report, plan, hashlib.sha256(raw).hexdigest())
             except (OSError, KeyError, TypeError, ValueError, sqlite3.Error):
                 prepared = {}
@@ -271,13 +284,15 @@ class Provenance:
             # The complete receipt above already established a single,
             # exact generation across both device-bound stages.
             version = next(m["version"] for name, m in self.runs if name.startswith(f"{stem}-discovery:"))
-            mode = "cpu-fp32" if version.split(":")[1] == "cpu-fp32" else "gpu"
+            mode = {"cpu-fp32": "cpu-fp32", "cuda-fp32": "gpu-fp32", "cuda-bf16": "gpu"}[version.split(":")[1]]
             return f"verified:{mode}:{self.native}"
         return "unverified"
 
     def label(self, stem, report, r, actions, values, seeds):
         if stem == "typed_capacity_targets":
             return "auxiliary_not_terminal"
+        if (self.native == CLEAN_NATIVE) != (stem == CLEAN_STEM):
+            return "historical_not_clean"
         if stem in PREPARED:
             return self.prepared_label(stem, report, r, actions, values, seeds)
         prefix = journal_prefix(stem, report) + ":"
@@ -333,7 +348,47 @@ class Provenance:
             self.db.close()
 
 
+def clean_winner_controls(proof, excluded):
+    """Own winner retention only from the same corrected complete source."""
+    plan = json.loads((BASE / f"{CLEAN_STEM}.plan.json").read_text())
+    manifest, source, journal = clean_plan_source(plan, proof.model, proof.ranker, proof.native)
+    buckets = collections.defaultdict(list)
+    for ep in clean_episodes(manifest, source, journal):
+        if not ep["outcome"]["won"]:
+            continue
+        for r in ep["roots"]:
+            group = seed_group(r)
+            if group in excluded or str(r["seed"]) in excluded:
+                break
+            key = (r["deck"], split(r))
+            if len(buckets[key]) < 8:
+                buckets[key].append(r)
+            break
+    rows = []
+    keys = sorted(buckets)
+    while keys and len(rows) < 225:
+        for key in list(keys):
+            if buckets[key]:
+                rows.append(buckets[key].pop(0))
+            else:
+                keys.remove(key)
+            if len(rows) == 225:
+                break
+    parts = collections.Counter(split(r) for r in rows)
+    if parts["train"] < 8 or min(parts["val"], parts["test"]) < 3:
+        raise RuntimeError("insufficient exact corrected winner-retention controls")
+    return rows, {
+        "source_sha": manifest["source_sha"], "manifest_sha": plan["source_manifest_sha"],
+        "groups": len({seed_group(r) for r in rows}), "splits": dict(parts),
+    }
+
+
 def load(stems, proof, audit, uncertainty=False):
+    clean = proof.native == CLEAN_NATIVE
+    if clean and list(stems) != [CLEAN_STEM]:
+        raise ValueError("clean corrected training requires only its own terminal curriculum")
+    if not clean and CLEAN_STEM in stems:
+        raise ValueError("clean terminal curriculum requires corrected native")
     roots = []
     indices = {}
     pref = []
@@ -375,7 +430,7 @@ def load(stems, proof, audit, uncertainty=False):
                 continue
             tag = proof.label(stem, report, r, actions, vals, seeds)
             status[stem, tag] += 1
-            if not audit and not tag.startswith("verified:"):
+            if (clean or not audit) and not tag.startswith("verified:"):
                 continue
             if uncertainty and not (tag.startswith("verified:") and tag.endswith(proof.native)):
                 continue
@@ -425,6 +480,16 @@ def load(stems, proof, audit, uncertainty=False):
     # Own successful and strategic actions retain incumbent behaviour. No
     # external imitation banks; group selection uses entire source game.
     controls = []
+    if clean:
+        # Refuse even a clean winner-only run with no verified terminal rows.
+        if not pref and not tie:
+            raise RuntimeError("no exact corrected terminal evidence")
+        excluded = {seed_group(r) for r in roots} | {str(r["seed"]) for r in roots}
+        rows, control_meta = clean_winner_controls(proof, excluded)
+        controls.extend((add(r), macro(r["action"], r["picks"])) for r in rows)
+        source_hashes["clean_winner_retention"] = hashlib.sha256(encode(control_meta).encode()).hexdigest()
+        status["clean_winner_retention", "verified"] = len(controls)
+        return roots, pref, tie, controls, {"|".join(k): v for k, v in status.items()}, source_hashes
     if uncertainty:
         from winner_retention import load_verified_controls
 
@@ -1107,7 +1172,7 @@ def selftest():
 def main():
     selftest()
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--sources", nargs="+", default=STEMS)
+    p.add_argument("--sources", nargs="+")
     p.add_argument("--start", type=Path, default=MODEL)
     p.add_argument("--out", type=Path, default=BASE / "own_unified_preferences.pt")
     p.add_argument("--slots", type=int, default=64)
@@ -1158,6 +1223,8 @@ def main():
     }
     if any(len(x) != 64 or any(c not in "0123456789abcdef" for c in x) for x in args.qualified_native):
         raise ValueError("qualified native values must be full SHA-256 hashes")
+    if args.sources is None:
+        args.sources = [CLEAN_STEM] if metadata["native"] == CLEAN_NATIVE else [s for s in STEMS if s != CLEAN_STEM]
     metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
     metadata["qualified_native"] = list(args.qualified_native)
     metadata["audit_only"] = not args.run
@@ -1176,6 +1243,12 @@ def main():
     try:
         model, _ = load_policy(str(args.start), native.env.groups, "cpu")
         model = add_win_head(model, str(args.start)).eval()
+        if metadata["native"] == CLEAN_NATIVE:
+            model.float()
+            model.eval_fp32 = True
+            torch.set_float32_matmul_precision("highest")
+            torch.backends.cuda.matmul.allow_tf32 = False
+            torch.backends.cudnn.allow_tf32 = False
         roots, data, pref, ties, controls = validate(native, model, roots, pref, ties, controls)
     finally:
         native.close()

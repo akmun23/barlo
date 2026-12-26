@@ -13,21 +13,33 @@ import argparse
 import collections
 import contextlib
 import fcntl
+import gzip
 import hashlib
 import itertools
 import json
 import math
 import sqlite3
+import zlib
 from pathlib import Path
 
 import antezero_sim as sim
 import numpy as np
 import torch
-from antezero_agent.env import ACTIONS
+from antezero_agent.env import ACTIONS, DECKS
 from blind_ranker import BlindRanker
 from computed import greedy, load_policy
 from imitate import cool
-from label_journal import JOURNAL, encode, journal_version, run_batched, sha, signature
+from label_journal import (
+    CLEAN_NATIVE,
+    CLEAN_STEM,
+    JOURNAL,
+    encode,
+    journal_path,
+    journal_version,
+    run_batched,
+    sha,
+    signature,
+)
 from mechanic_coverage_audit import SPECTRALS, family, group, touched_item
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
@@ -283,13 +295,13 @@ def preflight(native, model):
             out = list(dict.fromkeys([base, *unique.values()]))
             if len(out) > 1:
                 arms[i] = out
-                evidence[i] = dict(
-                    enumerated=len(cs),
-                    scored=len(ranked),
-                    focused=row["focus"],
-                    ranked_best=ranked[:2],
-                    ranked_worst=ranked[-1:],
-                )
+                evidence[i] = {
+                    "enumerated": len(cs),
+                    "scored": len(ranked),
+                    "focused": row["focus"],
+                    "ranked_best": ranked[:2],
+                    "ranked_worst": ranked[-1:],
+                }
                 native.public_computed[i] = tuple(z[j].copy() for z in comp)
     good = actor_check(native, arms)
     ret = {}
@@ -307,6 +319,7 @@ PREPARED = {
     "scaling_terminal_teacher": (8410, 8411),
     "chance_consumable_teacher": (8420, 8421),
     "last_blind_rescue_teacher": (8430, 8431),
+    CLEAN_STEM: (8480, 8481),
 }
 
 
@@ -422,6 +435,272 @@ def check_plan_collisions(path, rows, stages):
                 raise ValueError(f"root identity collision with {other.name}")
 
 
+def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE):
+    """Only a complete manifest/export and durable clean generation qualify."""
+    from paired_fp32_eval import CLEAN_HARVEST_COHORTS, CLEAN_HARVEST_SEED
+
+    path = Path(path)
+    if path.parent != BASE or not path.is_file() or native_hash != CLEAN_NATIVE:
+        raise ValueError("clean manifest must be a completed local corrected harvest")
+    manifest = json.loads(path.read_text())
+    meta = manifest["meta"]
+    base, games = meta["base"], meta["games"]
+    prefix = f"clean_coverage_{CLEAN_NATIVE[:16]}"
+    if base != CLEAN_HARVEST_SEED:
+        prefix += f"_{base}"
+    source = BASE / f"{prefix}.jsonl.gz"
+    journal = BASE / f"{prefix}.sqlite3"
+    expected_counts = dict.fromkeys(DECKS, games // len(DECKS))
+    if (
+        path.name != f"{prefix}.manifest.json"
+        or CLEAN_HARVEST_COHORTS.get(base) != games
+        or meta.get("native") != native_hash
+        or meta.get("model") != model_hash
+        or meta.get("ranker") != ranker_hash
+        or meta.get("schema") != "clean-public-harvest-v1"
+        or meta.get("coverage_version") != 2
+        or meta.get("precision") != "FP32"
+        or meta.get("device") not in ("cpu", "cuda")
+        or meta.get("stake") != 8
+        or meta.get("torch_threads") != 2
+        or meta.get("native_threads") != (2 if meta["device"] == "cpu" else 6)
+        or meta.get("terminal_labels") != "none; only newly harvested public own roots"
+        or manifest.get("source_path") != source.name
+        or manifest.get("source_groups") != games
+        or manifest.get("deck_games") != expected_counts
+        or not source.is_file()
+        or not journal.is_file()
+        or manifest.get("source_sha") != sha(source)
+    ):
+        raise ValueError("clean harvest provenance or completed cohort differs")
+    expected = {(DECKS[i % len(DECKS)], base + i) for i in range(games)}
+    generation = json.dumps(meta, sort_keys=True)
+    with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
+        if (
+            db.execute("SELECT metadata FROM clean_generation").fetchall() != [(generation,)]
+            or db.execute("SELECT DISTINCT run FROM games").fetchall() != [(generation,)]
+            or set(db.execute("SELECT deck,seed FROM games WHERE run=?", (generation,))) != expected
+        ):
+            raise ValueError("clean harvest durable journal is incomplete or changed")
+    return manifest, source, journal
+
+
+def clean_episodes(manifest, source, journal):
+    """Stream exact exported own roots; compare byte-for-byte to durable payload."""
+    generation = json.dumps(manifest["meta"], sort_keys=True)
+    groups = set()
+    with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db, gzip.open(source, "rb") as stream:
+        records = db.execute("SELECT deck,seed,payload FROM games WHERE run=? ORDER BY seed,deck", (generation,))
+        for (deck, seed, payload), line in zip(records, stream, strict=True):
+            raw = zlib.decompress(payload)
+            if raw + b"\n" != line:
+                raise ValueError("clean export differs from durable game")
+            ep = json.loads(raw)
+            outcome = ep["outcome"]
+            lineage = ep["final_script"].splitlines()[0].split()[1]
+            if (
+                ep["deck"] != deck or ep["seed"] != seed or not outcome["terminated"]
+                or outcome["truncated"] or lineage in groups
+            ):
+                raise ValueError("clean game identity or termination differs")
+            groups.add(lineage)
+            for r in ep["roots"]:
+                if (
+                    r["seed"] != seed or r["deck"] != deck or r["outcome"] != outcome
+                    or r["script"].splitlines()[0].split()[1] != lineage or len(r["fingerprint"]) != 2
+                ):
+                    raise ValueError("clean public root identity differs")
+            yield ep
+    if len(groups) != manifest["source_groups"]:
+        raise ValueError("clean export incomplete or duplicate canonical lineage")
+
+
+def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
+    """Prove every selected root is from the exact declared clean harvest."""
+    name = plan.get("source_manifest", "")
+    if not name or Path(name).name != name or not name.startswith("clean_coverage_"):
+        raise ValueError("clean prepared plan has no exact manifest")
+    manifest_path = BASE / name
+    if plan.get("source_manifest_sha") != sha(manifest_path):
+        raise ValueError("clean manifest hash changed")
+    manifest, source, journal = clean_manifest(manifest_path, model_hash, ranker_hash, native_hash)
+    if plan.get("source_path") != source.name or plan.get("source_sha") != manifest["source_sha"]:
+        raise ValueError("clean prepared source changed")
+    expected = {encode({k: v for k, v in e["root"].items() if k != "focus"}) for e in plan["roots"]}
+    if len(expected) != len(plan["roots"]):
+        raise ValueError("duplicate clean source roots")
+    for ep in clean_episodes(manifest, source, journal):
+        for r in ep["roots"]:
+            expected.discard(encode(r))
+    if expected:
+        raise ValueError("clean prepared root not found verbatim in own harvest")
+    return manifest, source, journal
+
+
+def clean_candidates(episodes):
+    """Bounded public loss-root pool, round-robin by deck, mode and split."""
+    from own_unified_preferences import split
+
+    rng = np.random.default_rng(8480)
+    buckets = collections.defaultdict(list)
+    counts = collections.Counter()
+    weak = {"b_black", "b_painted", "b_plasma", "b_nebula", "b_erratic"}
+    for ep in episodes:
+        if ep["outcome"]["won"]:
+            continue
+        rescue = [
+            r for r in ep["roots"] if r["family"] == "hand" and r["ante"] == ep["outcome"]["ante"]
+            and (ACTIONS[r["action"]].startswith("PLAY") or ACTIONS[r["action"]] == "DISCARD")
+        ]
+        shops = [
+            r for r in ep["roots"] if 1 <= r["ante"] <= 4 and r["family"] in ("shop", "planet_pack")
+            and any(k in r["opportunities"] for k in ("BUY", "BUY_USE", "OPEN", "USE_CONS", "SELL", "REDEEM", "REROLL", "PICK"))
+        ]
+        for mode, rows in (("rescue", rescue), ("build", shops)):
+            if not rows:
+                continue
+            root = max(rows, key=lambda r: len(r["script"])) if mode == "rescue" else max(
+                rows, key=lambda r: (len(r["opportunities"]), r["ante"] in (2, 3), -len(r["script"]))
+            )
+            key = (root["deck"], mode, split(root), root["ante"] in (5, 6))
+            counts[key] += 1
+            keep = buckets[key]
+            if len(keep) < 6:
+                keep.append((mode, root))
+            else:
+                i = int(rng.integers(counts[key]))
+                if i < 6:
+                    keep[i] = mode, root
+    keys = sorted(buckets, key=lambda k: (k[0] not in weak, not k[3], k[2] != "train", k))
+    selected = []
+    while keys and len(selected) < 480:
+        for key in list(keys):
+            if buckets[key]:
+                selected.append(buckets[key].pop())
+            else:
+                keys.remove(key)
+            if len(selected) == 480:
+                break
+    return selected
+
+
+def select_clean_curriculum(possible, limit=96):
+    """Balance independent lineages and decision families, not proxy wins alone."""
+    from own_unified_preferences import seed_group, split
+
+    weak = {"b_black", "b_painted", "b_plasma", "b_nebula", "b_erratic"}
+    used, out = set(), []
+    decks, splits, modes = collections.Counter(), collections.Counter(), collections.Counter()
+    split_targets = {"train": 0.7, "val": 0.15, "test": 0.15}
+    bank = list(possible)
+
+    def priority(item):
+        r, mode, evidence = item["root"], item["root"]["focus"], item["evidence"]
+        d, part = r["deck"], split(r)
+        positive = evidence.get("proxy_positive", evidence.get("probe_delta", 0) > 0)
+        return (
+            decks[d] != 0, modes[mode] / 0.5,
+            splits[part] / split_targets[part], decks[d] / (2 if d in weak else 1),
+            mode == "rescue" and r["ante"] not in (5, 6),
+            not positive, r["seed"],
+        )
+
+    while bank and len(out) < limit:
+        item = min(bank, key=priority)
+        bank.remove(item)
+        r = item["root"]
+        group = seed_group(r)
+        if group in used:
+            continue
+        used.add(group)
+        out.append(item)
+        decks[r["deck"]] += 1
+        splits[split(r)] += 1
+        modes[r["focus"]] += 1
+    return out, decks, splits, modes
+
+
+def build_clean_plan(manifest_path):
+    """Prepare a fresh high-signal cohort; no labels or historical source reads."""
+    from last_blind_rescue_teacher import candidate_arms
+    from last_blind_rescue_teacher import nominate as rescue_nominate
+    from nebula_loss_shop_teacher import nominate as shop_nominate
+    from nebula_loss_shop_teacher import visible as shop_visible
+    from own_unified_preferences import seed_group
+
+    native_hash = sha(next(Path(sim.__file__).parent.glob("*.so")))
+    model_hash, ranker_hash = sha(MODEL), sha(RANKER)
+    manifest_path = Path(manifest_path)
+    manifest, source, journal = clean_manifest(manifest_path, model_hash, ranker_hash, native_hash)
+    candidates = clean_candidates(clean_episodes(manifest, source, journal))
+    possible, checked = [], collections.Counter()
+    vmap = None
+    torch.set_num_threads(2)
+    for start in range(0, len(candidates), 32):
+        batch = candidates[start : start + 32]
+        native = Native([r for _, r in batch], 32, threads=2)
+        try:
+            if vmap is None:
+                model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
+                vmap = model.sel_vmap.cpu().numpy().copy()
+                del model
+            inds = [i for i in range(len(batch)) if native.ids[i] >= 0]
+            if not inds:
+                continue
+            on, b, c = native.input_rows(native.reset([(i, 0) for i in inds], False))
+            for j, i in enumerate(inds):
+                if not native.verify(on[j:j+1], [i])[0]:
+                    continue
+                mode, root = batch[i]
+                g = visible_game(native, i)
+                base = macro(root["action"], root["picks"])
+                if mode == "rescue":
+                    arms = candidate_arms(root, c[2][j], c[3][j], b[2][j], b[3][j], vmap)
+                    result = rescue_nominate(g, arms, seed_group(root)) if len(arms) >= 2 else None
+                    if result is None:
+                        continue
+                    arms, evidence = result
+                else:
+                    facts = shop_visible(g, material=True)
+                    result = shop_nominate(g, root, facts, start+i) if facts else None
+                    if result is None:
+                        continue
+                    arms, gain, evidence = result
+                    evidence = evidence | {"probe_delta": gain}
+                arms = list(dict.fromkeys(arms))[:3]
+                if len(arms) >= 2 and arms[0] == base:
+                    possible.append({"root": dict(root, focus=mode), "actions": arms, "evidence": evidence})
+                    checked[mode] += 1
+        finally:
+            native.close()
+        if len(possible) >= 210 and {e["root"]["deck"] for e in possible} == set(DECKS) and min(checked["rescue"], checked["build"]) >= 55:
+            break
+    if not possible:
+        raise RuntimeError("no replay-verified material rescue/build alternatives")
+    selected, _, _, _ = select_clean_curriculum(possible, 120)
+    native = Native([e["root"] for e in selected], 32, threads=2)
+    try:
+        legal = actor_check(native, {i: e["actions"] for i, e in enumerate(selected)})
+        eligible = [e for i, e in enumerate(selected) if all((i, a) in legal for a in e["actions"])]
+    finally:
+        native.close()
+    out, decks, splits, modes = select_clean_curriculum(eligible)
+    if len(out) < 75 or set(decks) != set(DECKS) or min(splits["val"], splits["test"]) < 8 or min(modes["rescue"], modes["build"]) < 20:
+        raise RuntimeError(f"insufficient independent clean curriculum: {len(out)}, {decks}, {splits}, {modes}")
+    plan = {
+        "source_manifest": manifest_path.name, "source_manifest_sha": sha(manifest_path),
+        "source_sha": manifest["source_sha"], "source_path": source.name,
+        "stages": PREPARED[CLEAN_STEM], "model_sha": model_hash, "ranker_sha": ranker_hash, "wheel_sha": native_hash,
+        "roots": out, "candidate_roots": len(candidates), "decks": decks, "splits": splits, "modes": modes,
+    }
+    path = BASE / f"{CLEAN_STEM}.plan.json"
+    if path.exists():
+        raise ValueError("clean immutable plan already exists")
+    check_plan_collisions(path, [e["root"] for e in out], PREPARED[CLEAN_STEM])
+    atomic(path, plan)
+    print(json.dumps({k: v for k, v in plan.items() if k != "roots"}, sort_keys=True), flush=True)
+
+
 def prepared_plan(stem, args):
     if stem not in PREPARED:
         raise ValueError(f"unknown prepared curriculum {stem}")
@@ -433,16 +712,19 @@ def prepared_plan(stem, args):
     stages = PREPARED[stem]
     if tuple(plan.get("stages", ())) != stages:
         raise ValueError("prepared plan has absent or conflicting world namespace")
-    source = "overnight_coverage.jsonl.gz"
-    if plan.get("source_path", source) != source:
-        raise ValueError("prepared plan has unexpected source")
-    for key, file in (
-        ("source_sha", BASE / source),
-        ("model_sha", MODEL),
-        ("ranker_sha", RANKER),
-        ("wheel_sha", next(Path(sim.__file__).parent.glob("*.so"))),
-    ):
-        if plan.get(key) != sha(file):
+    native_hash = sha(next(Path(sim.__file__).parent.glob("*.so")))
+    model_hash, ranker_hash = sha(MODEL), sha(RANKER)
+    clean = stem == CLEAN_STEM
+    if clean != (native_hash == CLEAN_NATIVE):
+        raise ValueError("clean corrected native and historical plans may not mix")
+    if clean:
+        clean_plan_source(plan, model_hash, ranker_hash, native_hash)
+    else:
+        source = "overnight_coverage.jsonl.gz"
+        if plan.get("source_path", source) != source or plan.get("source_sha") != sha(BASE / source):
+            raise ValueError("prepared plan has unexpected source")
+    for key, expected in (("model_sha", model_hash), ("ranker_sha", ranker_hash), ("wheel_sha", native_hash)):
+        if plan.get(key) != expected:
             raise ValueError(f"prepared plan has absent or changed {key}")
     rows = [r["root"] for r in plan["roots"]]
     check_plan_collisions(path, rows, stages)
@@ -479,13 +761,16 @@ def prepared_plan(stem, args):
     precision = {"cuda": "cuda-bf16", "cpu": "cpu-fp32"}.get(device)
     if precision is None:
         raise ValueError("unsupported prepared device")
-    version = f"prepared-1:{precision}:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
+    if clean:
+        version = f"prepared-2:{device}-fp32:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}:2:{2 if device == 'cpu' else 6}"
+    else:
+        version = f"prepared-1:{precision}:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
     return plan, rows, arms, stages, version
 
 
 def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
     """Reject incompatible restart and partial/non-prefix batch checkpoints."""
-    journal = JOURNAL if journal is None else journal
+    journal = (journal_path(name) if name.startswith(CLEAN_STEM) else JOURNAL) if journal is None else journal
     if not journal.exists():
         return
     meta = signature(tasks, native.rows, MODEL, RANKER, "grade", journal_version(version, dev))
@@ -503,7 +788,7 @@ def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
 
 def prepared_generation_guard(stem, version, journal=None):
     """Check BOTH stage identities before writing either stage."""
-    journal = JOURNAL if journal is None else journal
+    journal = (journal_path(stem) if stem == CLEAN_STEM else JOURNAL) if journal is None else journal
     found = []
     if journal.exists():
         with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
@@ -536,10 +821,13 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     if version != 1:
         journal_version(version, dev)
         prepared_generation_guard(stem, version)
-        if dev.type == "cpu":
+        if dev.type == "cpu" or stem == CLEAN_STEM:
             model.float()
             model.eval_fp32 = True
             torch.set_float32_matmul_precision("highest")
+            if stem == CLEAN_STEM:
+                torch.backends.cuda.matmul.allow_tf32 = False
+                torch.backends.cudnn.allow_tf32 = False
 
     def grade(phase, tasks):
         name = f"{stem}-{phase}"
@@ -568,7 +856,7 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         # Every nominated arm is retained for independent confirmation,
         # including worst and tied controls, not only discovery winners.
         finals[i] = [cs[j] for j in valid]
-        records.append(dict(root_index=i, root=rows[i], actions=cs, discovery=vals, seeds=w))
+        records.append({"root_index": i, "root": rows[i], "actions": cs, "discovery": vals, "seeds": w})
     atomic(BASE / f"{stem}.discovery.json", records)
     c = grade("confirm", stage_tasks(finals, stages[1], args.confirm, seed_fn))
     gains = harms = 0
@@ -581,8 +869,8 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
             good = [(a, b) for a, b in zip(vals[0], y, strict=True) if a is not None and b is not None]
             gains += sum(b[0] and not a[0] for a, b in good)
             harms += sum(a[0] and not b[0] for a, b in good)
-    report = dict(roots=records, eligible=len(arms), gains=gains, harms=harms)
-    if version != 1 and dev.type == "cpu":
+    report = {"roots": records, "eligible": len(arms), "gains": gains, "harms": harms}
+    if version != 1 and (dev.type == "cpu" or stem == CLEAN_STEM):
         report["prepared_receipt"] = {"version": version}
     atomic(BASE / f"{stem}.json", report)
 
@@ -594,24 +882,30 @@ def main():
     p.add_argument(
         "--device", choices=("cuda", "cpu"), default="cuda", help="prepared execution precision: CUDA BF16 or CPU FP32"
     )
+    p.add_argument("--clean-manifest", type=Path, help="prepare corrected terminal curriculum from a completed clean manifest")
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     args = p.parse_args()
     if args.device == "cpu" and not args.prepared:
         raise ValueError("CPU FP32 is supported only for explicit prepared curriculums")
+    if args.clean_manifest is not None:
+        if args.prepared != CLEAN_STEM or args.run:
+            raise ValueError("clean manifest is for explicit clean plan preparation only; grade separately")
+        build_clean_plan(args.clean_manifest)
+        return
     if args.prepared:
         plan, rows, arms, stages, version = prepared_plan(args.prepared, args)
         print(
             json.dumps(
-                dict(
-                    prepared=args.prepared,
-                    roots=len(rows),
-                    arms=sum(map(len, arms.values())),
-                    stages=stages,
-                    slots=args.slots,
-                    version=version,
-                )
+                {
+                    "prepared": args.prepared,
+                    "roots": len(rows),
+                    "arms": sum(map(len, arms.values())),
+                    "stages": stages,
+                    "slots": args.slots,
+                    "version": version,
+                }
             ),
             flush=True,
         )
@@ -650,20 +944,20 @@ def main():
         model.eval()
         if plan is None:
             arms, evidence = preflight(native, model)
-            plan = dict(
-                source_sha=sha(SOURCE),
-                model_sha=sha(MODEL),
-                wheel_sha=sha(next(Path(sim.__file__).parent.glob("*.so"))),
-                roots=[dict(root=rows[i], actions=cs, evidence=evidence[i]) for i, cs in arms.items()],
-            )
+            plan = {
+                "source_sha": sha(SOURCE),
+                "model_sha": sha(MODEL),
+                "wheel_sha": sha(next(Path(sim.__file__).parent.glob("*.so"))),
+                "roots": [{"root": rows[i], "actions": cs, "evidence": evidence[i]} for i, cs in arms.items()],
+            }
             atomic(PLAN, plan)
             print(
                 json.dumps(
-                    dict(
-                        eligible=len(arms),
-                        arms=sum(map(len, arms.values())),
-                        focus=collections.Counter(rows[i]["focus"] for i in arms),
-                    )
+                    {
+                        "eligible": len(arms),
+                        "arms": sum(map(len, arms.values())),
+                        "focus": collections.Counter(rows[i]["focus"] for i in arms),
+                    }
                 ),
                 flush=True,
             )
@@ -671,11 +965,11 @@ def main():
         if not args.run:
             print(
                 json.dumps(
-                    dict(
-                        eligible=len(rows),
-                        arms=sum(len(r["actions"]) for r in plan["roots"]),
-                        focus=collections.Counter(r["focus"] for r in rows),
-                    )
+                    {
+                        "eligible": len(rows),
+                        "arms": sum(len(r["actions"]) for r in plan["roots"]),
+                        "focus": collections.Counter(r["focus"] for r in rows),
+                    }
                 ),
                 flush=True,
             )

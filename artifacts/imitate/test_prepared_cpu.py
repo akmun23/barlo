@@ -28,7 +28,7 @@ def test_prepared_cpu_mock_journal_and_resume(tmp_path, monkeypatch):
     torch.set_float32_matmul_precision("highest")
     version = "prepared-1:cpu-fp32:2:2:2:digest:fixture"
     cuda = "prepared-1:cuda-bf16:2:2:2:digest:fixture"
-    rows = [dict(deck="b_red", seed=1, fingerprint=[1, 2], script="seed X")]
+    rows = [{"deck": "b_red", "seed": 1, "fingerprint": [1, 2], "script": "seed X"}]
     tasks = [(0, (0, ()), 1), (0, (1, ()), 1)]
     calls = []
 
@@ -114,17 +114,17 @@ def test_strict_prepared_receipt_mode_and_tamper(mode, tmp_path, monkeypatch):
     monkeypatch.setattr(trainer, "BASE", tmp_path)
     source = tmp_path / "overnight_coverage.jsonl.gz"
     source.write_bytes(b"fixture")
-    r = dict(deck="b_red", seed=1, script="seed X", fingerprint=[1, 2])
+    r = {"deck": "b_red", "seed": 1, "script": "seed X", "fingerprint": [1, 2]}
     cs = [(0, ()), (1, ())]
     stages = teacher.PREPARED[stem]
-    plan = dict(
-        stages=stages,
-        model_sha="m",
-        ranker_sha="r",
-        wheel_sha="n",
-        source_sha=journal.sha(source),
-        roots=[dict(root=r, actions=cs)],
-    )
+    plan = {
+        "stages": stages,
+        "model_sha": "m",
+        "ranker_sha": "r",
+        "wheel_sha": "n",
+        "source_sha": journal.sha(source),
+        "roots": [{"root": r, "actions": cs}],
+    }
     path = tmp_path / f"{stem}.plan.json"
     path.write_text(journal.encode(plan))
     digest = journal.sha(path)
@@ -136,23 +136,23 @@ def test_strict_prepared_receipt_mode_and_tamper(mode, tmp_path, monkeypatch):
     p.prepared_cache = {}
     for phase, stage in zip(("discovery", "confirm"), stages, strict=True):
         tasks = teacher.stage_tasks({0: cs}, stage, 2)
-        meta = dict(
-            tasks=journal.task_hash(tasks, [r]), model="m", ranker="r", native="n", method="grade", version=version
-        )
+        meta = {
+            "tasks": journal.task_hash(tasks, [r]), "model": "m", "ranker": "r", "native": "n", "method": "grade", "version": version
+        }
         name = f"{stem}-{phase}:" + hashlib.sha256(journal.encode(meta).encode()).hexdigest()[:20]
         p.runs.append((name, meta))
         p.cache[name] = {journal.encode(t): [True, 9] if t[1] == cs[0] else [False, 3] for t in tasks}
-    row = dict(
-        root_index=0,
-        root=r,
-        actions=cs,
-        discovery=[[[True, 9]] * 2, [[False, 3]] * 2],
-        seeds=trainer.worlds(0, stages[0], 2),
-        confirmation_actions=cs,
-        confirmation=[[[True, 9]] * 2, [[False, 3]] * 2],
-        confirmation_seeds=trainer.worlds(0, stages[1], 2),
-    )
-    report = json.loads(journal.encode(dict(roots=[row])))
+    row = {
+        "root_index": 0,
+        "root": r,
+        "actions": cs,
+        "discovery": [[[True, 9]] * 2, [[False, 3]] * 2],
+        "seeds": trainer.worlds(0, stages[0], 2),
+        "confirmation_actions": cs,
+        "confirmation": [[[True, 9]] * 2, [[False, 3]] * 2],
+        "confirmation_seeds": trainer.worlds(0, stages[1], 2),
+    }
+    report = json.loads(journal.encode({"roots": [row]}))
     if mode == "cpu-fp32":
         report["prepared_receipt"] = {"version": version}
     assert p.prepared(stem, report, plan, digest)
@@ -163,7 +163,7 @@ def test_strict_prepared_receipt_mode_and_tamper(mode, tmp_path, monkeypatch):
     )
     assert not p.prepared(stem, dict(report, prepared_receipt={"version": "tampered"}), plan, digest)
     if mode == "cpu-fp32":
-        assert not p.prepared(stem, dict(roots=report["roots"]), plan, digest)
+        assert not p.prepared(stem, {"roots": report["roots"]}, plan, digest)
     name, meta = p.runs[1]
     other = "cuda-bf16" if mode == "cpu-fp32" else "cpu-fp32"
     p.runs[1] = (name, dict(meta, version=version.replace(mode, other)))
@@ -174,28 +174,28 @@ def test_typed_auxiliary_overlap_requires_exact_canonical_split(tmp_path):
     source = tmp_path / "overnight_coverage.jsonl.gz"
     source.write_bytes(b"fixture")
     terminal_path = tmp_path / "last_blind_rescue_teacher.plan.json"
-    root = dict(deck="b_red", seed=1, script="seed X", fingerprint=[1, 2])
+    root = {"deck": "b_red", "seed": 1, "script": "seed X", "fingerprint": [1, 2]}
     terminal_path.write_text(json.dumps({"roots": [{"root": root}], "stages": [8430, 8431]}))
     typed_path = tmp_path / "typed_capacity_targets.plan.json"
     part = trainer.split(root)
-    evidence = dict(
-        source_plan=terminal_path.stem,
-        source_group=trainer.seed_group(root),
-        split=part,
-        source_outcome="loss",
-    )
-    aux = dict(
-        schema="typed-target-plan-v1",
-        source_path=source.name,
-        source_sha=journal.sha(source),
-        model_sha="a" * 64,
-        wheel_sha="b" * 64,
-        ranker_sha="c" * 64,
-        source_plans={terminal_path.stem: journal.sha(terminal_path)},
-        source_groups=1,
-        source_splits={part: 1},
-        roots=[dict(root=root, actions=[[0, []]], evidence=evidence)],
-    )
+    evidence = {
+        "source_plan": terminal_path.stem,
+        "source_group": trainer.seed_group(root),
+        "split": part,
+        "source_outcome": "loss",
+    }
+    aux = {
+        "schema": "typed-target-plan-v1",
+        "source_path": source.name,
+        "source_sha": journal.sha(source),
+        "model_sha": "a" * 64,
+        "wheel_sha": "b" * 64,
+        "ranker_sha": "c" * 64,
+        "source_plans": {terminal_path.stem: journal.sha(terminal_path)},
+        "source_groups": 1,
+        "source_splits": {part: 1},
+        "roots": [{"root": root, "actions": [[0, []]], "evidence": evidence}],
+    }
     typed_path.write_text(json.dumps(aux))
     teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
     # Exact same seed is allowed ONLY for this verified auxiliary modality.
@@ -220,3 +220,181 @@ def test_typed_auxiliary_overlap_requires_exact_canonical_split(tmp_path):
         teacher.check_plan_collisions(terminal_path, [root], (8430, 8431))
     proof = trainer.Provenance.__new__(trainer.Provenance)
     assert proof.label("typed_capacity_targets", {}, {}, [], [], []) == "auxiliary_not_terminal"
+
+
+def test_clean_manifest_source_and_receiver(tmp_path, monkeypatch):
+    import gzip
+    import zlib
+
+    import paired_fp32_eval as evaluate
+    from antezero_agent.env import DECKS
+    from paired_fp32_eval import CLEAN_HARVEST_SEED
+
+    monkeypatch.setattr(teacher, "BASE", tmp_path)
+    monkeypatch.setattr(trainer, "BASE", tmp_path)
+    monkeypatch.setattr(evaluate, "CLEAN_HARVEST_COHORTS", {CLEAN_HARVEST_SEED: 15})
+    model, ranker = tmp_path / "model", tmp_path / "ranker"
+    model.write_bytes(b"actor")
+    ranker.write_bytes(b"ranker")
+    monkeypatch.setattr(teacher, "MODEL", model)
+    monkeypatch.setattr(teacher, "RANKER", ranker)
+    native = journal.CLEAN_NATIVE
+    stem = journal.CLEAN_STEM
+    prefix = f"clean_coverage_{native[:16]}"
+    source, dbpath, manifest_path = (tmp_path / f"{prefix}{suffix}" for suffix in (".jsonl.gz", ".sqlite3", ".manifest.json"))
+    meta = {
+        "base": CLEAN_HARVEST_SEED, "games": 15, "model": journal.sha(model), "ranker": journal.sha(ranker), "native": native,
+        "schema": "clean-public-harvest-v1", "coverage_version": 2, "precision": "FP32", "device": "cpu", "stake": 8,
+        "torch_threads": 2, "native_threads": 2, "terminal_labels": "none; only newly harvested public own roots",
+        "torch": "fixture", "shard": 15,
+    }
+    generation = json.dumps(meta, sort_keys=True)
+    records = []
+    with gzip.open(source, "wb") as stream, sqlite3.connect(dbpath) as db:
+        db.execute("CREATE TABLE clean_generation(metadata TEXT)")
+        db.execute("INSERT INTO clean_generation VALUES (?)", (generation,))
+        db.execute("CREATE TABLE games(run TEXT,deck TEXT,seed INTEGER,payload BLOB)")
+        for i, deck in enumerate(DECKS):
+            seed = CLEAN_HARVEST_SEED + i
+            outcome = {"won": False, "ante": 5, "terminated": True, "truncated": False}
+            script = f"seed G{i} deck {deck} stake 8"
+            r = {"deck": deck, "seed": seed, "script": script, "fingerprint": [i, 1], "action": 6, "picks": [],
+                     "ante": 2, "family": "shop", "outcome": outcome, "opportunities": ["BUY"]}
+            ep = {"deck": deck, "seed": seed, "final_script": script, "outcome": outcome, "roots": [r]}
+            raw = json.dumps(ep).encode()
+            stream.write(raw + b"\n")
+            db.execute("INSERT INTO games VALUES (?,?,?,?)", (generation, deck, seed, zlib.compress(raw)))
+            records.append(r)
+    manifest = {"meta": meta, "source_path": source.name, "source_sha": journal.sha(source), "source_groups": 15,
+                    "deck_games": dict.fromkeys(DECKS, 1)}
+    manifest_path.write_text(json.dumps(manifest))
+    plan = {"source_manifest": manifest_path.name, "source_manifest_sha": journal.sha(manifest_path),
+                "source_path": source.name, "source_sha": manifest["source_sha"], "model_sha": journal.sha(model),
+                "ranker_sha": journal.sha(ranker), "wheel_sha": native, "stages": list(teacher.PREPARED[stem]),
+                "roots": [{"root": dict(records[0], focus="build"), "actions": [[6, []], [7, []]]}]}
+    path = tmp_path / f"{stem}.plan.json"
+    path.write_text(journal.encode(plan))
+    verified = teacher.clean_plan_source(plan, journal.sha(model), journal.sha(ranker), native)
+    assert len(list(teacher.clean_episodes(*verified))) == 15
+    proof = trainer.Provenance.__new__(trainer.Provenance)
+    proof.native, proof.model, proof.ranker = native, journal.sha(model), journal.sha(ranker)
+    proof.qualified = {native}
+    row = plan["roots"][0]["root"]
+    cs = [(6, ()), (7, ())]
+    for mode in ("cpu-fp32", "cuda-fp32"):
+        proof.runs, proof.cache, proof.prepared_cache = [], {}, {}
+        digest = journal.sha(path)
+        v = f"prepared-2:{mode}:2:2:2:{digest}:fixture:2:{2 if mode.startswith('cpu') else 6}"
+        for phase, stage in zip(("discovery", "confirm"), teacher.PREPARED[stem], strict=True):
+            tasks = teacher.stage_tasks({0: cs}, stage, 2)
+            m = {"tasks": journal.task_hash(tasks, [row]), "model": proof.model, "ranker": proof.ranker,
+                 "native": native, "method": "grade", "version": v}
+            name = f"{stem}-{phase}:" + hashlib.sha256(journal.encode(m).encode()).hexdigest()[:20]
+            proof.runs.append((name, m))
+            proof.cache[name] = {journal.encode(x): [True, 9] if x[1] == cs[0] else [False, 3] for x in tasks}
+        report = json.loads(journal.encode({"prepared_receipt": {"version": v}, "roots": [{
+            "root_index": 0, "root": row, "actions": cs, "discovery": [[[True, 9]] * 2, [[False, 3]] * 2],
+            "seeds": trainer.worlds(0, teacher.PREPARED[stem][0], 2), "confirmation_actions": cs,
+            "confirmation": [[[True, 9]] * 2, [[False, 3]] * 2],
+            "confirmation_seeds": trainer.worlds(0, teacher.PREPARED[stem][1], 2),
+        }]}))
+        assert proof.prepared(stem, report, plan, digest)
+        assert proof.prepared_label(stem, report, report["roots"][0], *trainer.terminal(stem, report["roots"][0])).startswith("verified:")
+        assert not proof.prepared(stem, {"roots": report["roots"]}, plan, digest)
+        name, m = proof.runs[1]
+        proof.runs[1] = (name, dict(m, version=v.replace(mode, "cuda-bf16")))
+        assert not proof.prepared(stem, report, plan, digest)
+
+    with pytest.raises(ValueError, match="manifest"):
+        teacher.clean_plan_source(dict(plan, source_manifest="overnight_coverage.manifest.json"),
+                                  journal.sha(model), journal.sha(ranker), native)
+    with pytest.raises(ValueError, match="verbatim"):
+        teacher.clean_plan_source(dict(plan, roots=[{"root": dict(records[0], action=7), "actions": [[7, []], [6, []]]}]),
+                                  journal.sha(model), journal.sha(ranker), native)
+    # Stale/modified manifest and incomplete durable DB fail closed.
+    with pytest.raises(ValueError, match="hash changed"):
+        teacher.clean_plan_source(dict(plan, source_manifest_sha="bad"), journal.sha(model), journal.sha(ranker), native)
+    with sqlite3.connect(dbpath) as db:
+        db.execute("DELETE FROM games WHERE seed=?", (records[0]["seed"],))
+    with pytest.raises(ValueError, match="incomplete"):
+        teacher.clean_plan_source(plan, journal.sha(model), journal.sha(ranker), native)
+    proof = trainer.Provenance.__new__(trainer.Provenance)
+    proof.native = native
+    with pytest.raises(ValueError, match="only its own"):
+        trainer.load(["last_blind_rescue_teacher"], proof, False)
+    proof.native = "old"
+    with pytest.raises(ValueError, match="corrected"):
+        trainer.load([stem], proof, False)
+
+
+@pytest.mark.parametrize("device", ["cpu", "cuda"])
+def test_clean_prepared_exact_modality_journal(device, tmp_path, monkeypatch):
+    import contextlib
+
+    monkeypatch.setattr(journal, "ROOT", tmp_path)
+    old = tmp_path / "historical.sqlite3"
+    old.write_bytes(b"do not open")
+    monkeypatch.setattr(journal, "JOURNAL", old)
+    monkeypatch.setattr(journal, "gpu", contextlib.nullcontext)
+    monkeypatch.setattr(journal.torch.cuda, "empty_cache", lambda: None)
+    model_path, ranker_path = tmp_path / "model", tmp_path / "ranker"
+    model_path.write_bytes(b"actor")
+    ranker_path.write_bytes(b"ranker")
+    real_sha = journal.sha
+    monkeypatch.setattr(journal, "sha", lambda p: journal.CLEAN_NATIVE if str(p).endswith(".so") else real_sha(p))
+    torch.set_num_threads(2)
+    torch.set_float32_matmul_precision("highest")
+    torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
+    model = torch.nn.Linear(2, 2).eval()
+    model.eval_fp32 = True
+    monkeypatch.setattr(model, "to", lambda _: model)
+    stem = journal.CLEAN_STEM
+    precision = f"{device}-fp32"
+    version = f"prepared-2:{precision}:2:2:2:digest:fixture:2:{2 if device == 'cpu' else 6}"
+    rows = [{"deck": "b_red", "seed": 1, "script": "seed X", "fingerprint": [1, 2]}]
+    tasks = [(0, (0, ()), 1), (0, (1, ()), 1)]
+
+    def grade(model, dev, batch):
+        assert torch.device(dev).type == device and model.eval_fp32
+        assert not torch.is_autocast_enabled(torch.device(dev).type)
+        return {t: [True, 9] for t in batch}
+
+    native = SimpleNamespace(rows=rows, n=2, grade=grade)
+    assert len(journal.run_batched(stem+"-discovery", native, model, device, tasks, "grade", model_path, ranker_path, version=version)) == 2
+    assert old.read_bytes() == b"do not open"
+    monkeypatch.setattr(teacher, "BASE", tmp_path)
+    monkeypatch.setattr(teacher, "MODEL", model_path)
+    monkeypatch.setattr(teacher, "RANKER", ranker_path)
+    teacher.prepared_generation_guard(stem, version)
+    teacher.resume_guard(stem+"-discovery", native, tasks, version, dev=device)
+    other = f"prepared-2:{'cuda-fp32' if device == 'cpu' else 'cpu-fp32'}:2:2:2:digest:fixture:2:{6 if device == 'cpu' else 2}"
+    with pytest.raises(ValueError, match="generation"):
+        teacher.prepared_generation_guard(stem, other)
+
+    with sqlite3.connect(journal.journal_path(stem)) as db:
+        _, raw = db.execute("SELECT name,metadata FROM runs").fetchone()
+        assert json.loads(raw)["version"] == version
+    with pytest.raises(ValueError, match="precision"):
+        journal.journal_version(version, "cuda" if device == "cpu" else "cpu")
+    with pytest.raises(ValueError, match="identity"):
+        journal.run_batched(stem+"-discovery", native, model, device, tasks, "grade", model_path, ranker_path, version=1)
+    with pytest.raises(ValueError, match="identity"):
+        journal.run_batched("historical", native, model, device, tasks, "grade", model_path, ranker_path, version=version)
+    with pytest.raises(ValueError, match="thread"):
+        journal.journal_version(version.rsplit(":", 1)[0]+":7", device)
+
+
+def test_clean_selection_keeps_independent_source_groups():
+    from antezero_agent.env import DECKS
+
+    rows = []
+    for i in range(150):
+        deck = DECKS[i % len(DECKS)]
+        for mode in ("build", "rescue"):
+            r = {"seed": i, "deck": deck, "ante": 6 if mode == "rescue" else 2, "script": f"seed G{i}", "focus": mode}
+            rows.append({"root": r, "evidence": {"proxy_positive": i % 2 == 0}})
+    out, decks, splits, modes = teacher.select_clean_curriculum(rows)
+    assert len(out) == 96
+    assert len({trainer.seed_group(e["root"]) for e in out}) == 96
+    assert set(decks) == set(DECKS) and min(splits["val"], splits["test"]) >= 8
+    assert min(modes.values()) >= 20
