@@ -977,6 +977,285 @@ def extract(args):
     print(json.dumps(report), flush=True)
 
 
+def common_world_effect(base, alternative):
+    """Four paired targets: availability, conditional log score, unconditional log score, clear.
+
+    Empirical delta covariance uses identical worlds rather than independent marginal
+    variances. Conditional scores require at least six jointly available worlds.
+    Invalid worlds never count as zero: reject the entire comparison.
+    """
+    if base["world_ids"] != alternative["world_ids"]:
+        raise ValueError("different paired worlds")
+    x, y = [np.asarray(r["samples"], np.float64) for r in (base, alternative)]
+    if x.shape != (24, 15) or y.shape != x.shape or not np.all(x[:, 0] == 1) or not np.all(y[:, 0] == 1):
+        return None
+    if not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("nonfinite common world")
+    a, b = x[:, 3:], y[:, 3:]
+    log = np.log1p(np.maximum(b, 0)) - np.log1p(np.maximum(a, 0))
+    d = np.stack(((b >= 0).astype(float) - (a >= 0), log, log, (b >= 1).astype(float) - (a >= 1)), axis=-1)
+    observed = np.ones_like(d, bool)
+    observed[..., 1] = (a >= 0) & (b >= 0)
+    n = observed.sum(0)
+    mask = n >= 6
+    mean = np.where(observed, d, 0).sum(0) / np.maximum(n, 1)
+    # Full paired covariance for fully observed terms; conditional term gets its
+    # own empirical common-subset variance rather than an invented covariance.
+    full = d[..., [0, 2, 3]].reshape(24, -1)
+    cov = np.cov(full, rowvar=False, ddof=1)
+    var = np.zeros_like(mean)
+    var[..., [0, 2, 3]] = np.diag(cov).reshape(12, 3)
+    var[..., 1] = np.where(observed[..., 1], (d[..., 1] - mean[..., 1]) ** 2, 0).sum(0) / np.maximum(n[..., 1] - 1, 1)
+    se = np.sqrt(np.maximum(var, 0) / np.maximum(n, 1))
+    shrunk = np.sign(mean) * np.maximum(abs(mean) - se, 0)
+    return mean.astype(np.float32), shrunk.astype(np.float32), mask, se.astype(np.float32)
+
+
+def clean_paired_diagnostic():
+    """One fixed, frozen-actor diagnostic against zero and computed-feature ridge.
+
+    A positive source-group bootstrap lower bound against zero is mandatory;
+    learned head must also beat simple computed features before held is read.
+    """
+    import typed_clean_plan as clean
+    import typed_pack_continuation as continuation
+    from own_unified_preferences import durable_save
+
+    threads = len(os.sched_getaffinity(0))
+    if not 1 <= threads <= 2 or continuation.memory_available() < continuation.MIN_RAM_KIB:
+        raise RuntimeError("clean paired diagnostic needs two-or-fewer CPU threads and RAM headroom")
+    torch.set_num_threads(threads)
+    torch.manual_seed(8681)
+    rng = np.random.default_rng(8681)
+    plan, tasks, identity = clean.fresh_tasks()
+    identity.update(continuation_sha=sha(Path(continuation.__file__)), nomination_sha=sha(Path(clean.__file__)))
+    wal = clean.DB.with_name(clean.DB.name + "-wal")
+    if (
+        (wal.exists() and wal.stat().st_size)
+        or sha(clean.DB) != "3236f7eef6b0b4cfcb5d4a4be6d97bc267ea1985d526d8c15155fd62fe90d225"
+    ):
+        raise ValueError("unqualified or mutable clean paired bank")
+    model = None
+
+    def prepare(part):
+        nonlocal model
+        ids = [i for i in tasks if plan["roots"][i]["evidence"]["split"] == part]
+        entries, arms, bas, alt, effects, groups = [], [], [], [], [], []
+        with contextlib.closing(sqlite3.connect(f"file:{clean.DB}?mode=ro&immutable=1", uri=True)) as db:
+            runs = db.execute("select name,metadata from runs").fetchall()
+            if len(runs) != 1 or runs[0][1] != encode(identity):
+                raise ValueError("clean paired bank provenance mismatch")
+            for i in ids:
+                e = plan["roots"][i]
+                rs = json.loads(
+                    db.execute("select value from results where name=? and task=?", (runs[0][0], encode(i))).fetchone()[
+                        0
+                    ]
+                )
+                continuation.validate_record(i, rs, e, stage=clean.STAGE)
+                valid = [(r, common_world_effect(rs[0], r)) for r in rs[1:] if r["paired_summary"]["complete"]]
+                if not valid:
+                    continue
+                entries.append(e)
+                at, first = len(arms), len(effects)
+                arms.append(macro(*rs[0]["action"]))
+                for r, v in valid:
+                    if v is None:
+                        raise ValueError("claimed complete comparison invalid")
+                    bas.append(at)
+                    alt.append(len(arms))
+                    effects.append(v)
+                    arms.append(macro(*r["action"]))
+                groups.append(np.arange(first, len(effects)))
+        rows = [e["root"] for e in entries]
+        n = Native(rows, 8, threads=1)
+        try:
+            data, _, valid = pack(n, rows)
+            if not valid.all():
+                raise RuntimeError("fresh typed actor inputs changed")
+            if model is None:
+                model, _ = load_policy(str(MODEL), n.env.groups, "cpu")
+                model.eval().requires_grad_(False)
+        finally:
+            n.close()
+        a, p = act_arrays(arms)
+        ri = np.repeat(np.arange(len(rows)), [1 + len(g) for g in groups])
+        fs = []
+        with torch.no_grad():
+            for lo in range(0, len(rows), 8):
+                hi = min(lo + 8, len(rows))
+                ci = np.flatnonzero((ri >= lo) & (ri < hi))
+                f, _ = typed_features(model, "cpu", [z[lo:hi] for z in data], ri[ci] - lo, a[ci], p[ci])
+                fs.append(f)
+        f = tuple(torch.cat(z) for z in zip(*fs, strict=True))
+        # Explicit public raw action-target and ordered selected-card values.
+        original = model.atok[torch.as_tensor(a)].numpy()
+        slot = np.maximum(original - 4, 0)
+        item = data[5]
+        target = item[ri, slot] * (original >= 4)[:, None]
+        raw = data[0][:, model.card_off : model.card_off + model.card_rows * model.cf].reshape(
+            len(rows), model.card_rows, model.cf
+        )
+        target_raw = raw[ri, slot] * (original >= 4)[:, None]
+        picked = raw[ri[:, None], np.maximum(p, 0)] * (p >= 0)[..., None]
+        picked_comp = item[ri[:, None], np.maximum(p, 0)] * (p >= 0)[..., None]
+        verbs = np.eye(len(ACTIONS), dtype=np.float32)[a]
+        simple = np.concatenate(
+            (verbs, target, (original >= 4)[:, None], picked_comp.reshape(len(a), -1), (p >= 0)), axis=1
+        )
+        explicit = np.concatenate((simple, target_raw, picked.reshape(len(a), -1), data[4][ri]), axis=1)
+        mean, shrunk, mask, se = map(lambda z: torch.as_tensor(np.stack(z)), zip(*effects, strict=True))
+        return dict(
+            f=f,
+            simple=torch.tensor(simple, dtype=torch.float32),
+            explicit=torch.tensor(explicit, dtype=torch.float32),
+            base=np.array(bas),
+            alt=np.array(alt),
+            groups=groups,
+            mean=mean,
+            shrunk=shrunk,
+            mask=mask,
+            se=se,
+            rows=rows,
+        )
+
+    train, val = prepare("train"), prepare("val")
+    for feature_key in ("simple", "explicit"):
+        mu = train[feature_key].mean(0)
+        sd = train[feature_key].std(0).clamp_min(0.1)
+        for d in (train, val):
+            d[feature_key] = (d[feature_key] - mu) / sd
+        if feature_key == "simple":
+            simple_norm = (mu, sd)
+        else:
+            explicit_norm = (mu, sd)
+
+    def errors(d, p):
+        return np.array([float((p[g] - d["mean"][g]).abs()[d["mask"][g]].mean()) for g in d["groups"]])
+
+    def difference(x, d):
+        return x[d["alt"]] - x[d["base"]]
+
+    x = difference(train["simple"], train)
+    weights = torch.tensor(np.concatenate([np.repeat(1 / len(g), len(g)) for g in train["groups"]]), dtype=x.dtype)
+    coefficients = []
+    for h in range(12):
+        for c in range(4):
+            keep = train["mask"][:, h, c]
+            xx = x[keep]
+            w = weights[keep].sqrt()
+            # Ridge measured as a compact computed-feature-only fit, no contextual actor.
+            xx = xx * w[:, None]
+            yy = train["shrunk"][keep, h, c] * w
+            coefficients.append(
+                xx.T @ torch.linalg.solve(xx @ xx.T + 15 * torch.eye(len(xx)), yy)
+                if len(xx)
+                else torch.zeros(x.shape[1])
+            )
+    ridge = torch.stack(coefficients, 1)
+
+    def ridge_prediction(d):
+        return (difference(d["simple"], d) @ ridge).reshape(-1, 12, 4)
+
+    zero = errors(val, torch.zeros_like(val["mean"]))
+    ridge_err = errors(val, ridge_prediction(val))
+    head = TypedCapacityHead(model.d, len(ACTIONS))
+    extra = nn.Linear(train["explicit"].shape[1], 48, bias=False)
+    nn.init.zeros_(head.net[-1].weight)
+    nn.init.zeros_(head.net[-1].bias)
+    nn.init.zeros_(extra.weight)
+    opt = torch.optim.AdamW([*head.parameters(), *extra.parameters()], lr=2e-4)
+
+    def pred(d):
+        return difference(head(*d["f"])[..., [0, 1, 2, 4]] + extra(d["explicit"]).reshape(-1, 12, 4), d)
+
+    best = (float("inf"), None, None, None)
+    for epoch in range(6):
+        for ids in np.array_split(rng.permutation(len(train["groups"])), max(1, (len(train["groups"]) + 7) // 8)):
+            p = pred(train)
+            losses = []
+            for j in ids:
+                ix = train["groups"][j]
+                m = train["mask"][ix]
+                losses.append(nn.functional.smooth_l1_loss(p[ix][m], train["shrunk"][ix][m]))
+            opt.zero_grad()
+            torch.stack(losses).mean().backward()
+            opt.step()
+        with torch.no_grad():
+            err = errors(val, pred(val))
+        score = float(err.mean())
+        print(
+            encode(dict(epoch=epoch + 1, validation_mae=score, zero=float(zero.mean()), ridge=float(ridge_err.mean()))),
+            flush=True,
+        )
+        if score < best[0]:
+            best = (
+                score,
+                {k: v.detach().clone() for k, v in head.state_dict().items()},
+                {k: v.detach().clone() for k, v in extra.state_dict().items()},
+                err,
+            )
+
+    def lower(gain):
+        return float(
+            np.quantile(np.random.default_rng(8682).choice(gain, (4000, len(gain)), replace=True).mean(1), 0.025)
+        )
+
+    ridge_lcb = lower(zero - ridge_err)
+    head_lcb = lower(zero - best[3])
+    over_ridge = lower(ridge_err - best[3])
+    choice = "head" if head_lcb > 0 and over_ridge > 0 else "ridge" if ridge_lcb > 0 else None
+    report = dict(
+        train_roots=len(train["groups"]),
+        val_roots=len(val["groups"]),
+        train_pairs=len(train["base"]),
+        val_pairs=len(val["base"]),
+        zero=float(zero.mean()),
+        ridge=float(ridge_err.mean()),
+        head=best[0],
+        ridge_lcb=ridge_lcb,
+        head_lcb=head_lcb,
+        head_over_ridge_lcb=over_ridge,
+        retention_kl=0.0,
+        choice=choice,
+        held_read=False,
+        actor_exported=False,
+    )
+    if choice:
+        held = prepare("test")
+        for feature_key, (mu, sd) in (("simple", simple_norm), ("explicit", explicit_norm)):
+            held[feature_key] = (held[feature_key] - mu) / sd
+        head.load_state_dict(best[1])
+        extra.load_state_dict(best[2])
+        with torch.no_grad():
+            p = pred(held) if choice == "head" else ridge_prediction(held)
+        z = errors(held, torch.zeros_like(p))
+        e = errors(held, p)
+        report.update(
+            held_read=True,
+            held_zero=float(z.mean()),
+            held_mae=float(e.mean()),
+            held_lcb=lower(z - e),
+            held_roots=len(z),
+        )
+        if report["held_lcb"] > 0:
+            durable_save(
+                dict(
+                    report=report,
+                    identity=identity,
+                    ridge=ridge,
+                    head=best[1] if choice == "head" else None,
+                    extra=best[2] if choice == "head" else None,
+                    simple_norm=simple_norm,
+                    explicit_norm=explicit_norm,
+                ),
+                BASE / "clean_typed_paired_head_v15.pt",
+            )
+    if sha(MODEL) != identity["model_sha"]:
+        raise RuntimeError("actor checkpoint changed")
+    print(encode(report), flush=True)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument(

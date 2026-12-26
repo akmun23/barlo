@@ -266,3 +266,23 @@ def test_paired_typed_delta_shrinks_tiny_effect_and_masks_incumbent():
     assert shrunk[0, 0, 0] == 0 and shrunk[1, 0, 0] > 0
     assert not comparable[:, 0, 1].any() and comparable[:, 0, 0].all()
     assert (shrunk.abs() <= d.abs()).all() and (shrunk * d >= 0).all()
+
+
+def test_clean_common_world_effect_preserves_covariance_and_missingness():
+    from strategic_capacity import common_world_effect
+
+    a = np.ones((24, 15))
+    b = a.copy()
+    a[:, 3] = np.tile([1.0, 3.0], 12)
+    b[:, 3] = 2 * (1 + a[:, 3]) - 1
+    a[5:, 4] = -1
+    b[5:, 4] = -1
+    x = dict(world_ids=list(range(24)), samples=a.tolist())
+    y = dict(world_ids=list(range(24)), samples=b.tolist())
+    mean, shrunk, mask, se = common_world_effect(x, y)
+    assert np.isclose(mean[0, 1], np.log(2)) and np.isclose(shrunk[0, 1], mean[0, 1])
+    assert se[0, 1] < 1e-6 and not mask[1, 1] and mask[1, 0]
+    assert np.all(mean[2:] == 0) and np.all(se[2:] == 0)
+    b[0] = 0
+    y["samples"] = b.tolist()
+    assert common_world_effect(x, y) is None
