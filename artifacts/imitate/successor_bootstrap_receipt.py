@@ -29,7 +29,7 @@ SMOKE_STAGES = {"fatal": (8588, 8589), "build": (8588, 8589)}
 def stages_for(purpose):
     if purpose == "production-labels":
         return STAGES
-    if purpose == "qualification-pilot":
+    if purpose in ("qualification-pilot", "qualification-pilot-incomplete"):
         return PILOT_STAGES
     if purpose == "qualification-smoke":
         return SMOKE_STAGES
@@ -94,7 +94,7 @@ def generation_identity(plan_bytes, actor_receipt, *, native_sha, policy_receipt
     plan = json.loads(plan_bytes)
     if type(plan) is not dict:
         raise ValueError("bootstrap terminal plan malformed")
-    if plan.get("purpose")=="qualification-smoke":
+    if plan.get("purpose") in ("qualification-smoke","qualification-pilot-incomplete"):
         raise ValueError("bootstrap smoke requires dedicated actual diagnostic identity, never source/production generation")
     stages = stages_for(plan.get("purpose"))
     if (
@@ -188,7 +188,7 @@ def verify_source_manifest(manifest_bytes, identity, source_policy_receipt):
     from successor_actor import native_receipt_fields
 
     terminal_stem(identity)  # deliberate schema discriminator, not a path lookup
-    if identity.get("purpose")=="qualification-smoke":
+    if identity.get("purpose") in ("qualification-smoke","qualification-pilot-incomplete"):
         raise ValueError("bootstrap smoke has no production/pilot source manifest admission")
     manifest = json.loads(manifest_bytes)
     meta = manifest.get("meta", {})
@@ -249,7 +249,7 @@ def verify_source_manifest(manifest_bytes, identity, source_policy_receipt):
     return manifest
 
 
-def decision_receipt(batch, trace, evidence, outcomes, *, approximate):
+def decision_receipt(batch, trace, evidence, outcomes, *, approximate, progress=None):
     """Bind every actual ordered continuation decision and uncertainty to its task.
 
     This is metadata to persist atomically with the shared Journal's terminal
@@ -263,6 +263,8 @@ def decision_receipt(batch, trace, evidence, outcomes, *, approximate):
         or any(type(v) is not bool for v in approximate.values())
     ):
         raise ValueError("bootstrap exact per-world approximation status missing/malformed")
+    if progress is not None and (type(progress) is not dict or set(progress)!=set(batch)):
+        raise ValueError("pilot exact progress task coverage differs")
     actions, details = defaultdict(list), defaultdict(list)
     for task, a, p in trace:
         if task not in outcomes:
@@ -311,21 +313,29 @@ def decision_receipt(batch, trace, evidence, outcomes, *, approximate):
         moves, ds = actions[task], details[task]
         if not moves or moves[0] != ordered_arm(task[1]) or moves[1:] != [ordered_arm(d["arm"]) for d in ds]:
             raise ValueError("bootstrap ordered continuation trace incomplete or mismatched")
-        result.append(
-            dict(
+        row=dict(
                 task=task,
                 moves=moves,
                 decisions=ds,
                 outcome=terminal_value(outcomes[task]),
                 approximate_rng_order=approximate[task],
             )
-        )
+        if progress is not None:
+            from successor_pilot import canonical_progress
+            p=progress[task]
+            if canonical_progress(p["start"],p["events"],moves=moves,outcome=outcomes[task])!=p:
+                raise ValueError("pilot independently reduced progress differs")
+            row["progress"]=p
+        result.append(row)
     return json.loads(encode(result))
 
 
-def verify_persisted_decision_receipt(receipt, task, outcome, *, approximate):
+def verify_persisted_decision_receipt(receipt, task, outcome, *, approximate, progress_required=False):
     """Re-derive one durable row; shared generation owns source/policy identity."""
-    if type(receipt) is not dict or set(receipt) != {"task", "moves", "decisions", "outcome", "approximate_rng_order"}:
+    fields={"task", "moves", "decisions", "outcome", "approximate_rng_order"}
+    if progress_required:
+        fields.add("progress")
+    if type(receipt) is not dict or set(receipt) != fields:
         raise ValueError("bootstrap persisted decision receipt fields differ")
     if (
         type(approximate) is not bool
@@ -355,7 +365,7 @@ def verify_persisted_decision_receipt(receipt, task, outcome, *, approximate):
                 row["shortage"],
             )
             evidence.append((task, d))
-        canonical = decision_receipt([task], trace, evidence, {task: outcome}, approximate={task: approximate})[0]
+        canonical = decision_receipt([task], trace, evidence, {task: outcome}, approximate={task: approximate},progress={task:receipt["progress"]} if progress_required else None)[0]
     except (TypeError, KeyError, ValueError) as exc:
         raise ValueError("bootstrap persisted decision sequence invalid") from exc
     if encode(canonical) != encode(receipt):

@@ -319,3 +319,28 @@ def test_uncertain_behavior_shortage_receipt_never_false_proxy():
                 {task: outcome},
                 approximate={task: False},
             )
+
+
+def test_actual_progress_reducer_and_no_win_harm():
+    from successor_bootstrap_receipt import require_production_identity
+    from successor_pilot import canonical_progress, paired_progress_labels
+
+    moves=[(0,(0,)),(0,(1,))]
+    progress=canonical_progress([2,True],[[1,1,2,True,1.2],[0,0,1,False,None]],moves=moves,outcome=[False,1])
+    assert progress["summary"]==dict(blinds=1,bosses=1,highest_ante=2,current_blind_clear=True,current_blind_score_ratio=1.2)
+    with pytest.raises(ValueError,match="terminal/progress"):
+        canonical_progress([2,True],progress["events"],moves=moves,outcome=[False,3])
+    p=progress["summary"]
+    q=dict(p,bosses=2,highest_ante=3)
+    row=dict(confirmation_actions=[(0,(0,)),(0,(1,))],confirmation=[[False,1]]*48,confirmation_progress=[[p]*24,[q]*24])
+    row["confirmation"]=[[[False,1]]*24,[[False,3]]*24]
+    result=paired_progress_labels(row)[0]
+    assert result["tier"]=="progress-aux" and result["progress_aux"]["g"]==24
+    row["confirmation"][0][0]=[True,9]
+    result=paired_progress_labels(row)[0]
+    assert result["progress_aux"] is None and result["wins_h"]==1
+    row["confirmation"]=[[[False,1]]*24,[[False,1]]*24]
+    row["confirmation_progress"]=[[p]*24,[p]*24]
+    assert paired_progress_labels(row)[0]["tier"]=="control"
+    with pytest.raises(ValueError,match="never learner"):
+        require_production_identity(dict(schema=SCHEMA,policy_kind=KIND,purpose="qualification-pilot-incomplete",role="fatal",stages=[8584,8585],native="a"*64,policy_sha="b"*64,source_policy_sha="b"*64,source_base=80400000600))

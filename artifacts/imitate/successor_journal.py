@@ -27,7 +27,7 @@ BOOTSTRAP_SOURCE_COHORT = ('f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056
 # Exact independent distributional qualification must pin this native before labels.
 BOOTSTRAP_APPROXIMATION_NATIVE = "f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef"
 # Root-approved explicit work scope; actor qualification alone never starts a corpus.
-BOOTSTRAP_APPROVED_PURPOSES=frozenset({"qualification-pilot-source"})
+BOOTSTRAP_APPROVED_PURPOSES=frozenset({"qualification-pilot-incomplete"})
 PILOT_SOURCE_LIMIT=15
 
 
@@ -69,7 +69,7 @@ def writer_source_digest():
     here=Path(__file__).parent
     names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py",
            "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_economy_evidence.py","mechanic_economy_suffix.py","mechanic_deck_evidence.py","mechanic_requirements.py",
-           "successor_bootstrap_receipt.py","successor_bootstrap_teacher.py","own_unified_preferences.py","harvest_coverage.py","successor_prefix.py")
+           "successor_bootstrap_receipt.py","successor_bootstrap_teacher.py","own_unified_preferences.py","harvest_coverage.py","successor_prefix.py","successor_pilot.py")
     return digest([(name,sha(here/name)) for name in names])
 
 
@@ -153,10 +153,11 @@ def _panel(db,plan,identity,phase):
         receipts=_decision_bank(db,exact)
         if set(receipts)!=set(keys):
             raise ValueError("bootstrap missing/extra ordered continuation receipts")
-        traces=[verify_persisted_decision_receipt(json.loads(receipts[k][0]),t,values[t],approximate=receipts[k][1]) for t,k in zip(tasks,keys,strict=True)]
+        traces=[verify_persisted_decision_receipt(json.loads(receipts[k][0]),t,values[t],approximate=receipts[k][1],progress_required=identity.get("progress_schema")=="actual-blind-progress-v1") for t,k in zip(tasks,keys,strict=True)]
         bound=[(row,trace) for row,trace in zip(bound,traces,strict=True)]
     approximation={t:receipts[k][1] for t,k in zip(tasks,keys,strict=True)} if _bootstrap(identity) else None
-    return values,digest([meta,bound]),approximation
+    progress={t:trace["progress"]["summary"] for t,trace in zip(tasks,traces,strict=True)} if identity.get("progress_schema")=="actual-blind-progress-v1" else None
+    return values,digest([meta,bound]),approximation,progress
 
 
 def _expected_runs(plan,identity):
@@ -177,8 +178,8 @@ def reconstruct_report(db,plan,identity):
     if (_bootstrap(identity) and set(decisions)!=results) or (not _bootstrap(identity) and decisions):
         raise ValueError("successor terminal decision receipt generation mismatch")
     rows,arms=_identity_arms(plan,identity)
-    d,dh,da=_panel(db,plan,identity,"discovery")
-    c,ch,ca=_panel(db,plan,identity,"confirm")
+    d,dh,da,dp=_panel(db,plan,identity,"discovery")
+    c,ch,ca,cp=_panel(db,plan,identity,"confirm")
     records=[]
     for i,r in enumerate(rows):
         dw,cw=worlds(i,identity["stages"][0],8),worlds(i,identity["stages"][1],24)
@@ -189,6 +190,8 @@ def reconstruct_report(db,plan,identity):
                     confirmation_actions=aa,confirmation_seeds=cw,confirmation=[[c[i,a,w] for w in cw] for a in aa])
         if da is not None:
             record.update(discovery_approximate_rng_order=[[da[i,a,w] for w in dw] for a in aa],confirmation_approximate_rng_order=[[ca[i,a,w] for w in cw] for a in aa])
+        if dp is not None:
+            record.update(discovery_progress=[[dp[i,a,w] for w in dw] for a in aa],confirmation_progress=[[cp[i,a,w] for w in cw] for a in aa])
         records.append(record)
     return json.loads(encode(dict(roots=records,successor_receipt=dict(generation=identity,discovery_sha=dh,confirmation_sha=ch))))
 
@@ -228,7 +231,7 @@ def signed_rows(report,identity):
         for a,b in itertools.combinations(range(len(aa)),2):
             g,h,n,w=paired_terminal(entry["confirmation"][a],entry["confirmation"][b])
             pref.append((i,aa[a],aa[b],w,stem,tag,g,h,n))
-        if root["outcome"]["won"]:
+        if not _bootstrap(identity) and root["outcome"]["won"]:
             controls.append((i,aa[0]))
     return roots,pref,[],controls
 
@@ -379,7 +382,7 @@ def _check_generations(path,plan,identity):
             raise ValueError("successor bootstrap decision receipt/result generation mismatch")
 
 
-def _resume_prefix(journal,tasks,slots,*,bootstrap=False):
+def _resume_prefix(journal,tasks,slots,*,bootstrap=False,progress_required=False):
     raw=list(journal.db.execute("SELECT task,value FROM results WHERE name=?",(journal.name,)))
     saved=dict(raw)
     count=len(saved)
@@ -395,7 +398,7 @@ def _resume_prefix(journal,tasks,slots,*,bootstrap=False):
             raise ValueError("bootstrap checkpoint lacks exact continuation receipts")
         for task in tasks[:count]:
             key=encode(task)
-            verify_persisted_decision_receipt(json.loads(traces[key][0]),task,json.loads(saved[key]),approximate=traces[key][1])
+            verify_persisted_decision_receipt(json.loads(traces[key][0]),task,json.loads(saved[key]),approximate=traces[key][1],progress_required=progress_required)
     return count
 
 
@@ -418,7 +421,8 @@ def _grade_panel(native,model,plan,identity,path,phase,device):
     journal=Journal(path,prefix,meta)
     try:
         boot=_bootstrap(identity)
-        start=_resume_prefix(journal,tasks,native.n,bootstrap=boot)
+        progress_required=identity.get("progress_schema")=="actual-blind-progress-v1"
+        start=_resume_prefix(journal,tasks,native.n,bootstrap=boot,progress_required=progress_required)
         for offset in range(start,len(tasks),native.n):
             while (path.parent/"pause_successor_labeling").exists():
                 time.sleep(2)
@@ -434,7 +438,7 @@ def _grade_panel(native,model,plan,identity,path,phase,device):
                         raise ValueError("bootstrap duplicate/invalid terminal approximation")
                     approximate[task]=value
                 values=native.grade(batch,trace=lambda task,a,p:trace.append((task,a,p)),evidence_trace=lambda task,d:evidence.append((task,d)),approximation_trace=note,generation=identity)
-                rows=decision_receipt(batch,trace,evidence,values,approximate=approximate)
+                rows=decision_receipt(batch,trace,evidence,values,approximate=approximate,progress=native.completed_progress if progress_required else None)
                 receipts=dict(zip(batch,rows,strict=True))
             else:
                 with gpu() if device=="cuda" else nullcontext():
