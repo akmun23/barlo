@@ -1243,12 +1243,14 @@ def direct_training_contract(args, metadata):
     This is not a generic qualified-native bypass, or authorization to deploy
     a new tensor contract through the ordinary PPO candidate evaluator.
     """
+    from computed import require_direct_native
     from own_curriculum import CLEAN_ACTOR
 
     if metadata["native"] != DIRECT_NATIVE_SHA:
         if args.out.name.startswith("clean_direct_"):
             raise ValueError("direct scoring candidate namespace requires exact V16 native")
         return metadata["native"]
+    require_direct_native()
     if (
         metadata["model"] != CLEAN_ACTOR
         or args.qualified_native

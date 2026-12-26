@@ -21,7 +21,16 @@ import numpy as np
 import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
-from computed import load_policy
+from computed import (
+    DIRECT_CONTRACT,
+    DIRECT_GLOB,
+    DIRECT_ITEM,
+    DIRECT_NATIVE_SHA,
+    DIRECT_PATCH_SHA,
+    direct_checkpoint_contract,
+    load_policy,
+    require_direct_native,
+)
 from fresh_eval import games, sha, summary
 from imitate import cool, gpu
 
@@ -30,6 +39,8 @@ CLEAN_BASELINE_SEED = 79_760_000_000
 CLEAN_HARVEST_SEED = 79_800_000_000
 CLEAN_HARVEST_COHORTS = {CLEAN_HARVEST_SEED: 3600, 79_900_000_000: 1800}
 CLEAN_PAIR_PANELS = {80_200_000_000: "actor-only", 80_210_000_000: "matched-deployment"}
+DIRECT_PAIR_SEED = 80_220_000_000
+DIRECT_BASE_TENSORS = 157
 
 
 def native_headers(seeds):
@@ -234,6 +245,90 @@ def clean_candidate_receipt(args, current, mode):
     )
 
 
+def direct_candidate_receipt(args, current):
+    """Independent, fail-closed receipt for the unpublished V16 adapter only."""
+    from label_journal import CLEAN_NATIVE, CLEAN_STEM
+    from own_curriculum import CLEAN_ACTOR, CLEAN_RANKER
+    from own_unified_preferences import Provenance, direct_label_receipt, load
+
+    require_direct_native()
+    candidate = Path(args.candidate_model)
+    if (
+        current != DIRECT_NATIVE_SHA
+        or args.native_sha != DIRECT_NATIVE_SHA
+        or sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA
+        or sha(args.model) != CLEAN_ACTOR
+    ):
+        raise ValueError("direct candidate requires exact V16 native, source patch and frozen b25")
+    if not args.candidate_sha or sha(candidate) != args.candidate_sha:
+        raise ValueError("direct candidate requires explicit immutable checkpoint SHA")
+    if args.ranker == "none" or sha(args.ranker) != CLEAN_RANKER:
+        raise ValueError("direct deployment requires the same qualified ranker")
+    ck = torch.load(candidate, map_location="cpu", weights_only=True)
+    info = ck.get("distill", {})
+    if (
+        ck.get("direct_scoring_contract") != direct_checkpoint_contract()
+        or info.get("direct_scoring_contract") != DIRECT_CONTRACT
+        or info.get("native") != DIRECT_NATIVE_SHA
+        or info.get("label_native") != CLEAN_NATIVE
+        or info.get("direct_patch_sha") != DIRECT_PATCH_SHA
+        or info.get("model") != CLEAN_ACTOR
+        or info.get("ranker") != CLEAN_RANKER
+        or info.get("qualified_native") != []
+        or info.get("audit_only") is not False
+        or info.get("selection") != "grouped"
+        or info.get("objective") not in ("relative", "absolute", "uncertainty")
+        or info.get("selected_baseline") is not False
+        or type(info.get("epoch")) is not int
+        or info["epoch"] <= 0
+        or not info.get("not_promoted")
+        or not info.get("requires_independent_fresh_gold_eval")
+        or not info.get("preferences")
+        or info.get("verified_preferences") != info["preferences"]
+    ):
+        raise ValueError("direct candidate has no selected exact clean terminal fit")
+    base = torch.load(args.model, map_location="cpu", weights_only=True)
+    original, fitted = base["model"], ck.get("model", {})
+    d = base["config"]["d_model"]
+    additions = {"computed.direct.glob.weight": (d, DIRECT_GLOB), "computed.direct.item.weight": (d, DIRECT_ITEM)}
+    if (
+        len(original) != DIRECT_BASE_TENSORS
+        or ck.get("config") != base["config"]
+        or set(fitted) != set(original) | set(additions)
+        or any(not torch.equal(fitted[k], v) or fitted[k].dtype != v.dtype for k, v in original.items())
+        or any(
+            tuple(fitted[k].shape) != shape or fitted[k].dtype != torch.float32 or not torch.isfinite(fitted[k]).all()
+            for k, shape in additions.items()
+        )
+        or not any(torch.count_nonzero(fitted[k]) for k in additions)
+    ):
+        raise ValueError("direct candidate actor tensors differ outside the two qualified adapter weights")
+    proof = Provenance(CLEAN_ACTOR, CLEAN_NATIVE, CLEAN_RANKER)
+    try:
+        _, pref, ties, controls, status, sources = load([CLEAN_STEM], proof, False, info["objective"] == "uncertainty")
+        receipt = direct_label_receipt(proof)
+    finally:
+        proof.close()
+    if (
+        not pref
+        or not controls
+        or sources != info.get("report_sha256")
+        or status != info.get("qualification")
+        or receipt != info.get("direct_label_receipt")
+    ):
+        raise ValueError("direct candidate immutable clean terminal source or logical journal receipt differs")
+    if sha(candidate) != args.candidate_sha:
+        raise ValueError("direct checkpoint changed during qualification")
+    return dict(
+        candidate_distill_epoch=info["epoch"],
+        direct_scoring_contract=ck["direct_scoring_contract"],
+        direct_label_receipt=receipt,
+        ranker_mode="matched-deployment",
+        original_actor_tensors=len(original),
+        candidate_not_promoted=True,
+    )
+
+
 def verify_completed_rows(rows, todo):
     if [(r["deck"], r["seed"]) for r in rows] != todo or any(
         type(r["won"]) is not bool or not r["terminated"] or r["truncated"] or not 1 <= r["ante"] <= 8 for r in rows
@@ -247,10 +342,12 @@ def paired_eval(args):
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     clean = getattr(args, "baseline_only", False)
     clean_pair = getattr(args, "clean_pair", False)
-    if clean and clean_pair:
-        raise ValueError("choose clean baseline or candidate pair")
-    corrected = clean or clean_pair
-    reserved = {s for b in (CLEAN_BASELINE_SEED, *CLEAN_PAIR_PANELS) for s in range(b, b + 60)}
+    direct_pair = getattr(args, "clean_direct_pair", False)
+    if sum((clean, clean_pair, direct_pair)) > 1:
+        raise ValueError("choose one clean baseline or candidate pair contract")
+    matched = clean_pair or direct_pair
+    corrected = clean or matched
+    reserved = {s for b in (CLEAN_BASELINE_SEED, *CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED) for s in range(b, b + 60)}
     if not corrected and {s for _, s in todo} & reserved:
         raise ValueError("predeclared clean held panel requires its explicit clean mode")
     expected = getattr(args, "native_sha", None)
@@ -274,13 +371,23 @@ def paired_eval(args):
         if not mode or args.games != 900 or list(decks) != list(DECKS) or not args.candidate_model or args.base_ranker:
             raise ValueError("clean pair requires a predeclared all-deck 900-game panel and candidate")
         pair_receipt = clean_candidate_receipt(args, current, mode)
+    if direct_pair:
+        if (
+            args.seed_base != DIRECT_PAIR_SEED
+            or args.games != 900
+            or list(decks) != list(DECKS)
+            or not args.candidate_model
+            or args.base_ranker
+        ):
+            raise ValueError("direct pair requires its predeclared 900-game matched deployment panel")
+        pair_receipt = direct_candidate_receipt(args, current)
     meta = {
         "seed_base": args.seed_base,
         "games": args.games,
         "stake": 8,
         "precision": "FP32",
         "model_sha": sha(args.model),
-        "ranker_sha": None if clean_pair and args.ranker == "none" else sha(args.ranker),
+        "ranker_sha": None if matched and args.ranker == "none" else sha(args.ranker),
         "native_sha": current,
         "chunk": 150 // len(decks) * len(decks),
         "slots": args.slots,
@@ -294,23 +401,27 @@ def paired_eval(args):
     if args.base_ranker:
         meta["base_ranker_sha"] = sha(args.base_ranker)
     if args.candidate_model:
-        meta["candidate_model_sha"] = args.candidate_sha if clean_pair else sha(args.candidate_model)
+        meta["candidate_model_sha"] = args.candidate_sha if matched else sha(args.candidate_model)
     if corrected:
         meta.update(
-            panel_schema="clean-public-baseline-v1" if clean else "clean-public-paired-v1",
+            panel_schema="clean-public-baseline-v1"
+            if clean
+            else "clean-public-direct-v16-paired-v1"
+            if direct_pair
+            else "clean-public-paired-v1",
             baseline_only=clean,
             device=device.type,
             native_threads=2 if device.type == "cpu" else 8,
             torch_threads=2,
         )
         extra = set()
-        if clean_pair:
+        if matched:
             meta.update(pair_receipt)
             meta["base_ranker_sha"] = meta["ranker_sha"]
             # Reserve the other predeclared panel too, and the explicit PPO
             # exclusion window in addition to all durable training receipts.
             extra.update(range(80_100_000_000 - 8192, 80_100_000_000 + 8192))
-            for base in CLEAN_PAIR_PANELS:
+            for base in (*CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED):
                 if base != args.seed_base:
                     extra.update(range(base, base + 60))
         clean_seed_guard({s for _, s in todo}, own_panel=meta, extra_reserved=extra)
@@ -328,11 +439,15 @@ def paired_eval(args):
             raise ValueError("this held-out seed panel already belongs to different artifacts")
     probe = BalatroVecEnv(1, threads=1, **mh.options())
     model, _ = load_policy(args.model, probe.groups, "cpu")
-    candidate = load_policy(args.candidate_model, probe.groups, "cpu")[0] if args.candidate_model else model
+    candidate = (
+        load_policy(args.candidate_model, probe.groups, "cpu", direct=True)[0]
+        if direct_pair
+        else load_policy(args.candidate_model, probe.groups, "cpu")[0]
+        if args.candidate_model
+        else model
+    )
     probe.close()
-    if clean_pair and (
-        sha(args.model) != meta["model_sha"] or sha(args.candidate_model) != meta["candidate_model_sha"]
-    ):
+    if matched and (sha(args.model) != meta["model_sha"] or sha(args.candidate_model) != meta["candidate_model_sha"]):
         raise ValueError("clean panel checkpoint changed while loading")
     model.eval_fp32 = candidate.eval_fp32 = True
     if device.type == "cuda":
@@ -367,7 +482,7 @@ def paired_eval(args):
                         verify_completed_rows(json.loads(saved[0]), todo[i : i + meta["chunk"]])
                     continue
                 chosen = model if phase == "base" else candidate
-                if clean_pair:
+                if matched:
                     ranker_path = None if args.ranker == "none" else args.ranker
                     if ranker_path and sha(ranker_path) != meta["ranker_sha"]:
                         raise ValueError("matched ranker changed")
@@ -448,7 +563,7 @@ def paired_eval(args):
         "cluster_ci_pp": (100 * np.quantile(boot, [0.025, 0.975])).tolist(),
         "rows": rows,
     }
-    if clean_pair:
+    if matched:
         report["winrate_percent"] = {"base": float(100 * a.mean()), "rescue": float(100 * b.mean())}
         # Report absolute deployed rate as well as paired improvement, using
         # the same source-seed bootstrap cluster definition.
@@ -460,6 +575,9 @@ def paired_eval(args):
             ).tolist()
             for phase, x in (("base", a), ("rescue", b))
         }
+    if direct_pair:
+        report["not_promoted"] = True
+        report["paired_gain_supported"] = report["cluster_ci_pp"][0] > 0
     dest = OUT / f"paired_fp32_{key}.json"
     temp = dest.with_suffix(".tmp")
     temp.write_text(json.dumps(report))
@@ -473,6 +591,9 @@ def main():
     parser.add_argument("--ranker", default=str(OUT / "own_blind_ranker_extended_last.pt"))
     parser.add_argument("--candidate-model")
     parser.add_argument("--clean-pair", action="store_true", help="predeclared clean matched candidate panel")
+    parser.add_argument(
+        "--clean-direct-pair", action="store_true", help="unpublished V16 direct adapter matched deployment panel"
+    )
     parser.add_argument("--candidate-sha", help="immutable chosen candidate SHA (required for clean pair)")
     parser.add_argument(
         "--baseline-only",

@@ -395,3 +395,175 @@ def test_legacy_eval_cannot_consume_reserved_clean_panel():
     args = SimpleNamespace(seed_base=80_199_999_999, games=30, decks=None, baseline_only=False, clean_pair=False)
     with pytest.raises(ValueError, match="predeclared clean held"):
         evaluate.paired_eval(args)
+
+
+def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_path, monkeypatch):
+    import computed
+    import label_journal
+    import own_curriculum as curriculum
+    import own_unified_preferences as trainer
+    import torch
+
+    monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", True)
+    monkeypatch.setattr(evaluate, "OUT", tmp_path)
+    monkeypatch.setattr(evaluate, "DIRECT_BASE_TENSORS", 1)
+    monkeypatch.setattr(evaluate, "native_headers", lambda seeds: {int(s): f"D{s}" for s in seeds})
+    monkeypatch.setattr(evaluate, "gpu", lambda: pytest.fail("CPU acquired GPU lock"))
+    actor, candidate, ranker = [tmp_path / name for name in ("actor.pt", "candidate.pt", "ranker.pt")]
+    torch.save(dict(model={"w": torch.ones(1)}, config={"d_model": 4}), actor)
+    ranker.write_bytes(b"matched")
+    monkeypatch.setattr(curriculum, "CLEAN_ACTOR", evaluate.sha(actor))
+    monkeypatch.setattr(curriculum, "CLEAN_RANKER", evaluate.sha(ranker))
+    native = evaluate.sha(next(Path(evaluate.antezero_sim.__file__).parent.glob("*.so")))
+    monkeypatch.setattr(evaluate, "DIRECT_NATIVE_SHA", native)
+    contract = evaluate.direct_checkpoint_contract()
+    receipt = {"logical_journal_sha": "immutable", "source_manifest_sha": "fresh"}
+    sources = {label_journal.CLEAN_STEM: "report", "clean_winner_retention": "retention"}
+    status = {label_journal.CLEAN_STEM + "|verified": 3}
+
+    def proof(model, native, ranker):
+        assert (model, native, ranker) == (curriculum.CLEAN_ACTOR, label_journal.CLEAN_NATIVE, curriculum.CLEAN_RANKER)
+        return SimpleNamespace(close=lambda: None)
+
+    def load(stems, proof, audit, uncertainty):
+        assert stems == [label_journal.CLEAN_STEM] and not audit and uncertainty
+        return [], [1], [], [2], status, sources
+
+    monkeypatch.setattr(trainer, "Provenance", proof)
+    monkeypatch.setattr(trainer, "load", load)
+    monkeypatch.setattr(trainer, "direct_label_receipt", lambda _: receipt.copy())
+    ck = dict(
+        config={"d_model": 4},
+        model={
+            "w": torch.ones(1),
+            "computed.direct.glob.weight": torch.ones(4, 61),
+            "computed.direct.item.weight": torch.zeros(4, 4),
+        },
+        direct_scoring_contract=contract,
+        distill=dict(
+            direct_scoring_contract=evaluate.DIRECT_CONTRACT,
+            native=native,
+            label_native=label_journal.CLEAN_NATIVE,
+            direct_patch_sha=evaluate.DIRECT_PATCH_SHA,
+            model=curriculum.CLEAN_ACTOR,
+            ranker=curriculum.CLEAN_RANKER,
+            qualified_native=[],
+            audit_only=False,
+            selection="grouped",
+            objective="uncertainty",
+            selected_baseline=False,
+            epoch=1,
+            not_promoted=True,
+            requires_independent_fresh_gold_eval=True,
+            preferences=3,
+            verified_preferences=3,
+            report_sha256=sources,
+            qualification=status,
+            direct_label_receipt=receipt.copy(),
+        ),
+    )
+    torch.save(ck, candidate)
+    a = SimpleNamespace(
+        model=str(actor),
+        candidate_model=str(candidate),
+        candidate_sha=evaluate.sha(candidate),
+        ranker=str(ranker),
+        base_ranker=None,
+        decks=None,
+        seed_base=evaluate.DIRECT_PAIR_SEED,
+        games=900,
+        slots=30,
+        device="cpu",
+        baseline_only=False,
+        clean_pair=False,
+        clean_direct_pair=True,
+        native_sha=native,
+    )
+    monkeypatch.setattr(evaluate, "BalatroVecEnv", lambda *a, **k: SimpleNamespace(groups=[], close=lambda: None))
+
+    def model(path, *_, direct=False):
+        assert direct == (path == str(candidate))
+        m = SimpleNamespace(won=direct)
+        m.to = lambda _: m
+        m.eval = lambda: m
+        return m, {}
+
+    monkeypatch.setattr(evaluate, "load_policy", model)
+    monkeypatch.setattr(evaluate, "BlindRanker", lambda path: path)
+    calls = []
+
+    def games(chosen, todo, device, slots, threads, ranker):
+        assert ranker == str(ranker_path) and chosen.eval_fp32 and threads == 2
+        calls.append((chosen.won, todo))
+        return [
+            dict(deck=d, seed=s, won=chosen.won, ante=8 if chosen.won else 1, terminated=True, truncated=False, steps=1)
+            for d, s in todo
+        ]
+
+    ranker_path = ranker
+    monkeypatch.setattr(evaluate, "games", games)
+    ck["model"]["w"] += 1
+    torch.save(ck, candidate)
+    a.candidate_sha = evaluate.sha(candidate)
+    with pytest.raises(ValueError, match="actor tensors"):
+        evaluate.paired_eval(a)
+    ck["model"]["w"] -= 1
+    ck["distill"]["direct_label_receipt"]["logical_journal_sha"] = "changed"
+    torch.save(ck, candidate)
+    a.candidate_sha = evaluate.sha(candidate)
+    with pytest.raises(ValueError, match="logical journal receipt"):
+        evaluate.paired_eval(a)
+    ck["distill"]["direct_label_receipt"] = receipt.copy()
+    torch.save(ck, candidate)
+    a.candidate_sha = evaluate.sha(candidate)
+    a.ranker = "none"
+    with pytest.raises(ValueError, match="same qualified ranker"):
+        evaluate.paired_eval(a)
+    a.ranker = str(ranker)
+    assert not calls and not (tmp_path / "paired_fp32_eval.sqlite3").exists()
+    monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", False)
+    with pytest.raises(ValueError, match="quarantined"):
+        evaluate.paired_eval(a)
+    monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", True)
+    evaluate.paired_eval(a)
+    report = json.loads((tmp_path / f"paired_fp32_{a.seed_base}.json").read_text())
+    assert report["not_promoted"] and report["paired_gain_supported"] and report["gains"] == 900
+    assert (
+        report["meta"]["direct_label_receipt"] == receipt
+        and report["meta"]["base_ranker_sha"] == report["meta"]["ranker_sha"]
+    )
+    assert len(calls) == 12
+    evaluate.paired_eval(a)
+    assert len(calls) == 12
+
+
+def test_direct_label_receipt_hashes_logical_tasks_not_sqlite_layout(tmp_path, monkeypatch):
+    import own_unified_preferences as trainer
+
+    monkeypatch.setattr(trainer, "BASE", tmp_path)
+    stem = trainer.CLEAN_STEM
+    plan = dict(
+        roots=[dict(root={"seed": 1})], source_manifest_sha="manifest", source_sha="source", stages=[8480, 8481]
+    )
+    (tmp_path / f"{stem}.plan.json").write_text(json.dumps(plan))
+    (tmp_path / f"{stem}.json").write_text(json.dumps(dict(roots=[1])))
+    monkeypatch.setattr(trainer, "check_plan_collisions", lambda *args: None)
+    monkeypatch.setattr(trainer, "clean_plan_source", lambda *args: None)
+    banks = {f"{stem}-discovery:a": {"task": [False, 3]}, f"{stem}-confirm:b": {"task": [True, 9]}}
+    proof = SimpleNamespace(
+        native=trainer.CLEAN_NATIVE,
+        qualified={trainer.CLEAN_NATIVE},
+        model="actor",
+        ranker="ranker",
+        runs=[(k, {"native": trainer.CLEAN_NATIVE}) for k in banks],
+        prepared=lambda *args: {0: 1},
+        bank=lambda name: banks[name],
+    )
+    before = trainer.direct_label_receipt(proof)
+    proof.runs.reverse()
+    assert trainer.direct_label_receipt(proof) == before
+    banks[f"{stem}-confirm:b"]["task"] = [False, 8]
+    assert trainer.direct_label_receipt(proof)["logical_journal_sha"] != before["logical_journal_sha"]
+    proof.qualified.add("old")
+    with pytest.raises(ValueError, match="exact corrected native"):
+        trainer.direct_label_receipt(proof)

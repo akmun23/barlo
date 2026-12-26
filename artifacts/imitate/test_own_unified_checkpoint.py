@@ -153,6 +153,7 @@ def test_grouped_validation_duplicates_cannot_inflate_seed_support():
 
 
 def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, monkeypatch):
+    import computed
     from computed import DIRECT_CONTRACT, DIRECT_NATIVE_SHA, DIRECT_PATCH_SHA
     from own_curriculum import CLEAN_ACTOR
 
@@ -162,6 +163,10 @@ def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, m
         qualified_native=(), sources=None, selection="legacy", run=True, out=tmp_path / "clean_direct_candidate.pt"
     )
     meta = dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA)
+    monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", False)
+    with pytest.raises(ValueError, match="quarantined"):
+        trainer.direct_training_contract(args, meta)
+    monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", True)
     assert trainer.direct_training_contract(args, meta) == trainer.CLEAN_NATIVE
     assert args.sources == [trainer.CLEAN_STEM] and args.selection == "grouped"
     assert meta["native"] == DIRECT_NATIVE_SHA and meta["label_native"] == trainer.CLEAN_NATIVE

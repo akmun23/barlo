@@ -25,6 +25,16 @@ GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouc
 DIRECT_NATIVE_SHA = "07c82bde23ade5d0d8c671fb020645a93e5bd90086cdadd8a41fbf1a943fa3ce"
 DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5aba1"
 DIRECT_CONTRACT = "research-direct-scoring-v16-unpublished"
+# Concealed-sale public actor leakage was found after component parity.
+# Only an independently requalified corrected wheel may enable fitting/eval.
+DIRECT_NATIVE_QUALIFIED = False
+
+
+def require_direct_native():
+    if not DIRECT_NATIVE_QUALIFIED:
+        raise ValueError("direct scoring native quarantined pending concealed-sale public-state correction")
+
+
 DIRECT_GLOB, DIRECT_ITEM = 61, 4
 DIRECT_SIZE = DIRECT_GLOB + ROWS * DIRECT_ITEM
 
@@ -94,11 +104,39 @@ class WithTokens(PackedEncoder):
         return super().forward(self.add(x) if self.add is not None else x, src_key_padding_mask)
 
 
-def load_policy(path, groups, dev="cpu"):
+def direct_checkpoint_contract():
+    from label_journal import CLEAN_NATIVE
+
+    return dict(
+        version=DIRECT_CONTRACT,
+        required_native=DIRECT_NATIVE_SHA,
+        label_native=CLEAN_NATIVE,
+        input_size=DIRECT_SIZE,
+        patch_sha=DIRECT_PATCH_SHA,
+        published=False,
+    )
+
+
+def load_policy(path, groups, dev="cpu", *, direct=False):
     ck = torch.load(path, map_location="cpu", weights_only=True)
+    if direct:
+        require_direct_native()
+        from pathlib import Path
+
+        import antezero_sim
+        from label_journal import sha
+
+        if sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != DIRECT_NATIVE_SHA:
+            raise ValueError("direct scorer requires exact isolated native wheel")
+        if ck.get("direct_scoring_contract") != direct_checkpoint_contract():
+            raise ValueError("unqualified direct-scoring tensor contract")
+    elif "direct_scoring_contract" in ck:
+        raise ValueError("direct-scoring checkpoint requires isolated research evaluator")
     m = _make(ck["config"], groups)
     if any(k.startswith("computed.") for k in ck["model"]):
         m.computed = Computed(m.d)
+        if direct:
+            m.computed.direct = DirectScoring(m.d)
     m.load_state_dict(ck["model"])
     return m.float().to(dev), ck["config"]
 

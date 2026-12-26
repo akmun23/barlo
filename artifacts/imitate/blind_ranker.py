@@ -354,7 +354,7 @@ class BlindRanker:
             return a, p
         ix = np.asarray(ids, dtype=int)
         aa, ap = act_arrays(candidates)
-        xx = features(obs[ix], [q[ix] for q in comp], np.asarray(decks)[ix], a[ix], p[ix], aa, ap)
+        xx = features(obs[ix], [q[ix] for q in comp[:4]], np.asarray(decks)[ix], a[ix], p[ix], aa, ap)
         z = torch.tensor(np.clip((xx - self.mu) / self.sd, -8, 8))
         ensemble = []
         for net in self.members:

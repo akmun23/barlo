@@ -27,7 +27,7 @@ def sha(path):
 def games(model, todo, dev, slots=448, threads=8, ranker=None, dual_sort=False):
     n = min(slots, len(todo))
     env = BalatroVecEnv(n, threads=threads, **mh.options())
-    core, seen = env._core, Buffers(env._core, n)
+    core, seen = env._core, Buffers(env._core, n, direct=hasattr(getattr(model, "computed", None), "direct"))
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     res = {}
     game = np.zeros(n, int)
