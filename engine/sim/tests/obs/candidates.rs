@@ -82,13 +82,10 @@ fn stone_previews_never_score_unknown_pips_but_real_vampire_reveals_them() {
 
 	for g in [&mut a, &mut b] { g.inject(Inject::joker(Joker::Vampire)); }
 	assert_ne!(a.clone().preview_play(mask).expect("Vampire play"), b.clone().preview_play(mask).expect("Vampire play"));
-	let mut typed_a = [[0.0; 5]; 12];
-	let mut typed_b = [[0.0; 5]; 12];
-	let top = obs::top_plays_typed_limited(&a, 8, 24, &mut typed_a);
+	let top = obs::top_plays_limited(&a, 8, 24);
 	assert!(!top.is_empty(), "ordinary non-Stone plays still have guidance");
 	assert!(top.iter().all(|c| (c.mask & mask).is_empty()));
-	assert_eq!(top, obs::top_plays_typed_limited(&b, 8, 24, &mut typed_b));
-	assert_eq!(typed_a, typed_b);
+	assert_eq!(top, obs::top_plays_limited(&b, 8, 24));
 
 	// True scoring differences remain in the actual game, but the paired
 	// hypothetical prior never copies either Stone's actual hidden pips.
@@ -333,40 +330,6 @@ fn joker_preview_preserves_visible_slots_and_sellability() {
 	equivalent.areas.jokers.swap(0, 3);
 	equivalent.areas.jokers.swap(1, 4);
 	assert_eq!(top, obs::top_plays(&equivalent, 12));
-}
-
-#[test]
-fn typed_sidecar_reuses_public_candidates_and_masks_concealed_types() {
-    use sim::data::HandType;
-    let mut g = first_round("DIRECTTYPES");
-    g.areas.hand.cards = hand_of(&[
-        (Rank::Two, Suit::Spades), (Rank::Two, Suit::Hearts), (Rank::Two, Suit::Clubs),
-        (Rank::Three, Suit::Spades), (Rank::Three, Suit::Hearts),
-    ]);
-    let mut typed = [[0.0; 5]; 12];
-    let top = obs::top_plays_typed_limited(&g, 64, 24, &mut typed);
-    assert_eq!(top, obs::top_plays_limited(&g, 64, 24));
-    let expected = [HandType::HighCard, HandType::Pair, HandType::TwoPair, HandType::ThreeOfAKind, HandType::FullHouse];
-    for h in HandType::ALL {
-        let r = typed[h.index()];
-        assert_eq!(r[0] == 1.0, expected.contains(&h));
-        assert_eq!(r[1], r[0]);
-        let mut best = 0.0f32;
-        let mut clear = 0.0f32;
-        for c in &top {
-            let cards: Vec<_> = c.mask.indices().map(|i| &g.areas.hand.cards[i]).collect();
-            if sim::hand_eval::evaluate(&cards, g.areas.eval_flags()).top.unwrap().hand == h {
-                let need = (g.blind.chips - g.round.chips).max(1.0);
-                best = best.max((c.mean.max(0.0)/need).ln_1p().min(20.0) as f32);
-                clear = clear.max(c.p_clear as f32);
-            }
-        }
-        assert_eq!(r[2], best);
-        assert_eq!(r[4], clear);
-    }
-    g.areas.hand.cards[0].core.face_down = true;
-    assert_eq!(obs::top_plays_typed_limited(&g, 64, 24, &mut typed), obs::top_plays_limited(&g, 64, 24));
-    assert_eq!(typed, [[0.0; 5]; 12]);
 }
 
 /// The Hook discards two held cards chosen by their creation order, which the

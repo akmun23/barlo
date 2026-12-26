@@ -1,11 +1,11 @@
 """Current public observation and ordered macro policy."""
-import hashlib
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
 from antezero_agent.models import hand_select as hs
+from antezero_agent.models.hand_select import MAX_HAND
 from antezero_agent.models.policy import _hand_tables
 from computed import (
     COLS,
@@ -16,15 +16,16 @@ from computed import (
     Computed,
     forward,
     is_kind,
+    sha,
 )
-from order_proposal_features import (
-    ORDER_FEATURES,
-    ORDER_PROPOSALS,
-    OrderProposalResidual,
-)
-from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
+
+# Per proposal: delta mean useful score, delta clear probability, worst useful
+# delta, normalized cash delta, delta immediate loss probability, useful std.
+ORDER_FEATURES = 6
+ORDER_PROPOSALS = 6
+
 
 VERSION = "research-ordered-public-resource-v7"
 DECK_ENCODING = "public-modified-copy-tokens-v1"
@@ -146,9 +147,9 @@ def context_view(data, name):
     return data[:, _CONTEXT_SLICES[name]]
 
 
-def _context_rows(core, lanes):
-    counts = np.empty((len(lanes), len(ZONE_LIMITS)), np.int32)
-    context = np.empty((len(lanes), CONTEXT_SIZE), np.float32)
+def _context_rows(core, lanes, buffers=None):
+    counts, context = buffers if buffers is not None else (
+        np.empty((len(lanes), len(ZONE_LIMITS)), np.int32), np.empty((len(lanes), CONTEXT_SIZE), np.float32))
     core.public_contexts_into(lanes, counts, context)
     if not np.isfinite(context).all():
         raise ValueError("invalid successor public context")
@@ -457,6 +458,48 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
         raise ValueError("successor native/model action contract mismatch")
 
 
+def native_binary_sha(native):
+    binaries = list(Path(native.__file__).parent.glob("*.so"))
+    if len(binaries) != 1:
+        raise ValueError("ambiguous native binary identity")
+    return sha(binaries[0])
+
+
+def require_actor_contract(receipt):
+    import antezero_sim as native
+
+    validate_native(native, CANONICAL_ACTIONS, CANONICAL_SELECTORS, receipt, native_binary_sha(native))
+
+
+def successor_terminal_status(info, active):
+    """An exact complete batch or an explicit failure, never a fake loss."""
+    if active.ndim != 1 or active.dtype != np.uint8 or not np.isin(active, (0, 1)).all():
+        raise ValueError("successor terminal active lanes malformed")
+    live = np.flatnonzero(active)
+
+    def column(name):
+        if name not in info or np.asarray(info[name]).shape != active.shape:
+            raise ValueError(f"successor terminal status missing/malformed: {name}")
+        return np.asarray(info[name])[live]
+
+    for name in ("illegal", "capacity_overflow", "unsupported_public_evidence", "truncated"):
+        v = column(name)
+        if not np.isin(v, (0, 1)).all() or v.any():
+            raise ValueError(f"successor terminal batch invalid: {name}")
+    terminated, won = column("terminated"), column("won")
+    ante = column("ante")
+    if (
+        not np.isin(terminated, (0, 1)).all()
+        or not np.isin(won, (0, 1)).all()
+        or (won.astype(bool) & ~terminated.astype(bool)).any()
+    ):
+        raise ValueError("successor terminal status contradictory")
+    done = terminated.astype(bool)
+    if not np.issubdtype(ante.dtype, np.integer) or not np.isin(ante[done], np.arange(0, 10)).all():
+        raise ValueError("successor invalid terminal ante")
+    return [(int(lane), [bool(w), int(a)]) for lane, w, a in zip(live[done], won[done], ante[done], strict=True)]
+
+
 def pad_macro(action, picks, *, cap=None):
     limit = LIMITS[1] if action == JOKER_ACTION else LIMITS[2] if action == HAND_ACTION else LIMITS[0]
     cap = limit if cap is None else cap
@@ -526,7 +569,13 @@ class Buffers:
         self.base = (np.zeros((n, GLOB), np.float32), np.zeros((n, ROWS, COLS), np.float32),
                      np.zeros((n, PLAYS), np.int32), np.zeros((n, PLAYS, 2), np.float32))
 
-    def rows(self, active, on):
+        shape = (n, PROPOSALS)
+        self.scratch_context = (np.empty((n, len(ZONE_LIMITS)), np.int32), np.empty((n, CONTEXT_SIZE), np.float32))
+        self.scratch_tables = (np.empty((*shape, WIDTH), np.int32), np.empty((*shape, ORDER_FEATURES), np.float32),
+                               np.empty(shape, bool), np.empty(shape, np.int32), np.empty(shape, np.int32))
+
+    def rows(self, active, on, *, snapshot=True):
+        """Return owned rows by default; borrowed rows expire on the next call."""
         on = np.asarray(on, np.int64)
         n = len(on)
         if (on.ndim != 1 or active.shape != (self.n,) or active.dtype != np.uint8
@@ -534,18 +583,18 @@ class Buffers:
                 or len(np.unique(on)) != n):
             raise ValueError("inactive lane")
         lanes = on.tolist()
-        counts, context = _context_rows(self.core, lanes)
+        counts, context = _context_rows(self.core, lanes, None if snapshot else tuple(a[:n] for a in self.scratch_context))
         validate_zone_counts(counts, n, on)
         validate_context(context, counts)
         require_clean_context(context, on)
         self.core.computed(active, *self.base)
-        base = tuple(a[on] for a in self.base)
+        base = self.base if not snapshot and n == self.n and np.array_equal(on, np.arange(n)) else tuple(a[on] for a in self.base)
         shape = (n, PROPOSALS)
         tables = (np.empty((*shape, WIDTH), np.int32), np.empty((*shape, ORDER_FEATURES), np.float32),
-                  np.zeros(shape, bool), np.empty(shape, np.int32), np.empty(shape, np.int32))
+                  np.empty(shape, bool), np.empty(shape, np.int32), np.empty(shape, np.int32)) if snapshot else tuple(a[:n] for a in self.scratch_tables)
         self.core.public_orders_into(lanes, base[2], *tables)
         # Shapes and dtypes are fixed by these allocations and native borrows.
-        # Keep the returned snapshot independent of the next computed batch.
+        # Owned snapshots remain independent; scratch rows are for immediate inference only.
         if not all(np.isfinite(a).all() for a in (base[0], base[1], base[3], tables[1])):
             raise ValueError("invalid successor packet")
         return Packet(*base, context, *tables, counts)._validate_proposals_and_fool()
@@ -558,6 +607,62 @@ class Buffers:
         b = buf if len(on) == self.n else tuple(a[on] for a in buf)
         result = _actor_from_valid_packet(model, dev, *b, packet)
         return on, b, packet, result
+
+
+def _gather_best(features, match):
+    """Best useful-score matched completion, plus an explicit known flag.
+
+    `match` is [B,K,next_choices]; ties preserve the native table's order.
+    No match is unknown, not zero predicted utility or an illegal action.
+    """
+    if features.shape[1] == 0:
+        return features.new_zeros((len(features), match.shape[-1], features.shape[-1] + 1))
+    rank = features[..., 0, None].masked_fill(~match, -torch.inf)
+    best = rank.argmax(1)
+    known = match.any(1)
+    found = features.gather(1, best[..., None].expand(-1, -1, features.shape[-1]))
+    found = torch.where(known[..., None], found, torch.zeros_like(found))
+    return torch.cat([found, known[..., None].to(features.dtype)], -1)
+
+
+def gate_features(features, valid):
+    """One compact available-order feature row; no forced reorder."""
+    return _gather_best(features, valid[..., None])[:, 0]
+
+
+def prefix_features(proposals, features, valid, prefix):
+    """[B,MAX_HAND+1,F+1] facts for each next pointer choice.
+
+    `proposals` contains complete ordered original-slot prefixes padded -1.
+    `prefix` is the actual previously chosen sequence, not a set mask. The
+    candidate STOP gets the -1 completion; previous STOP never matches.
+    Unrepresented choices stay legal and receive known=0.
+    """
+    step = prefix.shape[1]
+    if step >= proposals.shape[2]:
+        raise ValueError("prefix exceeds order pointer length")
+    match = valid & (proposals[:, :, :step] == prefix[:, None]).all(-1) & (prefix >= 0).all(-1)[:, None]
+    choices = proposals[:, :, step]
+    choices = torch.where(choices == -1, MAX_HAND, choices)
+    next_match = match[..., None] & (choices[..., None] == torch.arange(MAX_HAND + 1, device=proposals.device))
+    return _gather_best(features, next_match)
+
+
+class OrderProposalResidual(nn.Module):
+    """Independent zero-init linear gate and ordered-pointer residuals."""
+
+    def __init__(self):
+        super().__init__()
+        self.gate = nn.Linear(ORDER_FEATURES + 1, 1, bias=False)
+        self.pick = nn.Linear(ORDER_FEATURES + 1, 1, bias=False)
+        nn.init.zeros_(self.gate.weight)
+        nn.init.zeros_(self.pick.weight)
+
+    def gate_delta(self, features, valid):
+        return self.gate(gate_features(features, valid)).squeeze(-1)
+
+    def pick_delta(self, proposals, features, valid, prefix):
+        return self.pick(prefix_features(proposals, features, valid, prefix)).squeeze(-1)
 
 
 class OrderAdapter(OrderProposalResidual):
@@ -591,11 +696,7 @@ def load_successor(path, groups, native, receipt, dev="cpu"):
     """Load matching model semantics and tensors regardless of build identity."""
     from antezero_agent.models import _make
 
-    binaries = list(Path(native.__file__).parent.glob("*.so"))
-    if len(binaries) != 1:
-        raise ValueError("ambiguous native binary identity")
-    with binaries[0].open("rb") as stream:
-        actual_sha = hashlib.file_digest(stream, "sha256").hexdigest()
+    actual_sha = native_binary_sha(native)
     ck = torch.load(path, map_location="cpu", weights_only=True)
     model = _make(ck["config"], groups)
     validate_native(native, model.actions, model.sel_verbs, receipt, actual_sha)
@@ -604,13 +705,25 @@ def load_successor(path, groups, native, receipt, dev="cpu"):
     return initialize_model(model, ck["model"]).float().to(dev), ck["config"]
 
 
-def successor_forward(model, x, obs, c):
+def action_logp(model, logits, readout, mask):
+    """The pinned gated action distribution, excluding its unused entropy."""
+    if readout.dim() == 3:
+        readout = readout[:, 0]
+    jmove = mask & model.jmove_mask
+    other = mask & ~model.jmove_mask
+    gate = model.jmove_gate(readout).float().masked_fill(~jmove.any(1, keepdim=True), -1e9)
+    top = F.log_softmax(torch.cat([logits.float().masked_fill(~other, -1e9), gate], 1), -1)
+    sub = F.log_softmax(logits.float().masked_fill(~jmove, -1e9), -1)
+    return torch.where(model.jmove_mask, top[:, -1:] + sub, top[:, :-1]).masked_fill(~mask, -1e9)
+
+
+def successor_forward(model, x, obs, c, *, encoder_type=None):
     if len(model.actions) != N_ACTIONS or len(model.sel_verbs) != N_SELECTORS:
         raise ValueError("not a successor actor")
     if (not hasattr(model.computed,"history") or not hasattr(model.computed,"successor_order")
             or not isinstance(getattr(model.computed,"ordered_prefix",None),OrderedPrefix)):
         raise ValueError("combined public history/order adapter required")
-    out = forward(model, x, obs, c, amp=False)
+    out = forward(model, x, obs, c, amp=False, encoder_type=encoder_type)
     adapter = model.computed.successor_order
     delta = torch.zeros_like(out[0])
     delta[:, JOKER_ACTION] = adapter.gate_for(c, JOKER_SELECTOR)
@@ -805,13 +918,17 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         cond=cond+token*card[:,None]
         prefix_state=ordered_prefix.add(prefix_state,token,selected_slot,k)
         done = done | (p == WIDTH)
+        # Greedy CPU inference has no RNG draws to preserve. Once every row
+        # stopped, subsequent iterations can only add padding and zero scores.
+        if dev.type == "cpu" and forced_order is None and not sample and bool(done.all()):
+            break
     final_mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
     errors |= ~final_mask[:, WIDTH]
     if forced_order is not None:
         errors |= (forced_order[:, max_steps:] != -1).any(1)
     if errors.any():
         raise ValueError("invalid ordered macro or impossible native spec")
-    return F.pad(torch.stack(picks, 1), (0, WIDTH - max_steps), value=-1), logp, ent
+    return F.pad(torch.stack(picks, 1), (0, WIDTH - len(picks)), value=-1), logp, ent
 
 
 def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
@@ -858,7 +975,7 @@ def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample
                                     forced=forced, sample=sample)
 
 
-def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False):
+def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False, encoder_type=None):
     counts = packet.zone_counts
     _validate_specs(mask, spec, counts)
     if (obs.shape != (len(counts), 8282) or sel.shape != (len(counts), 44) or hctx.shape != (len(counts), 32)
@@ -882,7 +999,7 @@ def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, 
         return torch.from_numpy(np.ascontiguousarray(z)).to(dev, non_blocking=True)
 
     with torch.autocast(torch.device(dev).type, enabled=False):
-        out = successor_forward(model, tensor(np.concatenate([obs, sel], 1)), obs, c)
+        out = successor_forward(model, tensor(np.concatenate([obs, sel], 1)), obs, c, encoder_type=encoder_type)
         result = macros(model, out, c, tensor(mask).bool(), tensor(spec).long(), hctx, forced=forced, sample=sample)
     return (*result, out[1])
 

@@ -3,7 +3,6 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-from .. import speed as SP
 from ..env import ACTIONS, IDS, SEL_FEATURES, SEL_VERBS
 from . import hand_select as HS
 from .layers import FastEncoder, FastEncoderLayer, ZeroLinear, pad_inputs, symlog
@@ -121,8 +120,6 @@ class Policy(nn.Module):
         self.stake_emb = nn.Embedding(10, d) if deck_emb else None
         self.g = {name: (off, r, c) for name, off, r, c in groups}
         self.n_sel = len(SEL_FEATURES)
-        self.len_buckets, self.len_round = 1, 1
-        self.rows_fn = None
         self.center = nn.Embedding(N_CENTER + 1, d)
         self.rank = nn.Embedding(16, d)
         self.suit = nn.Embedding(6, d)
@@ -258,40 +255,10 @@ class Policy(nn.Module):
         n = n + public_deck_special(fdeck).sum(1)
         return n
 
-    def n_slots(self):
-        """Token slots before packing: 4 + card rows + tags + draw-pile rows."""
-        return 4 + self.card_rows + self.g["tags"][1] + self.g["deck"][1]
-
     def forward(self, x, extra=False):
-        if self.len_buckets <= 1 and self.len_round <= 1 and self.rows_fn is None:
-            return self._rows(x, extra)
-        rows = self._rows if self.rows_fn is None else self.rows_fn[self.training]
-        S = self.n_slots()
-        lens = self.row_lens(x)
-        if self.len_buckets <= 1:
-            ln = int(lens.max())
-            return rows(x, extra, min(S, -(-ln // self.len_round) * self.len_round))
-        plan = SP.bucket_plan(torch.bincount(lens, minlength=S + 1).tolist(), self.len_buckets, self.len_round, S)
-        if len(plan) == 1:
-            return rows(x, extra, plan[0][1])
-        order = torch.argsort(lens, stable=True)
-        inv = torch.empty_like(order)
-        inv[order] = torch.arange(len(order), device=order.device)
-        outs, s0 = [], 0
-        for nb, L in plan:
-            idx = order[s0:s0 + nb]
-            outs.append(rows(x.index_select(0, idx), extra, L))
-            s0 += nb
+        return self._rows(x, extra)
 
-        def merge(parts):
-            if parts[0] is None:
-                return None
-            if isinstance(parts[0], torch.Tensor):
-                return torch.cat(parts, 0).index_select(0, inv)
-            return type(parts[0])(merge([p[i] for p in parts]) for i in range(len(parts[0])))
-        return merge(outs)
-
-    def _rows(self, x, extra=False, L=None):
+    def _rows(self, x, extra=False, L=None, *, encoder=None):
         """The forward of rows x (B, D), each independent, packed to L tokens (default: the longest row's)."""
         Bn = x.shape[0]
         sc = self.part(x, "scalars")[:, 0]
@@ -340,7 +307,7 @@ class Policy(nn.Module):
         tt = self.tag(tg.gather(1, t_idx).clamp(0, N_TAG)) + self.group.weight[len(CARD_GROUPS) + 1]
         ct = torch.where(is_tag[..., None], tt, ct)
         seq = torch.cat([self.readout.expand(Bn, -1)[:, None], glob[:, None], blind[:, None], deck[:, None], ct], 1)
-        h = self.norm(self.enc(seq, src_key_padding_mask=~keep))
+        h = self.norm((self.enc if encoder is None else encoder)(seq, src_key_padding_mask=~keep))
         ro = h[:, 0]
         verb_logits = self.verb_head(h)
         card = verb_logits[torch.arange(Bn, device=x.device)[:, None], tok, self.verb.clamp(min=0)]

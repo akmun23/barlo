@@ -13,10 +13,10 @@ use siphasher::sip128::{Hasher128, SipHasher13};
 use std::hash::Hasher;
 use std::mem::size_of_val;
 use std::slice;
-use sim::card::{AnyCard, Card, CardMask, Kind, PlayingCard, SuitTest};
-use sim::data::{BlindKind, Enhancement, Suit, Tarot};
+use sim::card::{CardMask, Kind, PlayingCard, SuitTest};
+use sim::data::{BlindKind, Enhancement, Suit};
 use sim::game::{Game, Phase};
-use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, top_plays_typed_limited, unseen_pool};
+use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, unseen_pool};
 use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
 
 use super::env::{config, config_error};
@@ -73,34 +73,6 @@ const COMP_GLOB: usize = 34;
 const COMP_ROWS: usize = 78;
 const COMP_COLS: usize = 4;
 const COMP_PLAYS: usize = 64;
-const DIRECT_GLOB: usize = 61;
-const DIRECT_ITEM: usize = 4;
-const DIRECT_SIZE: usize = DIRECT_GLOB + COMP_ROWS * DIRECT_ITEM;
-
-// A planet's intrinsic level increment (not Joker-aware score prediction),
-// keyed to the actual hand's yield and historical use. Fool copies a known
-// previous planet; unobserved, debuffed and non-planet cards stay masked.
-fn planet_features(g: &Game, out: &mut [f32]) {
-    let total = g.hands.iter().map(|h| h.played).sum::<f64>();
-    let mut write = |slot: usize, c: &Card| {
-        if c.core.face_down || c.core.debuff { return; }
-        let kind = if c.kind == Kind::Tarot(Tarot::Fool) { g.history.last_tarot_planet } else { Some(c.kind) };
-        let Some(Kind::Planet(p)) = kind else { return; };
-        let h = p.hand();
-        let l = &g.hands[h];
-        let mut upgraded = g.hands;
-        upgraded.level_up(h, 1.0);
-        let q = &upgraded[h];
-        out[DIRECT_GLOB + slot * DIRECT_ITEM..DIRECT_GLOB + (slot + 1) * DIRECT_ITEM].copy_from_slice(&[
-            1.0, l.level.max(0.0).ln_1p() as f32, (l.played / total.max(1.0)) as f32,
-            ((q.chips*q.mult + 1.0) / (l.chips*l.mult + 1.0)).ln().clamp(-20.0, 20.0) as f32,
-        ]);
-    };
-    for (i,c) in g.areas.consumables.iter().take(10).enumerate() { write(44+i,c); }
-    for (i,c) in g.areas.shop_jokers.iter().take(8).enumerate() { if let AnyCard::Card(c)=c { write(54+i,c); } }
-    for (i,c) in g.areas.pack_cards.iter().take(8).enumerate() { if let AnyCard::Card(c)=c { write(70+i,c); } }
-}
-
 /// Whether the ranks (bit r for rank 2..=14) hold a straight, with an ace also low.
 fn straight(ranks: u32, need: u32, shortcut: bool) -> bool {
 	let ranks = ranks | (ranks >> 14 & 1) << 1;
@@ -174,30 +146,20 @@ fn facts(g: &Game, out: &mut [f32]) {
 /// measures up to the coming blinds, and what each item on offer or owned joker changes about that.
 fn compute(
 	g: &Game, cache: &mut Vec<BuildPreview>, glob: &mut [f32], items: &mut [f32], plays: &mut [i32],
-	values: &mut [f32], direct: &mut [f32],
+	values: &mut [f32],
 ) {
 	glob.fill(0.0);
 	items.fill(0.0);
 	plays.fill(-1);
 	values.fill(0.0);
 	facts(g, &mut glob[14..33]);
-    if !direct.is_empty() {
-        direct.fill(0.0);
-        planet_features(g, direct);
-    }
 	let mut g = g.clone();
 	g.update_derived();
 	let feat = |x: f64| x as f32;
 	if g.flow.phase == Phase::Round {
 		let need = (g.blind.chips - g.round.chips).max(1.0);
 		let hands = g.round.hands_left.max(1.0);
-		let top = if !direct.is_empty() && !sim::obs::hidden_scoring_state(&g.areas) {
-            let mut types = [[0.0f32; 5]; 12];
-            let top = top_plays_typed_limited(&g, COMP_PLAYS, MAX_HAND, &mut types);
-            direct[0] = 1.0;
-            for (i,r) in types.iter().enumerate() { direct[1+i*5..1+(i+1)*5].copy_from_slice(r); }
-            top
-        } else { top_plays_limited(&g, COMP_PLAYS, MAX_HAND) };
+		let top = top_plays_limited(&g, COMP_PLAYS, MAX_HAND);
 		let share = |x: f64| feat((x / need).clamp(0.0, 1.0));
 		let log = |x: f64| feat(((x + 1.0) / need).ln().clamp(-6.0, 3.0));
 		for (k, c) in top.iter().enumerate() {
@@ -373,26 +335,11 @@ impl PyBalatroVecEnv {
 		})).map_err(PyValueError::new_err)
 	}
 
-	/// Bounded full legal-order proposals from the same public candidate masks.
-	fn public_order_proposals(&self, py: Python<'_>, lanes:Vec<usize>, masks:Vec<Vec<u32>>) -> PyResult<Vec<Vec<(i32,Vec<i32>,u32,Vec<f32>)>>> {
-		if lanes.len()!=masks.len() || lanes.iter().enumerate().any(|(k,&i)|i>=self.envs.len()||lanes[..k].contains(&i)) || masks.iter().any(|m|m.len()>2||m.iter().any(|&v|v==0||v>=1<<MAX_HAND)) {return Err(PyValueError::new_err("invalid public order proposal roots/masks"));}
-		Ok(py.detach(||self.pool.install(||lanes.par_iter().zip(&masks).map(|(&i,m)|{
-			let env=&self.envs[i];let (joker,held)=env.order_available();let m:Vec<_>=m.iter().copied().map(CardMask::from_bits).collect();
-			sim::obs::order_proposals(env.game(),&m,joker,held).into_iter().map(|p|(p.selector,p.picks.to_vec(),p.mask,p.features.to_vec())).collect()
-		}).collect())))
-	}
-
     /// Public remembered concealed inventory belief (availability + Joker counts).
     fn public_joker_memories(&self, lanes:Vec<usize>) -> PyResult<Vec<Vec<f32>>> {
         if lanes.iter().any(|&i|i>=self.envs.len()) {return Err(PyValueError::new_err("invalid public Joker memory lane"));}
         Ok(lanes.into_iter().map(|i|sim::joker_belief::public_joker_memory(self.envs[i].game()).to_vec()).collect())
     }
-
-	/// Exact public hand/Joker occupancy, including unsupported overflow.
-	fn actor_counts(&self, lanes: Vec<usize>) -> PyResult<Vec<(usize, usize)>> {
-		if lanes.iter().any(|&i| i >= self.envs.len()) { return Err(PyValueError::new_err("invalid actor-count lane")); }
-		Ok(lanes.into_iter().map(|i| { let cards = &self.envs[i].game().areas; (cards.hand.cards.len(), cards.jokers.len()) }).collect())
-	}
 
 	/// The actual (hide_face_down, reorder_mask) flags shared by all lanes.
 	fn actor_public_config(&self) -> PyResult<(bool, bool)> {
@@ -485,34 +432,14 @@ impl PyBalatroVecEnv {
 		}
 		Ok(lanes.into_iter().map(|i| sim::obs::public_discard_context_v1(self.envs[i].game()).to_vec()).collect())
 	}
-	/// Research-only public capacity of candidate action sequences, per active
-	/// lane. No game state is exported. Each sequence uses the same independent
-	/// hypothetical futures, and the actual simulator consumes hands/cards.
-	fn budget_previews(
-		&self, py: Python<'_>, lanes: Vec<usize>, plans: Vec<Vec<Vec<String>>>, worlds: usize,
-	) -> PyResult<Vec<Vec<Vec<f32>>>> {
-		if lanes.len() != plans.len() || worlds == 0 || lanes.iter().any(|&i| i >= self.envs.len()) {
-			return Err(PyValueError::new_err("invalid budget preview lanes or worlds"));
-		}
-		let plans = plans.into_iter().map(|p| p.into_iter().map(|seq| {
-			seq.into_iter().map(|s| s.parse::<sim::actions::Action>()
-				.map_err(|e| PyValueError::new_err(e.to_string()))).collect::<PyResult<Vec<_>>>()
-		}).collect::<PyResult<Vec<_>>>()).collect::<PyResult<Vec<_>>>()?;
-		Ok(py.detach(|| self.pool.install(|| {
-			lanes.par_iter().zip(&plans).map(|(&i, p)| {
-				p.iter().map(|seq| sim::obs::budget_preview(self.envs[i].game(), seq, worlds).to_vec()).collect()
-			}).collect()
-		})))
-	}
 	/// Computed inputs of the envs with `active` != 0 (the other rows are left as they are): float32 `glob`
 	/// (n, 34) and `items` (n, 78, 4), int32 `plays` (n, 64) card masks (-1: none), float32 `values` (n, 64, 2)
 	/// with each play's share of the chips still needed and its chance to clear.
 	#[expect(clippy::needless_pass_by_value, reason = "pyo3 extracts `active` as an owned read guard")]
-	#[pyo3(signature = (active, glob, items, plays, values, direct=None))]
 	fn computed<'py>(
 		&mut self, py: Python<'py>, active: PyReadonlyArray1<'py, u8>, glob: &Bound<'py, PyArrayDyn<f32>>,
 		items: &Bound<'py, PyArrayDyn<f32>>, plays: &Bound<'py, PyArrayDyn<i32>>,
-		values: &Bound<'py, PyArrayDyn<f32>>, direct: Option<&Bound<'py, PyArrayDyn<f32>>>,
+		values: &Bound<'py, PyArrayDyn<f32>>,
 	) -> PyResult<()> {
 		let n = self.envs.len();
 		let active = input(&active, "active", &[n])?;
@@ -522,20 +449,6 @@ impl PyBalatroVecEnv {
 		let mut d = borrow(values.as_unbound(), py, &[n, COMP_PLAYS, 2])?;
 		let (a, b, c, d) = (slice(&mut a)?, slice(&mut b)?, slice(&mut c)?, slice(&mut d)?);
 		let (pool, envs, previews) = (&self.pool, &self.envs, &mut self.previews);
-        if let Some(direct) = direct {
-            let mut guard = borrow(direct.as_unbound(), py, &[n, DIRECT_SIZE])?;
-            let e = slice(&mut guard)?;
-            py.detach(|| pool.install(|| {
-                envs.par_iter().zip(previews).zip(active)
-                    .zip(a.par_chunks_mut(COMP_GLOB)).zip(b.par_chunks_mut(COMP_ROWS * COMP_COLS))
-                    .zip(c.par_chunks_mut(COMP_PLAYS)).zip(d.par_chunks_mut(COMP_PLAYS * 2))
-                    .zip(e.par_chunks_mut(DIRECT_SIZE)).with_max_len(8)
-                    .for_each(|(((((((env, cache), &on), a), b), c), d), e)| {
-                        if on != 0 { compute(env.game(), cache, a, b, c, d, e); }
-                    });
-            }));
-            return Ok(());
-        }
         py.detach(|| pool.install(|| {
 			envs.par_iter().zip(previews).zip(active)
 				.zip(a.par_chunks_mut(COMP_GLOB)).zip(b.par_chunks_mut(COMP_ROWS * COMP_COLS))
@@ -543,7 +456,7 @@ impl PyBalatroVecEnv {
 				.with_max_len(8)
 				.for_each(|((((((env, cache), &on), a), b), c), d)| {
 					if on != 0 {
-						compute(env.game(), cache, a, b, c, d, &mut []);
+						compute(env.game(), cache, a, b, c, d);
 					}
 				});
 		}));

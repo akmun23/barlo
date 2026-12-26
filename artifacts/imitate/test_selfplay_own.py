@@ -211,7 +211,7 @@ def qualified(tmp_path, monkeypatch):
     bank.collect(model, "cpu", 1, 94_200_000_000, games.append, lanes=1)
     archive = tmp_path / "bank.gz"
     with gzip.open(archive, "wt") as f:
-        print(json.dumps(dict(native=receipt["native"], model=rl.digest(path), stake=8)), file=f)
+        print(json.dumps(dict(native=receipt["native"], model=exact.sha(path), stake=8)), file=f)
         print(json.dumps(games[0]), file=f)
     return path, archive, receipt
 

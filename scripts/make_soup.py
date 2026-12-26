@@ -21,7 +21,7 @@ import torch.nn.functional as F
 
 
 def load_model_state(path: str):
-    ck = torch.load(path, map_location="cpu", weights_only=False)
+    ck = torch.load(path, map_location="cpu", weights_only=True)
     sd = ck["model"] if "model" in ck else ck
     mc = ck.get("config", {})
     return sd, mc
@@ -35,16 +35,16 @@ def main():
     args = ap.parse_args()
     items = [load_model_state(p) for p in args.inputs]
     ws = args.weights or [1.0] * len(items)
-    if len(ws) != len(items):
-        raise SystemExit("weights count mismatch")
+    if len(ws) != len(items) or not all(w >= 0 and w < float("inf") for w in ws) or sum(ws) <= 0:
+        raise SystemExit("weights must be finite, non-negative and sum to a positive value")
     tot = sum(ws)
     base_sd = items[0][0]
     keys = list(base_sd.keys())
-    max_ctx = max(sd["glob_ctx.weight"].shape[1] for sd, _ in items if "glob_ctx.weight" in sd)
+    max_ctx = max((sd["glob_ctx.weight"].shape[1] for sd, _ in items if "glob_ctx.weight" in sd), default=0)
+    if any(set(sd) != set(keys) for sd, _ in items):
+        raise SystemExit("checkpoint tensor names differ")
     avg = {}
     for k in keys:
-        if k not in items[1][0]:
-            raise SystemExit(f"key {k} missing from second checkpoint")
         shapes = []
         for sd, _ in items:
             v = sd[k]

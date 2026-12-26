@@ -12,7 +12,7 @@
 //! increasing index order, so each set has exactly one encoding) and an
 //! optional destination slot (for reordering).
 
-mod budget_preview;
+mod public_context;
 mod build_preview;
 mod candidates;
 pub mod center;
@@ -23,8 +23,8 @@ mod order;
 mod tokens;
 mod zone;
 
-pub use budget_preview::{
-	BUDGET_COLUMNS, PUBLIC_COPY_CONTEXT_V1_COLUMNS, PUBLIC_DISCARD_CONTEXT_V1_COLUMNS, PUBLIC_HISTORY_CONTEXT_V1_COLUMNS, TAG_CONTEXT_COLUMNS, budget_preview,
+pub use public_context::{
+	PUBLIC_COPY_CONTEXT_V1_COLUMNS, PUBLIC_DISCARD_CONTEXT_V1_COLUMNS, PUBLIC_HISTORY_CONTEXT_V1_COLUMNS, TAG_CONTEXT_COLUMNS,
 	public_copy_context_v1, public_discard_context_v1, public_history_context_v1, public_tag_context,
 };
 pub use build_preview::{
@@ -34,7 +34,7 @@ pub use build_preview::{
 };
 pub use candidates::{
 	Candidate, PREVIEW_BUDGET, PREVIEW_PLAYS, PREVIEW_REFINE, PREVIEW_SAMPLES, PlayPreview,
-	Scenarios, hidden_scoring_state, preview_score, reveals_stone_pips, top_plays, top_plays_limited, top_plays_typed_limited,
+	Scenarios, hidden_scoring_state, preview_score, reveals_stone_pips, top_plays, top_plays_limited,
 };
 pub use encode::{
 	CAPACITY_FLOATS, GLOB_HAS_PREVIEW, GLOB_PREVIEW, encode, encode_opts, encode_with,

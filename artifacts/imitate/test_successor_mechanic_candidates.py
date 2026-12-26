@@ -279,7 +279,7 @@ def test_staged_native_same_pip_bonus_seal_order_and_locked_substitutions():
     """Actual checked Bell/Chad macro effects, staged, never a clean label root."""
     import json
 
-    from test_successor_final_boss_candidates import Board, stage
+    from test_successor_gameplay import Board, stage
 
     state = json.loads(stage("bl_final_bell", ["j_hanging_chad"]))
     first = Board(json.dumps(state))
@@ -408,7 +408,7 @@ def test_long_order_and_terminal_status():
         SEL_ACTIONS,
     )
     from successor_mechanic_candidates import successor_legal_shape
-    from successor_native_canary import successor_terminal_status
+    from successor_actor import successor_terminal_status
 
     m = np.zeros((2, N_ACTIONS), np.uint8)
     sp = np.zeros((2, N_SELECTORS, 3), np.int32)

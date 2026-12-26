@@ -12,7 +12,6 @@ supported evidence is withheld, never counted as a loss.
 """
 import argparse
 import collections
-import contextlib
 import hashlib
 import itertools
 import json
@@ -52,16 +51,6 @@ class HalfPrecision(computed.WithTokens):
         if not torch.isfinite(out).all():
             raise FloatingPointError("16 bits are too few for this position")
         return out
-
-
-@contextlib.contextmanager
-def faster(encoder):
-    """Within it, the model runs on this encoder."""
-    full, computed.WithTokens = computed.WithTokens, encoder
-    try:
-        yield
-    finally:
-        computed.WithTokens = full
 
 
 def numpy_moves(result):
@@ -240,15 +229,17 @@ class Labeller(SuccessorNative):
     def decide(self, model, dev, active):
         """The model's moves. About a third of the positions come up again, in another world or after another first
         move: a position that is the same in every input gets the move it got before."""
-        on, inputs, packet = self.input_rows(active)
+        on, inputs, packet = self.input_rows(active, snapshot=False)
         columns = [np.ascontiguousarray(a).reshape(len(on), -1).view(np.uint8) for a in packet.arrays()]
         rest = [hashlib.blake2b(row, digest_size=16).digest() for row in np.concatenate(columns, 1)]
         keys = list(zip(map(tuple, self.core.policy_fingerprints(on, *self.buf)), rest, strict=True))
         new = list({key: j for j, key in enumerate(keys) if key not in self.moves}.values())
         if new:
-            with faster(self.encoder):
-                result = exact._actor_from_valid_packet(
-                    model, dev, *(a[new] for a in inputs), exact.Packet(*(a[new] for a in packet.arrays())))
+            # When every row is new, avoid copying the entire native batch again.
+            if new != list(range(len(on))):
+                inputs = tuple(a[new] for a in inputs)
+                packet = exact.Packet(*(a[new] for a in packet.arrays()))
+            result = exact._actor_from_valid_packet(model, dev, *inputs, packet, encoder_type=self.encoder)
             self.moves.update((keys[j], (a, p)) for j, a, p in zip(new, *numpy_moves(result), strict=True))
         actions, picks = zip(*(self.moves[key] for key in keys), strict=True)
         return on, np.array(actions, np.int32), np.stack(picks)
@@ -262,6 +253,8 @@ class Labeller(SuccessorNative):
         results, queue, job = {}, iter(tasks), [None] * self.n
         live, blinds = np.zeros(self.n, np.uint8), np.zeros(self.n, int)
         goal = np.full(self.n, np.iinfo(int).max)
+        act = np.empty(self.n, np.int32)
+        picks = np.empty((self.n, exact.WIDTH), np.int32)
         while True:
             fresh, free = {}, np.flatnonzero(live == 0)
             for lane, task in zip(free, queue):
@@ -282,7 +275,8 @@ class Labeller(SuccessorNative):
                 live[started == 1], blinds[started == 1] = 1, 0
             if not live.any():
                 return results
-            act, picks = np.full(self.n, -1, np.int32), np.full((self.n, exact.WIDTH), -1, np.int32)
+            act.fill(-1)
+            picks.fill(-1)
             going = live.copy()
             going[list(fresh)] = 0
             while going.any():

@@ -1,13 +1,48 @@
 """Replay recorded decisions and verify the full public input after reseeding."""
 
+from collections import defaultdict
 from pathlib import Path
 
 from barlo.eval import research_options
 import numpy as np
 from antezero_agent.env import BalatroVecEnv, StartPool
-from puzzle_rollout_compute import checkpoint_plan
 from successor_actor import CANONICAL_ACTIONS, CANONICAL_SELECTORS, WIDTH, Buffers, exact_options
-from successor_native_canary import require_actor_contract
+from successor_actor import require_actor_contract
+
+
+def _count(script):
+    return sum(bool(line.split('#')[0].strip()) for line in script.splitlines()) - 1
+
+
+def _prefix(short, long):
+    # Never match a partially written action (for instance `play 1` vs `play 10`).
+    return long.startswith(short) and (len(short) == len(long) or short.endswith('\n')
+                                      or long[len(short)] == '\n')
+
+
+def checkpoint_plan(records):
+    """Return longest scripts with their exact action counts and original record indices.
+
+    Sharing the initial seed is not enough: two played branches can diverge.
+    Partition every group by verified full-script prefixes.
+    """
+    groups = defaultdict(list)
+    for i, record in enumerate(records):
+        script = record['script']
+        header = next((line for line in script.splitlines() if line.split('#')[0].strip()), '')
+        groups[header].append((i, script, _count(script)))
+    for entries in groups.values():
+        branches = []
+        for i, script, count in sorted(entries, key=lambda x: -len(x[1])):
+            if count < 0:
+                raise ValueError('record has no seed header')
+            for longest, requests in branches:
+                if _prefix(script, longest):
+                    requests.append((i, count))
+                    break
+            else:
+                branches.append((script, [(i, count)]))
+        yield from branches
 
 
 class SuccessorNative:
@@ -72,9 +107,10 @@ class SuccessorNative:
                     refused.append(lane)
             return refused
 
-    def input_rows(self, active):
+    def input_rows(self, active, *, snapshot=True):
         on = np.flatnonzero(active)
-        return on, [a[on] for a in self.buf], self.computed.rows(active, on)
+        inputs = self.buf if not snapshot and len(on) == self.n else [a[on] for a in self.buf]
+        return on, inputs, self.computed.rows(active, on, snapshot=snapshot)
 
     def verify(self, on, r):
         fingerprints = self.core.policy_fingerprints(np.asarray(on, np.int64), *self.buf)

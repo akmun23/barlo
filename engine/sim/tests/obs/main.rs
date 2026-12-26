@@ -1,6 +1,6 @@
 //! Tests of the learning interface (`sim::obs`).
 
-mod budget;
+mod public_context;
 mod candidates;
 mod capacity;
 mod encoding;

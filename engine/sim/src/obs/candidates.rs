@@ -1,7 +1,7 @@
 //! Play candidates: a cheap ranking of the legal plays, the shared chance
 //! scenarios they are previewed in, and the [`top_plays`] summary.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::mem;
 
 use super::layout::shown_hand;
@@ -412,16 +412,16 @@ struct FirstPreview {
 /// not choose the previewed plays.
 fn plays_to_preview(
 	g: &Game, view: &Game, n: usize, hand_limit: usize,
-	mut typed: Option<&mut [[f32; 5]; 12]>, safe: impl Fn(CardMask) -> bool,
-) -> (Vec<CardMask>, HashMap<CardMask, HandType>) {
+	safe: impl Fn(CardMask) -> bool,
+) -> Vec<CardMask> {
 	let (view_areas, view_blind, view_hands) = (&view.areas, &view.blind, &view.hands);
 	let nh = shown_hand(&g.areas.hand.cards).len().min(hand_limit);
 	let flags = view_areas.eval_flags();
 	let Some(forced) = forced_mask(&g.areas.hand.cards) else {
-		return (Vec::new(), HashMap::new());
+		return Vec::new();
 	};
 	if !forced.fits(nh) {
-		return (Vec::new(), HashMap::new());
+		return Vec::new();
 	}
 	// Round play legality is exactly 1..=HIGHLIGHT_LIMIT and the forced
 	// selection. Enumerate only actor-addressable masks, not every other
@@ -430,28 +430,18 @@ fn plays_to_preview(
 	CardMask::for_each_subset(nh, Hand::HIGHLIGHT_LIMIT, |mask| {
 		if mask.contains_all(forced) {
 			let p = rough_score(view_areas, view_blind, view_hands, mask, flags);
-            if let (Some(t), Some((h, _))) = (typed.as_deref_mut(), p.core) {
-                t[h.index()][0] = 1.0;
-            }
             if safe(mask) { rough.push(p); }
 		}
 	});
 	let chosen = shortlist_entries(rough, n);
-    let mut types = HashMap::new();
-    if typed.is_some() {
-        types.extend(chosen.iter().filter_map(|p| p.core.map(|(h, _)| (p.mask, h))));
-    }
     let mut plays: Vec<_> = chosen.into_iter().map(|p| p.mask).collect();
 	// The cores come first in the shortlist; on a view, like the ranking.
 	for m in kicker_plays(view_areas, &plays[..plays.len().min(PREVIEW_PLAYS)], nh) {
 		if !plays.contains(&m) && m.fits(nh) && safe(m) && g.check(Action::Play(m)).is_ok() {
-			if typed.is_some() && let Some((h, _)) = rough_score(view_areas, view_blind, view_hands, m, flags).core {
-                types.insert(m, h);
-            }
             plays.push(m);
 		}
 	}
-	(plays, types)
+	plays
 }
 
 /// The `k` best plays (by probability of clearing the blind, then mean
@@ -470,24 +460,6 @@ pub fn top_plays(g: &Game, k: usize) -> Vec<Candidate> {
 /// Same scoring physics, but only candidates whose picks the caller can address.
 #[must_use]
 pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate> {
-    top_plays_impl(g, k, hand_limit, None)
-}
-
-/// Visible-hand scoring sidecar. Availability is from all actor-legal rough
-/// scoring cores; evaluated indicates at least one shortlisted native score.
-/// Best score and repeat capacity are lower bounds over sampled candidates,
-/// not a proof of globally best score or sequential blind-clear probability.
-/// Hidden cards/jokers must not be used to assign a hand type.
-#[must_use]
-pub fn top_plays_typed_limited(g: &Game, k: usize, hand_limit: usize, typed: &mut [[f32; 5]; 12]) -> Vec<Candidate> {
-    typed.fill([0.0; 5]);
-    if hidden_scoring_state(&g.areas) {
-        return top_plays_impl(g, k, hand_limit, None);
-    }
-    top_plays_impl(g, k, hand_limit, Some(typed))
-}
-
-fn top_plays_impl(g: &Game, k: usize, hand_limit: usize, mut typed: Option<&mut [[f32; 5]; 12]>) -> Vec<Candidate> {
 	if k == 0 || g.flow.phase != Phase::Round {
 		return Vec::new();
 	}
@@ -496,12 +468,11 @@ fn top_plays_impl(g: &Game, k: usize, hand_limit: usize, mut typed: Option<&mut 
 	let unsafe_stones = if scenarios.hidden() {
 		(0..PREVIEW_SAMPLES).fold(CardMask::EMPTY, |all, i| all | unknown_stone_mask(&scenarios.view(i).areas))
 	} else { unknown_stone_mask(&view.areas) };
-	let (plays, types) = plays_to_preview(
+	let plays = plays_to_preview(
 		g,
 		view,
 		PREVIEW_BUDGET.max(k),
 		hand_limit,
-        typed.as_deref_mut(),
 		|mask| (mask & unsafe_stones).is_empty(),
 	);
 	let need = (g.blind.chips - g.round.chips).max(0.0);
@@ -538,16 +509,7 @@ fn top_plays_impl(g: &Game, k: usize, hand_limit: usize, mut typed: Option<&mut 
 					}
 				}
 			}
-			let c = Candidate::of(mask, &scores[..sampled], need);
-            if let (Some(t), Some(h)) = (typed.as_deref_mut(), types.get(&mask)) {
-                let need = need.max(1.0);
-                let r = &mut t[h.index()];
-                r[1] = 1.0;
-                r[2] = r[2].max((c.mean.max(0.0) / need).ln_1p().min(20.0) as f32);
-                r[3] = r[3].max((c.mean.max(0.0) * g.round.hands_left.max(1.0) / need).ln_1p().min(20.0) as f32);
-                r[4] = r[4].max(c.p_clear as f32);
-            }
-            c
+			Candidate::of(mask, &scores[..sampled], need)
 		})
 		.collect();
 	out.sort_by(|a, b| {

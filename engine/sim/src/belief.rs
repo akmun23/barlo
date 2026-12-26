@@ -27,7 +27,7 @@
 //! state). The editions are dropped only if they do too, which the cards a
 //! real hand holds never let happen.
 //!
-//! `py/tests/belief_model.py` is a model of this module in exact fractions.
+//! `py/tests/check_hidden_belief.py` enumerates all possible small deals in exact fractions.
 
 use std::iter;
 

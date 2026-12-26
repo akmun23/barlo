@@ -78,10 +78,15 @@ def main() -> None:
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--tag", default="")
     ap.add_argument("--python", default=sys.executable)
+    ap.add_argument("--eval-script", help="optional per-deck evaluator (e.g. the private stock evaluator)")
+    ap.add_argument("--fp32", action="store_true", help="request full precision from the explicit evaluator")
     ap.add_argument("--skip-existing", action="store_true")
     ap.add_argument("--aggregate-only", action="store_true")
     args = ap.parse_args()
 
+    if args.fp32 and not args.eval_script:
+        ap.error("--fp32 requires an explicit evaluator supporting that flag")
+    evaluator = [args.eval_script] if args.eval_script else ["-c", "from barlo.eval import main; main()"]
     decks = resolve_decks(args.decks)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -92,8 +97,7 @@ def main() -> None:
             continue
         cmd = [
             args.python,
-            "-c",
-            "from barlo.eval import main; main()",
+            *evaluator,
             "--model",
             args.model,
             "--deck",
@@ -115,8 +119,8 @@ def main() -> None:
         ]
         if args.config:
             cmd += ["--config", args.config]
-        if args.tag:
-            cmd += ["--tag", args.tag]
+        if args.fp32:
+            cmd += ["--fp32"]
         print("+", " ".join(cmd), flush=True)
         subprocess.run(cmd, check=True)
 

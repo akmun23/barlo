@@ -1,5 +1,8 @@
 """Labels must agree with positions whose answer is known beforehand."""
+import hashlib
 from types import SimpleNamespace
+
+import antezero_sim as native
 
 from barlo.eval import research_options
 import label_batch as lb
@@ -7,8 +10,10 @@ import numpy as np
 import pytest
 import successor_actor as exact
 import torch
-from antezero_agent.env import BalatroVecEnv
+from antezero_agent.env import BalatroVecEnv, StartPool
 from antezero_agent.models import _make
+from antezero_agent.models.policy import Policy
+from successor_mechanic_candidates import VMAP, successor_candidate_arms
 
 CONFIG = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
 PLAY = lb.NAMES.index("PLAY")
@@ -33,8 +38,8 @@ def setup(tmp_path_factory):
     env.close()
     path = tmp_path_factory.mktemp("model") / "tiny.pt"
     path.write_bytes(b"unused: the labeller is handed the model itself")
-    from successor_native_canary import _binary_sha
-    receipt = exact.native_receipt_fields(_binary_sha())
+    import antezero_sim as native
+    receipt = exact.native_receipt_fields(exact.native_binary_sha(native))
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(lb, "HARVEST_THREADS", 2)
         yield model, receipt, path
@@ -177,3 +182,249 @@ def test_labeller_rejects_incompatible_actor(setup):
     _, receipt, path = setup
     with pytest.raises(ValueError, match="contract"):
         lb.Labeller([], 1, receipt=dict(receipt, picks=5), model_path=path)
+
+
+def test_native_actor_physical_reorder():
+    torch.manual_seed(8)
+    groups, width = native.balatro_obs_layout()
+    model = exact.initialize_model(Policy(groups, d=8, layers=1, heads=2)).eval()
+    pool = native.StartPool()
+    sid = pool.add("seed CANARY1 deck b_red stake 8\nselect\n", [1])[0]
+    core = native.BalatroCoreVecEnv(1, 1, record=True, **exact.exact_options({}))
+    core.set_start(0, pool, sid, False)
+    live = np.ones(1, np.uint8)
+    data = (
+        np.zeros((1, width), np.float32),
+        np.zeros((1, 44), np.float32),
+        np.zeros((1, 153), np.uint8),
+        np.zeros((1, 33, 3), np.int32),
+        np.zeros((1, 32), np.int32),
+    )
+    core.reset_active(np.array([1], np.uint64), live, *data)
+    buf = exact.Buffers(core, 1)
+    packet = buf.rows(live, [0])
+    resource = exact.context_view(packet.history, "resource_context")[0].copy()
+    assert packet.history.shape == (1, 673) and tuple(resource[:5]) == (4.0, 3.0, 52.0, 1.0, 0.0)
+    assert core.hypothetical_rng_order_approximations([0]) == [False]
+    obs, sel, mask, spec, hctx = data
+    size = int(packet.zone_counts[0, 0])
+    assert size > 5 and mask[0, exact.HAND_ACTION] == 1
+    np.testing.assert_array_equal(spec[0, exact.HAND_SELECTOR], [size, size, (1 << size) - 1])
+
+    def run(*, forced=None, sample=False):
+        with torch.no_grad():
+            return exact.actor(model, "cpu", *data, packet, forced=forced, sample=sample)
+
+    for sample in (False, True):
+        a, p, lp, _, _ = run(sample=sample)
+        af, pf, lf, _, _ = run(forced=(a, p))
+        assert torch.equal(a, af) and torch.equal(p, pf) and torch.equal(lp, lf)
+        exact.decision_disposition(
+            mask, spec, hctx, packet.zone_counts, a.numpy().astype(np.int32), p.numpy().astype(np.int32)
+        )
+    forced_a = np.array([exact.HAND_ACTION], np.int32)
+    forced_p = exact.pad_macro(exact.HAND_ACTION, reversed(range(size)))[None]
+    a, p, lp, _, _ = run(forced=(torch.from_numpy(forced_a).long(), torch.from_numpy(forced_p).long()))
+    assert torch.isfinite(lp).all() and np.array_equal(p.numpy(), forced_p)
+    assert exact.decision_disposition(mask, spec, hctx, packet.zone_counts, forced_a, forced_p) == ["action-choice"]
+    off, rows, cols = model.g["hand"]
+    before = obs[:, off : off + rows * cols].reshape(rows, cols)[:size, 1:8].copy()
+    flags = np.zeros((1, 6), np.uint8)
+    exact.step_active(core, forced_a, forced_p, live, data, flags)
+    assert not flags.any()
+    after = obs[:, off : off + rows * cols].reshape(rows, cols)[:size, 1:8]
+    np.testing.assert_array_equal(after, before[::-1])
+    packet = buf.rows(live, [0])
+    assert not mask[0, exact.HAND_ACTION] and mask[0, 0]
+    a2 = torch.tensor([0])
+    p2 = torch.from_numpy(exact.pad_macro(0, [0])[None]).long()
+    _, _, lp2, _, _ = run(forced=(a2, p2))
+    assert torch.isfinite(lp2).all()
+    exact.step_active(core, a2.numpy().astype(np.int32), p2.numpy().astype(np.int32), live, data, flags)
+    assert not flags.any()
+    assert core.hypothetical_rng_order_approximations([0]) == [False]
+
+
+# Fixed Red/Gold episode. Check all decisions, retaining the first and last
+# play of each blind plus each non-play decision as replay starts.
+TRACE = (
+    ("SELECT_BLIND", ()),
+    ("REORDER_HAND", tuple(reversed(range(8)))),
+    ("PLAY", (7,)),
+    ("PLAY", (3, 4, 5, 6, 7)),
+    ("PLAY", (0, 1, 3, 4, 5)),
+    ("OPEN_0", ()),
+    ("SKIP_PACK", ()),
+    ("SELECT_BLIND", ()),
+    *(("PLAY", (0,)) for _ in range(4)),
+)
+
+
+def _packet_digest(packet):
+    return hashlib.sha256(b"".join(z.tobytes() for z in packet.arrays())).digest()
+
+
+def _episode(env, trace):
+    core = env._core
+    buf = env._obs, env._sel, env._masks, env._specs, env._hctx
+    active = np.ones(1, np.uint8)
+    env.set_deck(0, "b_red", 8)
+    core.reset_active(np.array([85550102], np.uint64), active, *buf)
+    seen = exact.Buffers(core, 1)
+    roots = {}
+    for i, (name, picks) in enumerate(trace):
+        a = exact.CANONICAL_ACTIONS.index(name)
+        packet = seen.rows(active, [0])
+        if name != "PLAY" or trace[i - 1][0] != "PLAY" or i + 1 == len(trace) or trace[i + 1][0] != "PLAY":
+            roots[i] = dict(
+                script=core.recorded_scripts([0])[0],
+                action=a,
+                picks=picks,
+                fingerprint=list(core.policy_fingerprints(np.array([0], np.int64), *buf)[0]),
+                ante=int(buf[0][0, 10]),
+                hctx=buf[4][0].tolist(),
+                zone_counts=packet.zone_counts[0].tolist(),
+                packet=_packet_digest(packet),
+            )
+        info = _step(core, buf, packet, (a, picks), active)
+        if int(info["steps"][0]) != i + 1 or bool(info["terminated"][0]) != (i == len(trace) - 1):
+            raise ValueError("unexpected native step count or termination")
+    if info["won"][0] or len(roots) != 9 or core.recorded_scripts([0])[0].split()[1] != "HSPZBH22":
+        raise ValueError("fixed diagnostic episode differs")
+    return roots, core.recorded_scripts([0])[0], int(info["ante"][0])
+
+
+def _step(core, buf, packet, arm, active):
+    act = np.array([arm[0]], np.int32)
+    picks = exact.pad_macro(*arm)[None]
+    exact.decision_disposition(*buf[2:], packet.zone_counts, act, picks)
+    info = core.step_active(act, picks, active, *buf)
+    exact.successor_terminal_status(info, active)
+    if info["dead_end"][0]:
+        raise ValueError("dead end in diagnostic")
+    return info
+
+
+def _reset(env, root, world=None):
+    pool = StartPool()
+    script = root["script"]
+    (point,) = pool.add(script, [len(script.splitlines()) - 1])
+    env.set_start(0, pool, point, world is not None)
+    core = env._core
+    buf = env._obs, env._sel, env._masks, env._specs, env._hctx
+    active = np.ones(1, np.uint8)
+    core.reset_active(np.array([world or 0], np.uint64), active, *buf)
+    packet = exact.Buffers(core, 1).rows(active, [0])
+    if (
+        list(core.policy_fingerprints(np.array([0], np.int64), *buf)[0]) != root["fingerprint"]
+        or _packet_digest(packet) != root["packet"]
+    ):
+        raise ValueError("diagnostic public replay differs")
+    return buf, packet, active
+
+
+@pytest.fixture(scope="module")
+def recorded_episode():
+    env = BalatroVecEnv(1, threads=1, **exact.exact_options({**research_options(), "record": True}))
+    try:
+        episode = _episode(env, TRACE)
+        roots = episode[0]
+
+        def verify(trace, expected):
+            if _episode(env, trace) != expected:
+                raise ValueError("omitted root or changed trajectory")
+
+        verify(TRACE, episode)
+        missing = ({i: r for i, r in roots.items() if i != 6}, *episode[1:])
+        for trace, expected in ((TRACE, missing), (TRACE[:-1], episode), ((*TRACE[:-1], ("PLAY", (0, -1))), episode)):
+            try:
+                verify(trace, expected)
+            except ValueError:
+                continue
+            raise AssertionError("malformed actual trace accepted")
+        return roots
+    finally:
+        env.close()
+
+
+def test_recorded_candidate_preflight(recorded_episode):
+    env = BalatroVecEnv(1, threads=1, **exact.exact_options(research_options()))
+    roots = recorded_episode
+    try:
+        results = {}
+        for key, i in (("order", 1), ("pack", 6)):
+            root = roots[i]
+            b, packet, active = _reset(env, root)
+            arms = successor_candidate_arms(
+                root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], VMAP, packet
+            )
+            results[key] = dict(arms=len(arms), preflight=0, max_picks=max(len(p) for _, p in arms))
+            assert len(arms) <= 192 and sum(r["preflight"] for r in results.values()) + len(arms) <= 224
+            for arm in arms:
+                b, packet, active = _reset(env, root)
+                _step(env._core, b, packet, arm, active)
+            results[key]["preflight"] = len(arms)
+    finally:
+        env.close()
+
+
+def test_recorded_terminal_continuations(recorded_episode):
+    """Replay two ordered plays in independent 8- and 24-world panels."""
+    root = recorded_episode[11]
+    env = BalatroVecEnv(1, threads=1, **exact.exact_options(research_options()))
+    try:
+        b, packet, active = _reset(env, root)
+        if int(b[0][0, 13]) != 1 or int(b[0][0, 14]) < 0:
+            raise ValueError("fixed diagnostic final root must have one remaining hand")
+        # Both selected first actions are PLAY and consume that last hand;
+        # choose only a publicly non-clearing candidate mask, no future RNG.
+        a = (int(root["action"]), tuple(root["picks"]))
+        if a[0] != 0:
+            raise ValueError("fixed diagnostic incumbent must PLAY the last hand")
+        candidates = set(
+            successor_candidate_arms(root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], VMAP, packet)
+        )
+        choices = []
+        for k, m in enumerate(packet.plays[0]):
+            mask = int(m)
+            if mask <= 0 or packet.values[0, k, 1] != 0 or packet.values[0, k, 0] >= 1:
+                continue
+            p = tuple(i for i in range(exact.WIDTH) if mask >> i & 1)
+            if len(p) >= 2 and (0, p) in candidates and (0, p[::-1]) in candidates:
+                choices.append((float(packet.values[0, k, 0]), p[::-1]))
+        if not choices:
+            raise ValueError("fixed diagnostic has no two legal public low-capacity ordered PLAY macros")
+        _, p = min(choices)
+        z = (0, p)
+        assert a != z and a in candidates
+        # Tiny deterministic own architecture, no loaded/saved checkpoint.
+        torch.manual_seed(8)
+        model = exact.initialize_model(Policy(env.groups, d=8, layers=1, heads=2)).eval()
+
+        frozen = {key: t.clone() for key, t in model.state_dict().items()}
+        seen = exact.Buffers(env._core, 1)
+        steps = []
+        for arm in (a, z):
+            b, packet, active = _reset(env, root)
+            forced = (torch.tensor([arm[0]]), torch.from_numpy(exact.pad_macro(*arm)[None]).long())
+            lp = exact.actor(model, "cpu", *b, packet, forced=forced)[2]
+            assert torch.isfinite(lp).all()
+            _step(env._core, b, packet, arm, active)
+            for stage, count in ((8598, 8), (8599, 24)):
+                for world in range(count):
+                    b, packet, active = _reset(env, root, 72_000_000_000 + stage * 100_000_000 + world)
+                    assert torch.equal(lp, exact.actor(model, "cpu", *b, packet, forced=forced)[2])
+                    move = arm
+                    for n in range(1, 9):
+                        info = _step(env._core, b, packet, move, active)
+                        if info["terminated"][0]:
+                            steps.append(n)
+                            break
+                        packet = seen.rows(active, [0])
+                        action, picks, *_ = exact.actor(model, "cpu", *b, packet)
+                        move = int(action[0]), exact.unpack_macro(int(action[0]), picks[0].numpy())
+                    else:
+                        raise ValueError("diagnostic continuation bound exceeded")
+        assert len(steps) == 64 and all(torch.equal(frozen[k], v) for k, v in model.state_dict().items())
+    finally:
+        env.close()

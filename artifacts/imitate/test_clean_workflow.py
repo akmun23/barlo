@@ -32,3 +32,16 @@ def test_pending_bank_and_run_reservations(local_ledger):
     with pytest.raises(ValueError, match="belongs"):
         ledger.reserve(400, 405, {300: "G300"}, "other", True)
     assert ledger.load()["runs"]["400"]["seed_range"] == [400, 404]
+
+
+def test_existing_reservations_need_no_native_replay(local_ledger, monkeypatch):
+    ledger.reserve(300, 310, {}, "bank", bank_output=True)
+    ledger.reserve(400, 402, {300: "G300"}, "run")
+    calls = []
+    def headers(seeds):
+        calls.append(set(seeds))
+        return {s: f"G{s}" for s in seeds}
+    monkeypatch.setattr(ledger, "native_headers", headers)
+    ledger.reserve(400, 404, {300: "G300"}, "run", True)
+    assert calls == [{300, 402, 403}]
+    assert ledger.load()["runs"]["400"]["groups"]["400"] == "G400"

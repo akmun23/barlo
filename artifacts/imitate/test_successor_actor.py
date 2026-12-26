@@ -246,7 +246,6 @@ def test_exact_next_condition_differs_for_same_set_order():
 def test_fresh_small_encoder_exact_action_mask_and_occupancy(monkeypatch):
     import antezero_sim
     from antezero_agent.models import policy
-    from puzzle_rollout_compute import action_logp
     groups,size=antezero_sim.balatro_obs_layout()
     monkeypatch.setattr(policy,"ACTIONS",list(s.CANONICAL_ACTIONS))
     monkeypatch.setattr(policy,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
@@ -260,7 +259,7 @@ def test_fresh_small_encoder_exact_action_mask_and_occupancy(monkeypatch):
         out=s.successor_forward(m,x,obs,c)
         mask=torch.zeros((1,s.N_ACTIONS),dtype=torch.bool)
         mask[:,[s.CANONICAL_ACTIONS.index("CASH_OUT"),s.CANONICAL_ACTIONS.index("END_SHOP")]]=True
-        expected=action_logp(m,out[0],out[3],mask)
+        expected=s.action_logp(m,out[0],out[3],mask)
         spec=np.tile(np.array([0,-1,0],np.int32),(1,s.N_SELECTORS,1))
         a,picks,lp,_,_=s.actor(m,"cpu",obs,sel,mask.numpy().astype(np.uint8),spec,ctx,p)
         assert a.item()==expected.argmax().item() and (picks==-1).all() and lp.item()==expected.max().item()
@@ -653,6 +652,13 @@ def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
                     core.public_hidden_slot_contexts_v1(lanes), core.public_resource_contexts_v1(lanes))
         expected = np.concatenate(segments, axis=1).astype(np.float32)
         assert batch.history.tobytes() == expected.tobytes()
+        buffers = s.Buffers(core, 3)
+        owned = buffers.rows(active, lanes)
+        borrowed = buffers.rows(active, lanes, snapshot=False)
+        for a, b in zip(owned.arrays(), borrowed.arrays(), strict=True):
+            np.testing.assert_array_equal(a, b)
+        buffers.rows(active, lanes[::-1], snapshot=False)
+        assert owned.history.tobytes() == expected.tobytes()
         with pytest.raises(ValueError, match="shape"):
             core.public_contexts_into(lanes, batch.zone_counts, batch.history[:, :-1])
         with pytest.raises(ValueError, match="inactive"):
@@ -662,22 +668,21 @@ def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
 
 
 def test_order_proposal_ordered_prefix_unknown_stop_and_zero_adapter():
-    import order_proposal_features as op
 
     proposals = torch.tensor([[[0, 1, 2, -1, -1], [1, 0, 2, -1, -1], [0, 2, 1, -1, -1]]])
     f = torch.tensor([[[.3, .1, 0., 0., 0., 0.], [.7, .2, 0., 0., 0., 0.], [.1, 0., 0., 0., 0., 0.]]])
     valid = torch.tensor([[True, True, False]])
-    p = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1]]))
-    q = op.prefix_features(proposals, f, valid, torch.tensor([[1, 0]]))
+    p = s.prefix_features(proposals, f, valid, torch.tensor([[0, 1]]))
+    q = s.prefix_features(proposals, f, valid, torch.tensor([[1, 0]]))
     assert p[0, 2, 0] == f[0, 0, 0] and q[0, 2, 0] == f[0, 1, 0]
     assert p[0, 2, -1] == q[0, 2, -1] == 1 and not p[0, 4].any()
-    stop = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1, 2]]))
-    assert stop[0, op.MAX_HAND, -1] == 1
-    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, 2]])).any()
-    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, -1]])).any()
-    assert not op.gate_features(f[:, :0], valid[:, :0]).any()
-    adapter = op.OrderProposalResidual()
-    baseline = torch.randn(1, op.MAX_HAND + 1)
+    stop = s.prefix_features(proposals, f, valid, torch.tensor([[0, 1, 2]]))
+    assert stop[0, s.MAX_HAND, -1] == 1
+    assert not s.prefix_features(proposals, f, valid, torch.tensor([[0, 2]])).any()
+    assert not s.prefix_features(proposals, f, valid, torch.tensor([[0, -1]])).any()
+    assert not s.gate_features(f[:, :0], valid[:, :0]).any()
+    adapter = s.OrderProposalResidual()
+    baseline = torch.randn(1, s.MAX_HAND + 1)
     assert torch.equal(baseline, baseline + adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]])))
     gate = torch.randn(1)
     assert torch.equal(gate, gate + adapter.gate_delta(f, valid))
@@ -745,7 +750,7 @@ def test_decision_does_not_depend_on_the_batch():
     from antezero_agent.env import DECKS, BalatroVecEnv
     from antezero_agent.models import _make
     from barlo.eval import research_options
-    from puzzle_rollout_compute import host_token_lengths
+    from computed import host_token_lengths
 
     env = BalatroVecEnv(len(DECKS), threads=2, **s.exact_options(research_options()))
     config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
@@ -778,3 +783,110 @@ def test_decision_does_not_depend_on_the_batch():
         torch.testing.assert_close(together, alone, atol=1e-4, rtol=1e-4)
     finally:
         env.close()
+
+
+def test_cpu_encoder_preserves_policy_and_registered_weights():
+    pytest.importorskip("openvino")
+    import antezero_sim as native
+    from antezero_agent.env import BalatroVecEnv
+    from antezero_agent.models import _make
+    from barlo.eval import research_options
+    from cpu_encoder import encoder
+
+    n = 4
+    env = BalatroVecEnv(n, threads=1, **s.exact_options(research_options()))
+    try:
+        torch.manual_seed(13)
+        config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True,
+                      value_bins=8, value_range=[-2.0, 42.0])
+        model = s.initialize_model(_make(config, env.groups)).float().eval()
+        stock = model.enc
+        state = tuple(model.state_dict())
+        pool = native.StartPool()
+        for i in range(n):
+            sid, = pool.add(f"seed OV{i} deck b_red stake 8\nselect\n", [1])
+            env._core.set_start(i, pool, sid, False)
+        buf = env._obs, env._sel, env._masks, env._specs, env._hctx
+        active = np.ones(n, np.uint8)
+        env._core.reset_active(np.arange(n, dtype=np.uint64), active, *buf)
+        packet = s.Buffers(env._core, n).rows(active, np.arange(n))
+        backend = encoder(model, "f32", 1)
+        with torch.no_grad():
+            ref = s.actor(model, "cpu", *buf, packet)
+            for _ in range(2):
+                out = s._actor_from_valid_packet(model, "cpu", *buf, packet, encoder_type=backend)
+                for a, b in zip(ref, out, strict=True):
+                    torch.testing.assert_close(a, b, atol=2e-5, rtol=2e-5)
+                assert model.enc is stock and tuple(model.state_dict()) == state
+                assert model._research_encoder.add is None
+    finally:
+        env.close()
+
+
+@pytest.mark.parametrize("size", [24, 32])
+def test_wide_computed(size):
+    """Native preview must only expose positions the actor can address."""
+    import json
+    import antezero_sim as sim
+    from test_successor_gameplay import setup_root
+
+    g = sim.Game("WIDEHAND", "b_red", 8)
+    g.step("select")
+    state = json.loads(g.state_json())
+    while len(state["hand"]) < size:
+        state["hand"].append(state["deck"].pop())
+    state["hand_limit"] = state["hand_real_limit"] = size
+    pool = sim.StartPool()
+    sid = pool.add_state(json.dumps(state), allow_history_loss=True)
+    if size > 24:
+        with pytest.raises(ValueError, match="capacity overflow"):
+            setup_root(pool, sid)
+        return
+    env, active, _ = setup_root(pool, sid)
+    c = s.Buffers(env, 1).base
+    env.computed(active, *c)
+    assert np.any(c[2] > 0)
+    assert np.all((c[2] == -1) | ((c[2] > 0) & (c[2] < (1 << 24))))
+
+
+def test_action_specific_score_features_match_mixed_batch():
+    import torch
+    from computed import step_features
+
+    torch.manual_seed(9)
+    n = 6
+    chosen = torch.rand(n, 1, 24) < .1
+    forced = torch.randint(0, 1 << 24, (n,), dtype=torch.int32)
+    plays = torch.randint(-1, 1 << 24, (n, 64), dtype=torch.int32)
+    share, clear = torch.rand(n, 64), torch.rand(n, 64)
+    play = torch.tensor([1., 0., 1., 0., 0., 0.])
+    toss = torch.tensor([0., 1., 0., 1., 0., 1.])
+    args = (chosen, forced, plays, share, clear, play, toss)
+    mixed = step_features(*args)
+    for indices in ([0, 2], [1, 3, 5], [4]):
+        actual = step_features(*(v[indices] for v in args))
+        torch.testing.assert_close(actual, mixed[indices], rtol=0, atol=0)
+
+
+def test_packed_tokens_have_the_stock_outputs_and_gradients():
+    """The packed encoder is the stock policy without the padding work."""
+    from antezero_agent.models.layers import FastEncoder, FastEncoderLayer
+    from computed import PackedEncoder
+
+    torch.manual_seed(2026)
+    ref = FastEncoder(FastEncoderLayer(32, 4), 2)
+    packed = PackedEncoder(ref)
+    lengths = np.array([4, 9, 6, 12])
+    x = torch.randn(4, 12, 32, requires_grad=True)
+    z = x.detach().clone().requires_grad_()
+    pad = torch.arange(12)[None] >= torch.tensor(lengths)[:, None]
+    packed.configure(lengths, 12, x.device)
+    a, b = ref(x, pad), packed(z, pad)
+    torch.testing.assert_close(a[~pad], b[~pad], atol=2e-6, rtol=2e-5)
+    a[~pad].square().mean().backward()
+    grads = [p.grad.clone() for p in ref.parameters()]
+    ref.zero_grad()
+    b[~pad].square().mean().backward()
+    torch.testing.assert_close(x.grad, z.grad, atol=2e-6, rtol=2e-5)
+    for g, p in zip(grads, ref.parameters(), strict=True):
+        torch.testing.assert_close(g, p.grad, atol=2e-6, rtol=2e-5)

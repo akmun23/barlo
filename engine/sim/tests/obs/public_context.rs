@@ -1,35 +1,6 @@
 use sim::data::Back;
 use sim::game::Game;
-use sim::obs::budget_preview;
 use sim::{Action, Stake};
-
-#[test]
-fn actual_hand_budget_and_skip_are_visible() {
-	let black = Game::new_run("CAPBUDGET", Back::Black, Stake::Gold);
-	let red = Game::new_run("CAPBUDGET", Back::Red, Stake::Gold);
-	let b = budget_preview(&black, &[], 12);
-	let r = budget_preview(&red, &[], 12);
-	assert_eq!(b[0], 1.0);
-	assert_eq!(r[0], 1.0);
-	assert_eq!(b[6], 3.0);
-	assert_eq!(r[6], 4.0);
-	assert!(b[1] >= 0.0 && b[1] <= 1.0);
-	assert!(b[2] >= 0.0 && b[2] <= b[1]);
-	let skip = budget_preview(&black, &[Action::SkipBlind], 12);
-	assert_eq!(skip[0], 1.0);
-	assert_eq!(skip[6], 3.0);
-	assert!(skip[1] >= 0.0 && skip[1] <= 1.0);
-}
-
-#[test]
-fn independent_hidden_order_cannot_change_budget_preview() {
-	let a = Game::new_run("CAPPUBLIC", Back::Black, Stake::Gold);
-	let mut b = a.clone();
-	b.resample_hidden("different hidden world").expect("feasible test world");
-	assert_eq!(budget_preview(&a, &[], 8), budget_preview(&b, &[], 8));
-	let invalid = budget_preview(&a, &[Action::SellJoker(200)], 8);
-	assert_eq!(invalid[0], 0.0);
-}
 
 #[test]
 fn public_tag_context_distinguishes_orbital_target_and_triggered_state() {

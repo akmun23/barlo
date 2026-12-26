@@ -1,20 +1,22 @@
 """Native checks of the hidden-card belief (`sim::belief`) on real boss rounds.
 
-    python check_hidden_belief.py SITE [--baseline SITE] [--reference DIR] [--seeds N] [--only NAME]
+    python check_hidden_belief.py SITE [--seeds N] [--only NAME]
 
 SITE holds the unpacked wheel to test. The true hidden cards are read only to
 score a prediction already made, or to build a world the player cannot tell
-apart. `--baseline` is the wheel before the change, `--reference` the folder
-of the Python prototype `hidden_posterior.py`.
+apart. Exact small-round marginals are compared against the independent
+brute-force reference below. Public arrays and cache resets are also checked.
 """
 
 import argparse
+import copy
 import itertools
 import json
-import subprocess
 import sys
 import time
 from collections import Counter
+from fractions import Fraction
+from math import factorial
 
 import numpy as np
 
@@ -91,7 +93,11 @@ def same_public(a, b):
 def public_card(c):
     """A visible Stone conceals its original rank and suit, even face up."""
     hidden = ("card", "rank", "suit", "suit_nominal_original") if c["key"] == "m_stone" else ()
-    return {k: v for k, v in c.items() if k not in hidden}
+    visible = {k: v for k, v in c.items() if k not in hidden}
+    # A physical copy's played marker is latent; actual public Pillar debuffs,
+    # observation arrays and legal actions are still compared independently.
+    visible["ability"] = {k: v for k, v in c["ability"].items() if k != "played_this_ante"}
+    return visible
 
 
 def check_world(d, w, boss, sort):
@@ -127,7 +133,7 @@ def test_worlds_keep_what_is_public(o):
 
 
 def test_posterior_scores(o):
-    """Truth always possible; better than the pool alone; the baseline breaks it."""
+    """Truth always possible; better than the pool alone."""
     pooled, exact, n = 0.0, 0.0, 0
     for _boss, _sort, g in fixtures(o.seeds):
         p = g.hidden_posterior()
@@ -168,7 +174,7 @@ def small_round(rng, boss):
 
 
 def public_evidence(d, earlier, boss):
-    """The input of `belief_model` for the state `d` of a sorted hand. `earlier`
+    """The input of the exhaustive reference for the state `d` of a sorted hand. `earlier`
     are the cards in the order of the last sort the other way, as a player
     saw them move: ids only follow the cards, the harness never reads a face
     from them."""
@@ -192,11 +198,77 @@ def public_evidence(d, earlier, boss):
     return sort, evidence, shown, cards
 
 
+# Independent exhaustive reference, never calls the production belief algorithm.
+FACES = 53
+STONE = 52
+RANK, SUIT = 0, 1
+
+
+def is_face_card(f):
+    return f != STONE and 9 <= f % 13 <= 11
+
+
+def key(f, sort):
+    """Smaller sorts first; suits are listed Spades, Hearts, Clubs, Diamonds."""
+    if f == STONE:
+        return (99, 99)
+    return (-(f % 13), f // 13) if sort == RANK else (f // 13, -(f % 13))
+
+
+ORDER = [sorted(range(FACES), key=lambda f, s=s: key(f, s)) for s in (RANK, SUIT)]
+INDEX = [[order.index(f) for f in range(FACES)] for order in ORDER]
+
+
+def weight(places, shown, sorts, dealt):
+    """How likely the evidence is once the cards lie as `dealt`: 0, or one over
+    the orders the hidden tie-break could have left each group of equal faces in."""
+    hand = [(*p[:2], f) for p, (f, _) in zip(places, dealt, strict=True)] + shown
+    for s in sorts:
+        faces = [INDEX[s][c[2]] for c in sorted((c for c in hand if c[s] is not None), key=lambda c: c[s])]
+        if faces != sorted(faces):
+            return 0
+    out = Fraction(1)
+    for f in {c[2] for c in hand}:
+        group = [c for c in hand if c[2] == f and c[sorts[0]] is not None]
+        if len(sorts) == 2:
+            old = [c[1 - sorts[0]] for c in sorted(group, key=lambda c: c[sorts[0]]) if c[1 - sorts[0]] is not None]
+            if old != sorted(old):
+                return 0
+        out /= factorial(len(group))
+    return out
+
+
+def listed(sort, level, places, shown, cards):
+    if level >= 2:
+        places = [(None, None, False, p[3] if level == 2 else None) for p in places]
+        shown = []
+    sorts = (sort, 1 - sort) if level == 0 else (sort,)
+    n = len(places)
+    probs, draw, total = [[Fraction(0)] * FACES for _ in range(n)], [Fraction(0)] * FACES, 0
+    worlds = {}
+    for deal in itertools.permutations(range(len(cards)), n):
+        dealt = [cards[i] for i in deal]
+        if any((p[2] and not is_face_card(f)) or (p[3] is not None and p[3] != e)
+               for p, (f, e) in zip(places, dealt, strict=True)):
+            continue
+        w = weight(places, shown, sorts, dealt)
+        if not w:
+            continue
+        total += w
+        worlds[deal] = w
+        for p, (f, _) in zip(probs, dealt, strict=True):
+            p[f] += w
+        for i, (f, _) in enumerate(cards):
+            if i not in deal:
+                draw[f] += w / (len(cards) - n)
+    if not total:
+        return None
+    return [[x / total for x in p] for p in probs], [x / total for x in draw], {d: w / total for d, w in worlds.items()}
+
+
 def test_matches_listed_worlds(o):
     """Exact against brute force on small native rounds: ties, Stone, hands
     sorted both ways and the editions an Aura shows included."""
-    from belief_model import listed
-
     aura = SPECTRALS.index("c_aura")
     rng, cases, discards, stones, ties = np.random.default_rng(3), Counter(), 0, 0, 0
     kinds = Counter()
@@ -466,96 +538,34 @@ def test_preview_is_the_worlds(o):
     return f"{gains.size} plays"
 
 
-def test_reference_prototype(o):
-    """Equals the Python prototype where no unseen card can tie a shown one.
-
-    With such a tie the prototype gives each world the same weight; the sort
-    leaves the cards in this order in only some of them (see `sim::belief`)."""
-    if not o.reference:
-        return "skipped: no --reference"
-    sys.path.insert(0, o.reference)
-    from hidden_posterior import ordered_posterior
-
-    same = ties = 0
-    for boss, sort, g in fixtures(o.seeds):
-        if sort:
-            continue  # sorted by rank before: the prototype uses the last sort only
-        d = state(g)
-        if any(c["key"] == "m_stone" for z in ("hand", "deck") for c in d[z]):
-            continue
-        shown = [-1 if is_hidden(c) else face(c) for c in d["hand"]]
-        pool = np.bincount([face(c) for c in d["deck"] + [c for c in d["hand"] if is_hidden(c)]], minlength=52)
-        want = ordered_posterior(pool, shown, ("rank", "suit")[sort], boss == "bl_mark").marginal
-        got = g.hidden_posterior()["hand"]
-        assert (got[:, 52] == 0).all()
-        if any(f >= 0 and pool[f] for f in shown):
-            ties += 1
-            continue
-        assert np.allclose(got[:, :52], want, atol=1e-9)
-        same += 1
-    assert same > 20
-    return f"{same} hands equal, {ties} with a possible tie left out"
+def observation_buffers(n):
+    return [np.zeros((n, sim.balatro_obs_layout()[1]), np.float32),
+            np.zeros((n, 44), np.float32), np.zeros((n, len(sim.balatro_action_names())), np.uint8),
+            np.zeros((n, 33, 3), np.int32), np.zeros((n, 32), np.int32)]
 
 
-TRACE = """
-import hashlib, json, sys
-sys.path.insert(0, sys.argv[1])
-import antezero_sim as sim
-h = hashlib.sha256()
-worlds, phases = 0, {}
-for n in range(150):
-    g = sim.Game(f"BASE{n}", sim.backs()[n % len(sim.backs())], 1 + n % 8)
-    for step in range(150):
-        if g.is_terminal():
-            break
-        phases[g.phase] = phases.get(g.phase, 0) + 1
-        if not any(c["facing"] == "back" for c in json.loads(g.state_json())["hand"]):
-            w = g.clone()
-            w.resample_hidden(f"R{step}")
-            worlds += 1
-            h.update(w.state_json().encode())
-            for x in g.encode(4, True, True, True).values():
-                h.update(bytes(memoryview(x)) if hasattr(x, "shape") else str(x).encode())
-        h.update(g.state_json().encode())
-        codes = g.legal_codes()
-        if g.phase == "round" and step % 5:
-            # The best of the plays, so that the games reach shops and packs.
-            mask = max(g.exact_play_outcomes(), key=lambda p: (p[1], -p[0]))[0]
-            g.step(f"play {mask}")
-        else:
-            g.step(codes[(step * 7919 + n * 104729) % len(codes)])
-print(h.hexdigest(), worlds, *(f"{k}:{v}" for k, v in sorted(phases.items())))
-"""
+def computed_buffers(core, live):
+    n = len(live)
+    comp = [np.zeros((n, 34), np.float32), np.zeros((n, 78, 4), np.float32),
+            np.zeros((n, 64), np.int32), np.zeros((n, 64, 2), np.float32)]
+    core.computed(live, *comp)
+    return comp
 
 
-def test_baseline_is_unchanged(o):
-    """Whole games, their worlds and observations match the old wheel wherever
-    no hand card is face down."""
-    if not o.baseline:
-        return "skipped: no --baseline"
-    runs = [subprocess.Popen([sys.executable, "-c", TRACE, s], stdout=subprocess.PIPE, text=True)
-            for s in (o.site, o.baseline)]
-    a, b = (r.communicate()[0].strip() for r in runs)
-    assert all(r.returncode == 0 for r in runs) and len(a) > 64 and a == b, (a, b)
-    return f"same digest; worlds and decisions {a[65:]}"
-
-
-def test_speed(o):
-    """Time per sampled world and per posterior."""
-    g = fixture("SPEED", "bl_house")
-    out = []
-    for name, f in (("clone+resample", lambda: g.clone().resample_hidden("S")), ("posterior", g.hidden_posterior)):
-        start = time.perf_counter()
-        for _ in range(3000):
-            f()
-        out.append(f"{name} {(time.perf_counter() - start) / 3000 * 1e6:.1f} us")
-    return ", ".join(out)
+def raw_env(states, reseed=False, shared_seed=False):
+    """Diagnostic raw starts, never certified as clean public history."""
+    n = len(states)
+    core, pool = sim.BalatroCoreVecEnv(n, 2, obs_hide_face_down=True), sim.StartPool()
+    for i, state in enumerate(states):
+        core.set_start(i, pool, pool.add_state(state, allow_history_loss=True), reseed)
+    live, out = np.ones(n, np.uint8), observation_buffers(n)
+    seeds = np.ones(n, np.uint64) if shared_seed else np.arange(n, dtype=np.uint64)
+    core.reset_active(seeds, live, *out)
+    return core, live, out
 
 
 def test_public_copy_history(_opts):
     """Actual legal Death, play, clear, next draw: two visibly identical H_T copies."""
-    import copy
-
     game = sim.Game("DUPPLAY4", "b_red", 8, True)
     for _ in range(4):
         game.inject("inject_joker 60 0 0")
@@ -581,22 +591,8 @@ def test_public_copy_history(_opts):
         return out
 
     def equivalent(states):
-        core, pool = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True), sim.StartPool()
-        live = np.ones(2, np.uint8)
-        out = [
-            np.zeros((2, 8282), np.float32), np.zeros((2, 44), np.float32),
-            np.zeros((2, 153), np.uint8), np.zeros((2, 33, 3), np.int32),
-            np.zeros((2, 32), np.int32),
-        ]
-        for i, state in enumerate(states):
-            core.set_start(i, pool, pool.add_state(json.dumps(state), allow_history_loss=True), False)
-        core.reset_active(np.ones(2, np.uint64), live, *out)
-        computed = [
-            np.zeros((2, 34), np.float32), np.zeros((2, 78, 4), np.float32),
-            np.zeros((2, 64), np.int32), np.zeros((2, 64, 2), np.float32),
-            np.zeros((2, 373), np.float32),
-        ]
-        core.computed(live, *computed)
+        core, live, out = raw_env([json.dumps(x) for x in states], shared_seed=True)
+        computed = computed_buffers(core, live)
         assert all(np.array_equal(z[0], z[1]) for z in out + computed)
         public = np.asarray(core.public_copy_contexts_v1([0, 1]))
         assert public.shape == (2, 50) and np.array_equal(public[0], public[1])
@@ -632,8 +628,6 @@ def test_public_copy_history(_opts):
 
 def test_public_pillar_boundary(_opts):
     """Same public duplicate lineage, then legal Chariot makes one face unique."""
-    import copy
-
     seed = "DUPPLAY4"
     def game(state=None):
         g = sim.Game(seed, "b_red", 8, True)
@@ -671,17 +665,8 @@ def test_public_pillar_boundary(_opts):
 
     assert target(states[0])["debuff"] != target(states[1])["debuff"], "actual Pillar outcomes must stay distinct"
     def public_arrays(worlds):
-        core, pool = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True), sim.StartPool()
-        live = np.ones(2, np.uint8)
-        out = [np.zeros((2, 8282), np.float32), np.zeros((2, 44), np.float32),
-               np.zeros((2, 153), np.uint8), np.zeros((2, 33, 3), np.int32),
-               np.zeros((2, 32), np.int32)]
-        for i, state in enumerate(worlds):
-            core.set_start(i, pool, pool.add_state(json.dumps(state), allow_history_loss=True), False)
-        core.reset_active(np.ones(2, np.uint64), live, *out)
-        computed = [np.zeros((2, 34), np.float32), np.zeros((2, 78, 4), np.float32),
-                    np.zeros((2, 64), np.int32), np.zeros((2, 64, 2), np.float32), np.zeros((2, 373), np.float32)]
-        core.computed(live, *computed)
+        core, live, out = raw_env([json.dumps(x) for x in worlds], shared_seed=True)
+        computed = computed_buffers(core, live)
         assert all(np.array_equal(z[0], z[1]) for z in out + computed)
         assert np.array_equal(*core.public_copy_contexts_v1([0, 1]))
         left, right = [game(s).encode(play_candidates=8, deck_tokens=True, build_previews=True,
@@ -704,15 +689,218 @@ def test_public_pillar_boundary(_opts):
         draws.add(target(left)["debuff"])
         public_arrays(worlds)
     assert draws == {False, True}
-    return "24 common public worlds, all ten actor buffers and token arrays equal, actual unseen truth distinct"
+    return "24 common public worlds, all nine flat and computed actor buffers and token arrays equal, actual unseen truth distinct"
+
+
+def test_unseen_discards(_opts):
+    """The House deals the hand face down: the cards discarded from it stay unseen."""
+    g = fixture("HOUSE", "bl_house")
+    g.step("discard 31")
+    core, live, out = raw_env([g.state_json()] * 24, reseed=True)
+    assert len(set(core.policy_fingerprints(np.arange(24, dtype=np.int64), *out))) == 1
+    comp = computed_buffers(core, live)
+    assert (comp[0][:, 0] == 1).all(), "no play was previewed"
+    assert all((a == a[:1]).all() for a in comp), "unseen discards alter public previews"
+
+
+def test_stone_pips(_opts):
+    """All actor arrays and token previews depend on visible Stone facts only."""
+    def pair(d, zone, idx=0):
+        worlds = []
+        for rank, suit, card in ((2, "Spades", "S_2"), (14, "Diamonds", "D_A")):
+            state = copy.deepcopy(d)
+            state[zone][idx].update(
+                key="m_stone", rank=rank, suit=suit, card=card,
+                suit_nominal_original=0.004 if suit == "Spades" else 0.001,
+            )
+            g = sim.Game("STONEPY", "b_red", 1)
+            g.load_state(json.dumps(state))
+            worlds.append(g)
+        return worlds
+
+    def arrays(worlds):
+        core, live, out = raw_env([g.state_json() for g in worlds])
+        return out + computed_buffers(core, live)
+
+    def alike(worlds, where):
+        for i, a in enumerate(arrays(worlds)):
+            assert np.array_equal(a[0], a[1]), f"{where}: actor buffer {i} reveals Stone pips"
+        a, b = [g.encode(play_candidates=8, deck_tokens=True, build_previews=True, order_gain=True) for g in worlds]
+        assert all(np.array_equal(a[k], b[k]) for k in a), f"{where}: token preview reveals Stone pips"
+
+    for vampire in (False, True):
+        base = sim.Game("STONEPY", "b_red", 1)
+        if vampire:
+            base.inject("inject_joker 67 0 0")
+        base.step("select")
+        d = json.loads(base.state_json())
+        d["blind"]["chips"] = 100000
+        for zone in ("hand", "deck"):
+            worlds = pair(d, zone)
+            alike(worlds, f"{zone} / Vampire={vampire}")
+        # A non-Stone pips change is truly visible and must not be masked.
+        worlds = pair(d, "hand")
+        for g in worlds:
+            state = json.loads(g.state_json())
+            state["hand"][0]["key"] = "c_base"
+            g.load_state(json.dumps(state))
+        visible = arrays(worlds)
+        assert not np.array_equal(visible[0][0], visible[0][1]), "visible non-Stone pips disappeared"
+
+        worlds = pair(d, "hand")
+        varied = set()
+        for i in range(8):
+            x, y = [g.clone() for g in worlds]
+            for g in (x, y):
+                g.resample_hidden(f"STONE-PUBLIC-{i}")
+            a, b = [json.loads(g.state_json())["hand"][0] for g in (x, y)]
+            assert (a["rank"], a["suit"]) == (b["rank"], b["suit"])
+            varied.add((a["rank"], a["suit"]))
+            alike([x, y], "common public Stone reseed")
+        assert len(varied) > 1
+
+        # A bought Stone can be offered with its concealed original pips.
+        d["blind"]["chips"] = 1
+        base.load_state(json.dumps(d))
+        base.step("play 1")
+        base.step("cash_out")
+        shop = json.loads(base.state_json())
+        assert shop["shop_open"] and shop["shop_jokers"]
+        card = copy.deepcopy(d["hand"][0])
+        card["sort_id"] = shop["shop_jokers"][0]["sort_id"]
+        shop["shop_jokers"][0] = card
+        alike(pair(shop, "shop_jokers"), f"offered Stone / Vampire={vampire}")
+
+
+def test_public_history_context(_opts):
+    """Public debug contexts distinguish remembered facts without changing actor shapes."""
+    base = json.loads(sim.Game("HISTORYPY", "b_red", 8).state_json())
+
+    def pair(a, b):
+        core, live, out = raw_env([json.dumps(a), json.dumps(b)])
+        return core, out + computed_buffers(core, live)
+
+    # These distinguish facts not necessarily represented by flat scoring inputs.
+    pairs = []
+    a = copy.deepcopy(base)
+    a["blind_tags"]["Small"] = "tag_orbital"
+    a["orbital_choices"] = [{"ante": 1, "Small": "Pair", "Big": None, "Boss": None}]
+    b = copy.deepcopy(a)
+    b["orbital_choices"][0]["Small"] = "Flush"
+    pairs.append(("orbital", a, b, 0, 2))
+    for key, value in (("unused_discards", 15), ("ecto_minus", 3)):
+        a, b = copy.deepcopy(base), copy.deepcopy(base)
+        b[key] = value
+        pairs.append((key, a, b, 1, 0))
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    a["planets_used"], b["planets_used"] = ["c_mercury"], ["c_venus"]
+    pairs.append(("planet identities", a, b, 2, 0))
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    b["bosses_used"]["bl_hook"] += 1
+    pairs.append(("announced bosses", a, b, 1, 0))
+    for key, value in (("temp_handsize", 3), ("gros_michel_extinct", True)):
+        a, b = copy.deepcopy(base), copy.deepcopy(base)
+        b[key] = value
+        pairs.append((key, a, b, 1, 0))
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    b["consumeable_usage_total"]["tarot"] = 5
+    pairs.append(("tarot usage", a, b, 1, 0))
+    a, b = copy.deepcopy(base), copy.deepcopy(base)
+    a["used_vouchers"] = b["used_vouchers"] = ["v_directors_cut"]
+    a["dollars"] = b["dollars"] = 0
+    b["boss_rerolled"] = True
+    pairs.append(("unaffordable reroll", a, b, 1, 0))
+    for name, a, b, history_count, tag_count in pairs:
+        env, arrays = pair(a, b)
+        assert all(np.array_equal(z[0], z[1]) for z in arrays), name
+        history = env.public_history_contexts_v1([0, 1])
+        tags = env.tag_contexts([0, 1])
+        assert len(history[0]) == 48
+        assert np.count_nonzero(np.asarray(history[0]) != history[1]) == history_count, name
+        assert np.count_nonzero(np.asarray(tags[0]) != tags[1]) == tag_count, name
+
+    g = sim.Game("MOREALIASES", "b_red", 8, True)
+    g.step("select")
+    g.step("discard 1")
+    a = json.loads(g.state_json())
+    b = copy.deepcopy(a)
+    b["discard"][0].update(card="C_2", rank=2, suit="Clubs", suit_nominal_original=0.002)
+    env, _ = pair(a, b)
+    discard = env.public_discard_contexts_v1([0, 1])
+    assert len(discard[0]) == 53 and sum(discard[0]) == sum(discard[1]) == 1
+    assert np.count_nonzero(np.asarray(discard[0]) != discard[1]) == 2
+    for d in (a, b):
+        d["discard"][0]["ability"]["wheel_flipped"] = True
+    env, _ = pair(a, b)
+    assert not np.asarray(env.public_discard_contexts_v1([0, 1])).any()
+
+    # Same remembered count: swapping the played marker of two identical
+    # hidden deck copies must not reveal their latent physical identity.
+    a = copy.deepcopy(base)
+    a["blind_choices"]["Boss"] = "bl_pillar"
+    a["deck"][1] = copy.deepcopy(a["deck"][0])
+    a["deck"][0]["ability"]["played_this_ante"] = True
+    b = copy.deepcopy(a)
+    b["deck"][0]["ability"]["played_this_ante"] = False
+    b["deck"][1]["ability"]["played_this_ante"] = True
+    for i in range(8):
+        states = []
+        for state in (a, b):
+            g = sim.Game("HISTORYPY", "b_red", 8)
+            g.load_state(json.dumps(state))
+            g.resample_hidden(f"PUBLIC-PILLAR-{i}")
+            states.append(json.loads(g.state_json()))
+        env, arrays = pair(*states)
+        assert all(np.array_equal(z[0], z[1]) for z in arrays)
+        assert np.array_equal(*env.public_history_contexts_v1([0, 1]))
+
+
+def test_preview_cache_reset_isolation(_opts):
+    """Cold reset paths must agree with an independent fresh lane/token encoder."""
+    width = max(sim.balatro_selection_limits())
+    live = np.ones(1, np.uint8)
+    seed = np.array([85550114], np.uint64)
+
+    def core():
+        env = sim.BalatroCoreVecEnv(1, 1, max_steps=1, obs_hide_face_down=True)
+        return env, observation_buffers(1)
+
+    def observe(env, out):
+        return [v.copy() for v in out] + computed_buffers(env, live)
+
+    fresh, fo = core()
+    fresh.set_deck(0, "b_plasma", 8)
+    fresh.reset_active(seed, live, *fo)
+    expected = observe(fresh, fo)
+    for mode in ("active", "all", "automatic"):
+        warm, wo = core()
+        warm.set_deck(0, "b_yellow", 8)
+        warm.reset_active(seed, live, *wo)
+        prior = observe(warm, wo)
+        assert not np.array_equal(prior[5], expected[5]), "fixture has no meaningful capacity difference"
+        warm.set_deck(0, "b_plasma", 8)
+        if mode == "active":
+            warm.reset_active(seed, live, *wo)
+        elif mode == "all":
+            warm.reset_all(seed, *wo)
+        else:
+            info = warm.step_all(np.array([2], np.int32), np.full((1, width), -1, np.int32), seed, *wo)
+            assert info["truncated"][0] and not info["illegal"][0]
+        actual = observe(warm, wo)
+        assert all(np.array_equal(a, b) for a, b in zip(actual, expected, strict=True)), f"stale preview on {mode} reset"
+
+    for raw in ("CACHE0", "CACHE1", "CACHE2"):
+        yellow, plasma = sim.Game(raw, "b_yellow", 8), sim.Game(raw, "b_plasma", 8)
+        yellow.encode()
+        yellow.load_state(plasma.state_json())
+        a, b = yellow.encode(), plasma.encode()
+        assert all(np.array_equal(a[k], b[k]) for k in a), "stale token preview after load_state"
 
 
 def main():
     global sim
     p = argparse.ArgumentParser()
     p.add_argument("site")
-    p.add_argument("--baseline")
-    p.add_argument("--reference")
     p.add_argument("--seeds", type=int, default=24)
     p.add_argument("--only", nargs="*")
     o = p.parse_args()

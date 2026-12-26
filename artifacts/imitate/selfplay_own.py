@@ -3,7 +3,6 @@
 import argparse
 import copy
 import fcntl
-import hashlib
 import json
 import math
 import os
@@ -18,24 +17,18 @@ from pathlib import Path
 import antezero_sim
 import numpy as np
 import seed_ledger as panels
-from seed_ledger import reserve
+from seed_ledger import portable_path, reserve
 import puzzle_bank as bank
 import successor_actor as exact
 import torch
 from antezero_agent.env import DECKS
 from label_batch import numpy_moves
 from own_terminal_teacher import SuccessorNative
-from successor_native_canary import require_actor_contract, successor_terminal_status
-
-
-def digest(path):
-    with open(path, "rb") as f:
-        return hashlib.file_digest(f, "sha256").hexdigest()
+from successor_actor import require_actor_contract, successor_terminal_status
 
 
 def qualified_receipt():
-    (binary,) = Path(antezero_sim.__file__).parent.glob("*.so")
-    receipt = exact.native_receipt_fields(digest(binary))
+    receipt = exact.native_receipt_fields(exact.native_binary_sha(antezero_sim))
     require_actor_contract(receipt)
     return receipt
 
@@ -322,8 +315,8 @@ def train(args, receipt, dev):
             base=args.seed_base,
             device=dev,
             target_kl=args.target_kl,
-            model=digest(path),
-            banks=[[str(p.resolve()), digest(p)] for p in args.bank],
+            model=exact.sha(path),
+            banks=[[portable_path(p), exact.sha(p)] for p in args.bank],
         )
         state = dict(update=0, next_seed=args.seed_base, coverage={}, refused=[])
     if args.updates <= state["update"]:
@@ -344,7 +337,7 @@ def train(args, receipt, dev):
     del state
     paths = []
     for name, expected in settings["banks"]:
-        if args.resume and digest(name) != expected:
+        if args.resume and exact.sha(name) != expected:
             raise ValueError(f"bank changed: {name}")
         paths.append(name)
     head = dict(native=receipt["native"], model=settings["model"], stake=8)

@@ -6,12 +6,14 @@ import json
 import antezero_sim
 from barlo.eval import research_options
 import numpy as np
+import pytest
 import puzzle_bank as pb
 import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv, StartPool
 
 from antezero_agent.models import _make
+from own_terminal_teacher import _count, checkpoint_plan
 
 
 def test_every_item_of_the_game_is_asked_for():
@@ -89,3 +91,31 @@ def test_cells_match_the_replayed_game(tmp_path, monkeypatch):
             assert role("offered") <= set(game["blind_tags"].values())
         checked[kind] += 1
     assert min(checked.values()) >= 5
+
+
+def test_divergence_and_full_line_boundary():
+    src = "seed ABC deck b_red stake 8\n"
+    records = [{"script": src + s} for s in ("play 1", "play 10\n", "select\n", "select\ndiscard 1\n", "select\n")]
+    plan = list(checkpoint_plan(records))
+    assert len(plan) == 3
+    assert sorted(i for _, req in plan for i, _ in req) == list(range(len(records)))
+    for script, req in plan:
+        for i, count in req:
+            assert script.startswith(records[i]["script"])
+            assert count == _count(records[i]["script"])
+
+
+def test_native_shared_prefix_replay():
+    native = pytest.importorskip("antezero_sim")
+    if not hasattr(native, "StartPool"):
+        pytest.skip("native checkpoint pool not installed")
+    src = "seed PUZZLE deck b_red stake 8\n"
+    records = [{"script": src + s} for s in ("", "select\n", "select\n")]
+    direct, shared = native.StartPool(), native.StartPool()
+    for script, req in checkpoint_plan(records):
+        counts = sorted({count for _, count in req})
+        ids = dict(zip(counts, shared.add(script, counts), strict=True))
+        for i, count in req:
+            expected, = direct.add(records[i]["script"], [count])
+            assert expected >= 0 and ids[count] >= 0
+            assert direct.state_json(expected) == shared.state_json(ids[count])

@@ -41,6 +41,9 @@ cargo run --release -p oracle --bin difftest -- 20 1 300 b_red 8 0.1
 
 Run the scripts from the repository root after sourcing `artifacts/computed/env.sh`.
 They use local checkpoints and the engine build in `engine/target/site`.
+For CPU-only labelling install the research extra (`pip install -e ".[research]"`)
+and use `--cpu f32 --threads 1` for one process per core. BF16 and INT8 are
+optional reduced-precision modes, not guaranteed decision-identical.
 
 1. Use the current `own_successor.pt` checkpoint. `successor_actor.py`
    implements the public observation schema and ordered card choices.
@@ -65,9 +68,9 @@ their complete seed range before collection; existing banks can be reused
 after replay validation. Labelling resumes only when the model and run settings
 match. A rebuilt simulator does not invalidate compatible checkpoints.
 
-Run the research tests after changes. `successor_native_canary.py` also
-provides optional actor, capture and continuation diagnostics without needing
-historical experiment databases. Native action, observation and selection
+Run the research tests after changes. The actor, recorded capture and
+continuation regression tests in `test_label_batch.py` require no historical
+experiment databases. Native action, observation and selection
 schemas and checkpoint tensor shapes are checked directly.
 
 ## Training and evaluation
