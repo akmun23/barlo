@@ -464,6 +464,16 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
             proxy_worlds=worlds_,
             proxy_not_terminal_label=True,
             coverage=build_coverage(candidates, arms),
+            unrepresented_legal={
+                str(int(a)): "outside-current-build-catalog"
+                for a in np.flatnonzero(mask)
+                if not any(x[0] == a for x in candidates)
+            },
+            unresolved_order_reason=(
+                "bounded V19 five-prefix Joker proposals; full long orders require successor schema"
+                if facts["order_scope"] == "long-order-incomplete"
+                else None
+            ),
             control=control,
             control_reason=control_reason,
             incumbent_proxy_available=base in scores,
@@ -516,6 +526,7 @@ def broad_preflight(native, vmap, stage, audit=None):
                     rejected=[a for a in entry["actions"] if (i, a) not in verified],
                 )
             if admitted:
+                entry["native_qualified"] = True
                 selected.append(entry)
                 used.add(lineage)
     return selected

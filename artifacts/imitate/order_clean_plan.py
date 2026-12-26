@@ -19,13 +19,13 @@ import torch
 from antezero_agent.env import ACTIONS
 from computed import load_policy
 from label_journal import CLEAN_NATIVE, CLEAN_OPENING_STEM, CLEAN_STEM, require_clean_native, sha
-from mechanic_coverage_audit import SETS
+from mechanic_coverage_audit import SETS, group
 from own_action_teacher import allowed
 from own_curriculum import partition
 from own_terminal_teacher import BASE, MODEL, Native
 from own_unified_preferences import seed_group, split
 from paired_fp32_eval import clean_seed_guard
-from puzzle_order_compute import hand_plan
+from puzzle_order_compute import actor_hand_plan
 from train_blind_preferences import macro
 
 STEM = CLEAN_STEM + "-order"
@@ -134,9 +134,11 @@ def target_arms(g, root, obs, mask, spec, vmap):
     if any(c.get("facing") == "back" for c in hand + jokers):
         return None
     base = macro(root["action"], root["picks"])
-    hp = hand_plan(base[1])
+    forced = tuple(int(i) for i in np.flatnonzero(group(obs, "hand")[:, 30]))
+    hp = actor_hand_plan(base[1], forced)
     n = len(jokers)
-    if f"play {hp[1]}" not in g.legal_codes():
+    original_mask = sum(1 << p for p in (*forced, *base[1]))
+    if f"play {original_mask}" not in g.legal_codes():
         return None
     # The V18 actor mask and exact native ordered scorer jointly define legal macros.
     jm = {base: []}
@@ -150,7 +152,7 @@ def target_arms(g, root, obs, mask, spec, vmap):
     for p in itertools.permutations(sorted(base[1])):
         arm = macro(base[0], p)
         if allowed(*arm, mask, spec, vmap):
-            cards[arm] = hand_plan(p)
+            cards[arm] = actor_hand_plan(p, forced)
     names = [j["key"] for j in jokers]
     name_set = set(names)
     # Public ability/edition values are only a structural nomination aid, not labels.

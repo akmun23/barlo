@@ -332,3 +332,146 @@ def test_build_catalog_every_consumable_native_spec():
             info = core1.step_active(np.array([arm[0]], np.int32), picks, live, *b)
             assert not info["illegal"][0], catalog[arm]
     assert actual_uses == 52  # every consumable both sellable and legally usable here
+
+
+def test_v19_order_contract_reachability_and_scoring_gaps():
+    import itertools
+    import math
+
+    from antezero_agent.env import SEL_VERBS
+    from puzzle_order_compute import atomic_reorder_plan, successor_selection_limits
+
+    # Every old prefix maps uniquely to an order with an increasing suffix.
+    # Full-row selection maps bijectively to all permutations, not a beam.
+    for n in (6, 7, 8, 20):
+        g = sim.Game("ORDER-LONG", "b_red", 8)
+        step_public(g, "select")
+        g.inject("inject_joker 60 0 0")  # Cavendish x3
+        g.inject("inject_joker 0 0 0")  # +4 mult
+        for _ in range(n - 2):
+            g.inject("inject_joker 0 4 0")  # Negative permits a long actual row
+        core, out = core_fixture([g])
+        a, v = ACTIONS.index("REORDER_JOKERS"), SEL_VERBS.index("REORDER_JOKERS")
+        assert out[2][0, a] and tuple(out[3][0, v]) == (5, 5, (1 << n) - 1)
+        assert not any(
+            out[2][0, a]
+            for a, name in enumerate(ACTIONS)
+            if name.startswith(("JOKER_FRONT", "JOKER_BACK", "JOKER_RIGHT"))
+        )
+        if n <= 8:
+            got = {atomic_reorder_plan(n, p, 5)[1] for p in itertools.permutations(range(n), 5)}
+            assert len(got) == math.perm(n, 5)
+            assert all(tuple(sorted(p[5:])) == p[5:] for p in got)
+            full = {atomic_reorder_plan(n, p, 20)[1] for p in itertools.permutations(range(n))}
+            assert len(full) == math.factorial(n)
+        else:
+            assert math.perm(n, 5) == 1_860_480 and math.factorial(n) == 2_432_902_008_176_640_000
+        desired = (*range(1, n), 0)
+        moves, final = atomic_reorder_plan(n, desired, 20)
+        assert final == desired
+        assert (atomic_reorder_plan(n, desired[:5], 5)[1] == final) == (n == 6)
+        scores = g.exact_ordered_play_outcomes([[], moves], [([], 1)], False)[:, 0]
+        assert scores[1, 0] > scores[0, 0]
+        for bad in ((0,) * n, tuple(range(n - 1)), (*range(n - 1), n)):
+            with pytest.raises(ValueError):
+                atomic_reorder_plan(n, bad, 20)
+        # Actor V19 does reject a malformed duplicate or wrong pick length.
+        for bad in ((0, 0, 1, 2, 3), (0, 1, 2, 3)):
+            c, b = core_fixture([g])
+            p = np.full((1, 5), -1, np.int32)
+            p[0, : len(bad)] = bad
+            info = c.step_active(np.array([a], np.int32), p, np.ones(1, np.uint8), *b)
+            assert info["illegal"][0]
+        # V19's legal five-pick gate closes until another decision.
+        p = np.array([desired[:5]], np.int32)
+        assert not core.step_active(np.array([a], np.int32), p, np.ones(1, np.uint8), *out)["illegal"][0]
+        assert not out[2][0, a]
+    with pytest.raises(ValueError, match="contract missing"):
+        successor_selection_limits(sim)
+
+
+def test_v19_bell_order_and_held_order_are_distinct_missing_mechanics():
+    from antezero_agent.env import SEL_VERBS
+    from order_clean_plan import target_arms
+    from puzzle_order_compute import actor_hand_plan, required_pick_rule
+
+    # Both ordered directions for a locked target; cannot spend the last
+    # remaining selection on a different card or stop before the lock.
+    lock, eligible = 1 << 3, 0b11111111
+    for first in (0, 3):
+        ok, stop = required_pick_rule(eligible, lock, 1 << first, 2, 2)
+        assert not stop and (ok & (1 << (3 if first == 0 else 0)))
+        if first == 0:
+            assert ok == lock
+    assert required_pick_rule(eligible, lock, 1 | lock, 2, 2) == (0, True)
+    assert required_pick_rule(eligible, lock, 1 | 2, 2, 2) == (0, False)
+
+    def change(card, rank, key="c_base"):
+        card.update(rank=rank, card="S_" + {2: "2", 9: "9", 12: "Q", 14: "A"}[rank], suit="Spades", key=key)
+        card["ability"]["set"] = "Default" if key == "c_base" else "Enhanced"
+
+    g = sim.Game("BELL-ORDER", "b_red", 8)
+    step_public(g, "select")
+    g.inject("inject_joker 77 0 0")  # Photograph
+    g.inject("inject_joker 114 0 0")  # Hanging Chad
+    raw = json.loads(g.state_json())  # intentionally synthetic, never model data
+    raw["blind"]["name"] = raw["blind_selected"] = "Cerulean Bell"
+    raw["blind_choices"]["Boss"], raw["blind_on_deck"], raw["ante"] = "bl_final_bell", "Boss", 8
+    for slot, key in ((0, "m_mult"), (2, "m_glass"), (3, "c_base")):
+        change(raw["hand"][slot], 12, key)
+    raw["hand"][3]["ability"]["forced_selection"] = True
+    raw["hand"][3]["highlighted"] = 1
+    g.load_state(json.dumps(raw))
+    assert "play 13" in g.legal_codes()
+    plans = [actor_hand_plan((0, 2), (3,)), actor_hand_plan((0, 3, 2)), actor_hand_plan((2, 0, 3))]
+    scores = g.exact_ordered_play_outcomes([[]], plans, False)[0]
+    assert scores[:, 0].tolist() == [4480, 12800, 15680]
+    core, out = core_fixture([g])
+    aid = ACTIONS.index("PLAY")
+    vmap = np.array([SEL_VERBS.index(a) if a in SEL_VERBS else -1 for a in ACTIONS])
+    _, _, cards, _, _ = target_arms(g, dict(action=aid, picks=(0, 2)), out[0][0], out[2][0], out[3][0], vmap)
+    assert cards[(aid, (0, 2))] == plans[0]  # corrected dormant V19 scorer includes lock
+    p = np.array([[0, 2, -1, -1, -1]], np.int32)
+    info = core.step_active(np.array([aid], np.int32), p, np.ones(1, np.uint8), *out)
+    assert not info["illegal"][0] and info["hand_score"][0] == scores[0, 0]
+    # V19 cannot express legal game order with forced card in the middle.
+    core, out = core_fixture([g])
+    p = np.array([[0, 3, 2, -1, -1]], np.int32)
+    assert core.step_active(np.array([aid], np.int32), p, np.ones(1, np.uint8), *out)["illegal"][0]
+
+    # The locked card may legally be the copied target *or* preserved source.
+    g.inject("inject_cons 0 13 0")
+    cols = ("rank", "suit", "key", "edition", "seal", "perma_bonus")
+    src = json.loads(g.state_json())["hand"]
+    for source, target in ((3, 0), (0, 3)):
+        clone = g.clone()
+        for code in death_codes(0, source, target):
+            step_public(clone, code)
+        after = {c["sort_id"]: c for c in json.loads(clone.state_json())["hand"]}
+        assert all(after[src[target]["sort_id"]][k] == src[source][k] for k in cols)
+    c, b = core_fixture([g])
+    a = ACTIONS.index("USE_CONS_0")
+    assert tuple(b[3][0, SEL_VERBS.index("USE_CONS_0")])[:2] == (1, 1)
+    assert not c.step_active(
+        np.array([a], np.int32), np.array([[0, -1, -1, -1, -1]], np.int32), np.ones(1, np.uint8), *b
+    )["illegal"][0]
+    c, b = core_fixture([g])
+    assert c.step_active(np.array([a], np.int32), np.array([[0, 3, -1, -1, -1]], np.int32), np.ones(1, np.uint8), *b)[
+        "illegal"
+    ][0]
+
+    # Held order independently matters even when the exact played card is fixed.
+    h = sim.Game("HELD-ORDER", "b_red", 8)
+    step_public(h, "select")
+    h.inject("inject_joker 28 0 0")  # Raised Fist
+    raw = json.loads(h.state_json())
+    raw["deck"].extend(raw["hand"][3:])
+    raw["hand"] = raw["hand"][:3]
+    for card in raw["deck"]:
+        card["facing"] = "back"
+    for card, rank, key in zip(raw["hand"], (14, 9, 2), ("m_steel", "c_base", "c_base"), strict=True):
+        change(card, rank, key)
+    h.load_state(json.dumps(raw))
+    outcomes = h.exact_ordered_play_outcomes([[]], [([], 4), ([(1, 0)], 4)], False)[0]
+    assert outcomes[:, 0].tolist() == [136, 199]
+    assert "REORDER_HAND" not in ACTIONS

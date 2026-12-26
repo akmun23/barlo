@@ -12,16 +12,14 @@ from capacity_budget import public_key, step_public
 from consumable_actual import roots
 from consumable_targeted import best
 from consumable_teacher import rollout, state
+from puzzle_order_compute import actor_death_plan
 from puzzle_snapshots import checkpoint_plan
 
 
 def death_codes(slot, source, target):
     """Match BalEnv::apply_death_reorder exactly: picks[0] is preserved source."""
-    if source < target:
-        return [f"move_hand {k} {k + 1}" for k in reversed(range(source, target))] + [
-            f"use {slot} {(1 << source) | (1 << (source + 1))}"
-        ]
-    return [f"use {slot} {(1 << source) | (1 << target)}"]
+    moves, bits = actor_death_plan((source, target))
+    return [*(f"move_hand {a} {b}" for a, b in moves), f"use {slot} {bits}"]
 
 
 def test_order():

@@ -1038,4 +1038,4 @@ def test_broad_build_source_exclusions_and_unresolved_proxy(monkeypatch):
     monkeypatch.setattr(
         build.mech, "actor_check", lambda _, cs: {(i, a) for i, aa in cs.items() for a in aa if i == 0 or a != arms[-1]}
     )
-    assert build.broad_preflight(native, None, 8600) == [dict(root=roots[0], actions=arms)]
+    assert build.broad_preflight(native, None, 8600) == [dict(root=roots[0], actions=arms, native_qualified=True)]
