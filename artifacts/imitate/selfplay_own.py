@@ -250,7 +250,7 @@ def checkpoint(path, m, config, update, args):
 
 def clean_preflight(args):
     import antezero_sim
-    from own_curriculum import clean_games
+    from own_curriculum import CLEAN_VALUE_SPLIT, CLEAN_VALUE_VERSION, clean_games, clean_plan_exclusions
     from paired_fp32_eval import clean_seed_guard, native_headers
 
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
@@ -261,6 +261,7 @@ def clean_preflight(args):
         raise ValueError("clean self-play requires exact own b25 actor and corrected wheel")
     # Fully consume the validated generator before any training or reservations.
     count = sum(1 for _ in clean_games(source))
+    excluded, plan_hashes = clean_plan_exclusions(source)
     ck = torch.load(args.critic, map_location="cpu", weights_only=True)
     calibration = ck.get("terminal_calibration", {})
     expected = dict(
@@ -269,7 +270,8 @@ def clean_preflight(args):
         source=sha(source),
         source_manifest=sha(manifest),
         precision="FP32",
-        version="clean-behavior-value-v1",
+        version=CLEAN_VALUE_VERSION,
+        terminal_plan_sha=plan_hashes,
     )
     if (
         not calibration.get("qualified")
@@ -296,10 +298,11 @@ def clean_preflight(args):
         expected,
         critic=sha(args.critic),
         source_games=count,
+        source_games_excluded=len(excluded),
         seed_range=[start, end],
         precision="FP32",
         method="terminal-PPO-v1",
-        train_source_split="seed hash%5 >=2",
+        train_source_split=CLEAN_VALUE_SPLIT,
         source_path=source.name,
         torch=str(torch.__version__),
     )

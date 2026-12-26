@@ -89,6 +89,39 @@ def clean_games(source):
         raise ValueError("incomplete or aliased clean games")
 
 
+CLEAN_VALUE_VERSION = "clean-behavior-value-v2"
+CLEAN_VALUE_SPLIT = "seed hash%5 >=2; exclude all terminal plan lineages"
+
+
+def clean_plan_exclusions(source):
+    """Keep optional value/PPO data wholly independent of both terminal plans."""
+    from label_journal import CLEAN_STEMS
+    from mechanic_terminal_teacher import clean_plan_source
+    from own_unified_preferences import seed_group
+
+    excluded, hashes = set(), {}
+    for stem in CLEAN_STEMS:
+        path = ROOT / f"{stem}.plan.json"
+        plan = json.loads(path.read_text())
+        _, verified_source, _ = clean_plan_source(plan, CLEAN_ACTOR, CLEAN_RANKER, CLEAN_NATIVE)
+        if verified_source.resolve() != Path(source).resolve():
+            raise ValueError("terminal exclusion plan source differs")
+        groups = {seed_group(e["root"]) for e in plan["roots"]}
+        if len(groups) != len(plan["roots"]) or groups & excluded:
+            raise ValueError("terminal exclusion lineages overlap")
+        excluded.update(groups)
+        hashes[stem] = sha(path)
+    if not excluded:
+        raise ValueError("no terminal exclusion lineages")
+    return excluded, hashes
+
+
+def clean_training_games(source, excluded):
+    for ep in clean_games(source):
+        if ep["final_script"].splitlines()[0].split()[1] not in excluded:
+            yield ep
+
+
 def records():
     # Earlier own General native rollout scripts: exclude held sources used by previous puzzle validation.
     with gzip.open(BASE, "rt") as f:
@@ -171,7 +204,8 @@ class OwnCurriculum:
     def __init__(self, seed, start_frac=0.35, focus_deck=None, clean_source=None):
         self.rng = np.random.default_rng(seed)
         if clean_source is not None:
-            train = [ep for ep in clean_games(clean_source) if partition(ep["seed"]) >= 2]
+            excluded, _ = clean_plan_exclusions(clean_source)
+            train = [ep for ep in clean_training_games(clean_source, excluded) if partition(ep["seed"]) >= 2]
             roots = [{**r, "origin": "clean_b25"} for ep in train for r in ep["roots"] if r["family"] == "blind"]
             self.pool, self.buckets, self.counts = build_pool(roots)
             if not self.counts.all():

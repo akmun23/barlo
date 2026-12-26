@@ -19,15 +19,15 @@ import torch
 from computed import load_policy, on_device
 from imitate import cool, gpu
 from label_journal import CLEAN_NATIVE, Journal, encode, require_clean_native, sha
-from own_curriculum import CLEAN_ACTOR, clean_games, partition
+from own_curriculum import CLEAN_ACTOR, CLEAN_VALUE_VERSION, clean_plan_exclusions, clean_training_games, partition
 from own_terminal_teacher import BASE, Native
 from selfplay_own import add_win_head, forward_dual
 from torch import nn
 
 
-def examples(source, per_game):
+def examples(source, per_game, excluded):
     rows = []
-    for ep in clean_games(source):
+    for ep in clean_training_games(source, excluded):
         roots = ep["roots"]
         for i in np.linspace(0, len(roots) - 1, min(per_game, len(roots)), dtype=int):
             rows.append(dict(roots[i], outcome=ep["outcome"]))
@@ -35,7 +35,7 @@ def examples(source, per_game):
 
 
 @torch.no_grad()
-def extract(args, rows):
+def extract(args, rows, plan_hashes):
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     meta = dict(
         model=sha(args.start),
@@ -44,7 +44,8 @@ def extract(args, rows):
         per_game=args.roots_per_game,
         device=args.device,
         slots=args.slots,
-        version="clean-behavior-value-v1",
+        version=CLEAN_VALUE_VERSION,
+        terminal_plan_sha=plan_hashes,
         source_manifest=sha(Path(args.source).with_suffix("").with_suffix(".manifest.json")),
         precision="FP32",
         torch=str(torch.__version__),
@@ -54,7 +55,7 @@ def extract(args, rows):
     tasks = [(i,) for i in range(len(rows))]
     if meta["model"] != CLEAN_ACTOR or meta["native"] != CLEAN_NATIVE:
         raise ValueError("clean critic requires exact b25 actor and corrected wheel")
-    journal = Journal(BASE / f"clean_value_features_{CLEAN_NATIVE[:8]}.sqlite3", "critic-readout", encode(meta))
+    journal = Journal(BASE / f"clean_value_features_{CLEAN_NATIVE[:8]}_v2.sqlite3", "critic-readout", encode(meta))
     dev = torch.device(args.device)
     model = None
     if dev.type == "cuda":
@@ -156,8 +157,9 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
     require_clean_native(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
-    rows = examples(args.source, args.roots_per_game)
-    x, y, split, head, meta = extract(args, rows)
+    excluded, plan_hashes = clean_plan_exclusions(args.source)
+    rows = examples(args.source, args.roots_per_game, excluded)
+    x, y, split, head, meta = extract(args, rows, plan_hashes)
     tr, va, te = split >= 2, split == 1, split == 0
     if not all(bool(z.any()) for z in (tr, va, te)):
         raise RuntimeError("all three source-game partitions must be represented")
@@ -202,7 +204,7 @@ def main():
         baseline_test=base_test,
         epoch=best[3],
         rows=len(y),
-        split="whole seed hash%5; validation=1; test=0",
+        split="whole seed hash%5; validation=1; test=0; exclude all terminal plan lineages",
         target="behavior-policy recorded terminal wins, not stochastic on-policy value",
         provenance=meta,
     )

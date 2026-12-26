@@ -166,7 +166,7 @@ def panel(seed_base, n, decks=DECKS):
 def clean_candidate_receipt(args, current, mode):
     """Require a completed, explicitly pinned own corrected PPO checkpoint."""
     from label_journal import CLEAN_NATIVE
-    from own_curriculum import CLEAN_ACTOR, CLEAN_RANKER
+    from own_curriculum import CLEAN_ACTOR, CLEAN_RANKER, CLEAN_VALUE_SPLIT, CLEAN_VALUE_VERSION, clean_plan_exclusions
 
     candidate = Path(args.candidate_model)
     if current != CLEAN_NATIVE or sha(args.model) != CLEAN_ACTOR or args.native_sha != CLEAN_NATIVE:
@@ -189,11 +189,11 @@ def clean_candidate_receipt(args, current, mode):
         or ck.get("update") != cfg.get("updates")
         or ck["update"] <= cfg.get("warm", 0)
         or receipt.get("method") != "terminal-PPO-v1"
-        or receipt.get("version") != "clean-behavior-value-v1"
+        or receipt.get("version") != CLEAN_VALUE_VERSION
         or receipt.get("native") != CLEAN_NATIVE
         or receipt.get("model") != CLEAN_ACTOR
         or receipt.get("precision") != "FP32"
-        or receipt.get("train_source_split") != "seed hash%5 >=2"
+        or receipt.get("train_source_split") != CLEAN_VALUE_SPLIT
     ):
         raise ValueError("candidate is not a completed clean own-PPO checkpoint")
     source = Path(cfg["clean_source"])
@@ -220,13 +220,16 @@ def clean_candidate_receipt(args, current, mode):
         or data.get("meta", {}).get("games") != receipt.get("source_games")
     ):
         raise ValueError("clean candidate source manifest mismatch")
+    excluded, plan_hashes = clean_plan_exclusions(source)
+    if receipt.get("terminal_plan_sha") != plan_hashes or receipt.get("source_games_excluded") != len(excluded):
+        raise ValueError("clean candidate terminal exclusion receipt mismatch")
     calibration = torch.load(critic, map_location="cpu", weights_only=True).get("terminal_calibration", {})
     if (
         not calibration.get("qualified")
         or calibration.get("target") != "behavior-policy recorded terminal wins, not stochastic on-policy value"
         or any(
             calibration.get("provenance", {}).get(k) != receipt.get(k)
-            for k in ("model", "native", "source", "source_manifest", "precision", "version")
+            for k in ("model", "native", "source", "source_manifest", "precision", "version", "terminal_plan_sha")
         )
     ):
         raise ValueError("clean candidate critic is not qualified for this source")

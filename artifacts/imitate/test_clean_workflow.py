@@ -280,13 +280,16 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
             )
         )
     )
+    plan_hashes = {"main": "a", "opening": "b"}
+    monkeypatch.setattr(curriculum, "clean_plan_exclusions", lambda _: ({"held0", "held1"}, plan_hashes))
     provenance = dict(
         model=actor_sha,
         native=native,
         source=evaluate.sha(source),
         source_manifest=evaluate.sha(manifest),
         precision="FP32",
-        version="clean-behavior-value-v1",
+        version=curriculum.CLEAN_VALUE_VERSION,
+        terminal_plan_sha=plan_hashes,
     )
     torch.save(
         dict(
@@ -302,9 +305,10 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
         critic=evaluate.sha(critic),
         method="terminal-PPO-v1",
         source_games=1800,
+        source_games_excluded=2,
         seed_range=[80100000000, 80100008192],
         source_path=source.name,
-        train_source_split="seed hash%5 >=2",
+        train_source_split=curriculum.CLEAN_VALUE_SPLIT,
     )
     cfg = dict(
         clean_provenance=receipt,
@@ -632,3 +636,32 @@ def test_clean_winner_controls_family_balanced_and_receipted(tmp_path, monkeypat
         trainer.clean_winner_controls(proof, {"group0", "1", str(rows[0]["seed"])})[1]["roots_sha"]
         != receipt["roots_sha"]
     )
+
+
+def test_clean_value_and_ppo_exclude_both_terminal_plans(tmp_path, monkeypatch):
+    import label_journal
+    import mechanic_terminal_teacher as teacher
+    import own_curriculum as curriculum
+    from own_value_pretrain import examples
+
+    monkeypatch.setattr(curriculum, "ROOT", tmp_path)
+    source = tmp_path / "source.jsonl.gz"
+    monkeypatch.setattr(teacher, "clean_plan_source", lambda *a: (None, source, None))
+    for i, stem in enumerate(label_journal.CLEAN_STEMS):
+        (tmp_path / f"{stem}.plan.json").write_text(json.dumps({"roots": [{"root": {"script": f"seed group{i}"}}]}))
+    excluded, hashes = curriculum.clean_plan_exclusions(source)
+    assert excluded == {"group0", "group1"}
+    assert set(hashes) == set(label_journal.CLEAN_STEMS)
+    episodes = [
+        dict(seed=i, final_script=f"seed group{i}", roots=[dict(seed=i)], outcome={"won": True}) for i in range(5)
+    ]
+    monkeypatch.setattr(curriculum, "clean_games", lambda _: iter(episodes))
+    assert [ep["seed"] for ep in curriculum.clean_training_games(source, excluded)] == [2, 3, 4]
+    assert [r["seed"] for r in examples(source, 3, excluded)] == [2, 3, 4]
+    # Changing a plan changes the receipt; overlapping plans are rejected.
+    second = tmp_path / f"{label_journal.CLEAN_STEMS[1]}.plan.json"
+    second.write_text(json.dumps({"roots": [{"root": {"script": "seed group2"}}]}))
+    assert curriculum.clean_plan_exclusions(source)[1] != hashes
+    second.write_text(json.dumps({"roots": [{"root": {"script": "seed group0"}}]}))
+    with pytest.raises(ValueError, match="overlap"):
+        curriculum.clean_plan_exclusions(source)
