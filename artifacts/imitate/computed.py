@@ -22,6 +22,23 @@ GLOB, FOOL, ROWS, COLS, PLAYS = (
 )  # column FOOL of the whole-game values is an id: what The Fool would copy
 GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
 
+DIRECT_GLOB, DIRECT_ITEM = 61, 4
+DIRECT_SIZE = DIRECT_GLOB + ROWS * DIRECT_ITEM
+
+
+class DirectScoring(nn.Module):
+    """Zero-initialized research-only native sidecar; no released schema change."""
+
+    def __init__(self, d):
+        super().__init__()
+        self.glob = nn.Linear(DIRECT_GLOB, d, bias=False)
+        self.item = nn.Linear(DIRECT_ITEM, d, bias=False)
+        nn.init.zeros_(self.glob.weight)
+        nn.init.zeros_(self.item.weight)
+
+    def forward(self, data):
+        return self.glob(data[:, :DIRECT_GLOB]), self.item(data[:, DIRECT_GLOB:].reshape(-1, ROWS, DIRECT_ITEM))
+
 
 def zero_last(*layers):
     nn.init.zeros_(layers[-1].weight)
@@ -45,11 +62,17 @@ class Computed(nn.Module):
         with torch.autocast("cuda", enabled=False):
             item = self.item(torch.cat([c["items"], self.kind.expand(len(present), -1, -1)], -1))
             item = item * (c["items"][..., 3] > 0)[..., None]
+            direct_glob = None
+            if hasattr(self, "direct"):
+                direct_glob, direct_items = self.direct(c["direct"])
+                item = item + direct_items
             at = (3 + present.long().cumsum(1)).clamp(max=seq.shape[1] - 1)
             add = torch.zeros(seq.shape, device=seq.device).scatter_add(
                 1, at[..., None].expand_as(item), item * present[..., None]
             )
             add[:, 1] = add[:, 1] + self.glob(c["glob"]) + self.fool(c["fool"])
+            if direct_glob is not None:
+                add[:, 1] = add[:, 1] + direct_glob
         return seq + add
 
     def step(self, c, r, chosen, play, toss):
@@ -100,6 +123,11 @@ def on_device(dev, comp, hctx):
         k: torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True)
         for k, v in zip(("glob", "items", "plays", "values"), comp)
     }
+    if len(comp) == 5:
+        direct = np.ascontiguousarray(comp[4])
+        if direct.shape != (len(comp[0]), DIRECT_SIZE):
+            raise ValueError("direct scoring sidecar shape mismatch")
+        c["direct"] = torch.from_numpy(direct).to(dev, non_blocking=True)
     c["fool"] = c["glob"][:, FOOL].long()
     if c["glob"].device.type == "cpu":
         c["glob"] = c["glob"].clone()
@@ -112,7 +140,7 @@ def on_device(dev, comp, hctx):
 class Buffers:
     """The computed inputs of a vector environment, refreshed for the lanes in play."""
 
-    def __init__(self, core, n):
+    def __init__(self, core, n, direct=False):
         self.core = core
         self.all = (
             np.zeros((n, GLOB), np.float32),
@@ -120,6 +148,8 @@ class Buffers:
             np.zeros((n, PLAYS), np.int32),
             np.zeros((n, PLAYS, 2), np.float32),
         )
+        if direct:
+            self.all += (np.zeros((n, DIRECT_SIZE), np.float32),)
 
     def rows(self, live, on):
         self.core.computed(live, *self.all)

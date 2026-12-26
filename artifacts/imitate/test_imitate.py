@@ -159,3 +159,22 @@ def test_computed_values_are_finite_and_scores_are_shown_in_hands(world):
     glob, items, _, values = z[4:]
     assert all(np.isfinite(q).all() for q in (glob, items, values))
     assert values[z[1][:, FAMILY == 0].any(1)].any((1, 2)).all()
+
+
+def test_direct_scoring_adapter_zero_preserves_existing_tokens():
+    from computed import DIRECT_SIZE, GLOB, ROWS, DirectScoring
+
+    m = Computed(16)
+    with torch.no_grad():
+        m.glob[-1].weight.fill_(0.07)
+        m.item[-1].weight.fill_(0.03)
+    seq = torch.zeros(2, ROWS + 4, 16)
+    present = torch.ones(2, ROWS, dtype=torch.bool)
+    ctx = dict(glob=torch.ones(2, GLOB), items=torch.ones(2, ROWS, 4), fool=torch.zeros(2, dtype=torch.long))
+    before = m.tokens(seq, present, ctx).detach()
+    m.direct = DirectScoring(16)
+    ctx["direct"] = torch.ones(2, DIRECT_SIZE)
+    after = m.tokens(seq, present, ctx)
+    assert torch.equal(before, after)
+    after.sum().backward()
+    assert m.direct.glob.weight.grad.abs().sum() > 0 and m.direct.item.weight.grad.abs().sum() > 0
