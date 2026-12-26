@@ -27,6 +27,12 @@ WORK="$(mktemp -d /tmp/barlo-research-build.XXXXXX)"
 trap 'rm -rf "$WORK"' EXIT
 git -C "$BASE" archive "$PIN" | tar -xf - -C "$WORK"
 (cd "$WORK" && git apply "$PATCH")
+case "$VERSION" in
+    v6-budget|v7-mechanics) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
+esac
+if [[ "$VERSION" == v7-mechanics ]]; then
+    (cd "$WORK" && git apply "$ROOT/patches/antezero-debuffed-card-features.patch")
+fi
 cargo test --manifest-path "$WORK/sim/Cargo.toml" -- --test-threads=2
 cargo test --manifest-path "$WORK/sim/oracle/Cargo.toml" -- --test-threads=2
 mkdir -p "$OUT"
