@@ -4,6 +4,7 @@ No existing actor, checkpoint, rollout or journal selects this contract. The
 future native wheel must independently qualify the stated action/selector ABI.
 """
 import hashlib
+import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -26,7 +27,7 @@ from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-public-context-v4"
+VERSION = "research-full-order-public-context-v5"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
@@ -224,6 +225,79 @@ JOKER_ACTION, HAND_ACTION = 140, 152
 JOKER_SELECTOR, HAND_SELECTOR = 20, 32
 SEL_ACTIONS = (0, 1, *range(71, 81), *range(32, 40), 140, *range(141, 152), 152)
 
+# Independently pinned from native action_ids.rs and HandType::ALL, not
+# from installed Python ACTIONS, caller metadata, or a checkpoint's own list.
+NATIVE_HAND_NAMES = (
+    "Flush Five", "Flush House", "Five of a Kind", "Straight Flush", "Four of a Kind",
+    "Full House", "Flush", "Straight", "Three of a Kind", "Two Pair", "Pair", "High Card",
+)
+
+
+def _ids(prefix, n):
+    return tuple(f"{prefix}_{i}" for i in range(n))
+
+
+CANONICAL_ACTIONS = (
+    ("PLAY", "DISCARD", "SELECT_BLIND", "SKIP_BLIND", "REROLL_BOSS", "CASH_OUT", "END_SHOP", "REROLL")
+    + _ids("BUY", 8) + _ids("BUY_USE", 8) + _ids("REDEEM", 4) + _ids("OPEN", 4) + _ids("PICK", 8)
+    + ("SKIP_PACK",) + _ids("SELL_JOKER", 20) + _ids("SELL_CONS", 10) + _ids("USE_CONS", 10)
+    + _ids("JOKER_RIGHT", 19) + _ids("JOKER_FRONT", 20) + _ids("JOKER_BACK", 20)
+    + ("REORDER_JOKERS",) + tuple("PLAY_" + h.upper().replace(" ", "_") for h in NATIVE_HAND_NAMES[:-1])
+    + ("REORDER_HAND",)
+)
+CANONICAL_SELECTORS = tuple(CANONICAL_ACTIONS[i] for i in SEL_ACTIONS)
+NATIVE_SELECTOR_MAP = tuple((a, SEL_ACTIONS.index(a) if a in SEL_ACTIONS else -1) for a in range(N_ACTIONS))
+ACTION_TABLE_SHA = "3e2cbbab85cb8ffbcb58625715da3db9f69498dbe96fe58d7221925c279e8601"
+if hashlib.sha256(json.dumps([CANONICAL_ACTIONS,CANONICAL_SELECTORS],separators=(",",":")).encode()).hexdigest() != ACTION_TABLE_SHA:
+    raise RuntimeError("pinned successor action table changed without ABI qualification")
+
+
+def validate_model_mapping(model):
+    """Check actual action→selector/token-head dispatch, not names only."""
+    if tuple(model.actions) != CANONICAL_ACTIONS or tuple(model.sel_verbs) != CANONICAL_SELECTORS:
+        raise ValueError("model action names differ from pinned native table")
+    selectors = torch.full((N_ACTIONS,),-1,dtype=torch.long)
+    selectors[list(SEL_ACTIONS)] = torch.arange(N_SELECTORS)
+    actual_selectors = model.sel_vmap.detach().cpu()
+    if actual_selectors.dtype != selectors.dtype or not torch.equal(actual_selectors,selectors):
+        raise ValueError("model selector dispatch differs from pinned native table")
+    # Actual Policy route: each indexed native card verb uses its own token
+    # head and slot; the unindexed verbs use distinct global readout rows.
+    groups = (
+        ("BUY_USE_", "shop"), ("BUY_", "shop"), ("REDEEM_", "vouchers"), ("OPEN_", "boosters"),
+        ("PICK_", "pack"), ("SELL_JOKER_", "jokers"), ("SELL_CONS_", "consumables"),
+        ("USE_CONS_", "consumables"), ("JOKER_RIGHT_", "jokers"), ("JOKER_FRONT_", "jokers"), ("JOKER_BACK_", "jokers"),
+    )
+    verbs, slots, tokens, global_slot = [], [], [], 0
+    for name in CANONICAL_ACTIONS:
+        for i,(prefix,group) in enumerate(groups):
+            if name.startswith(prefix) and name[len(prefix):].isdigit():
+                slot = int(name[len(prefix):])
+                verbs.append(i)
+                slots.append(slot)
+                tokens.append(model.tok_off[group]+slot)
+                break
+        else:
+            verbs.append(-1)
+            slots.append(global_slot)
+            tokens.append(0)
+            global_slot += 1
+    target = [12 if v == 0 else v-21 if 21 <= v < 32 else -1 for v in range(N_SELECTORS)]
+    selector_tokens = [
+        model.tok_off["consumables"] + v-2 if 2 <= v < 12 else
+        model.tok_off["pack"] + v-12 if 12 <= v < 20 else 0
+        for v in range(N_SELECTORS)
+    ]
+    hand_features = [t >= 0 or v == 1 for v,t in enumerate(target)]
+    jmove = [81 <= a < 140 for a in range(N_ACTIONS)]
+    for key,expected in (("verb",verbs),("aslot",slots),("atok",tokens),
+                         ("sel_ht",target),("sel_vtok",selector_tokens),("sel_he",hand_features),
+                         ("jmove_mask",jmove)):
+        actual, expected = getattr(model,key).detach().cpu(), torch.tensor(expected)
+        if actual.dtype != expected.dtype or not torch.equal(actual,expected):
+            raise ValueError(f"model {key} dispatch differs from pinned native table")
+
+
 
 @dataclass(frozen=True)
 class Packet:
@@ -290,8 +364,10 @@ class Packet:
 
 def validate_native(native, actions, selectors, receipt, actual_sha):
     """Receipt is an independent qualification result, not a caller fallback."""
+    if not hasattr(native,"balatro_action_selection_map"):
+        raise ValueError("successor native selection map export missing")
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
-                    actions=list(actions), selectors=list(selectors), picks=WIDTH, flags=5,
+                    actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=5,
                     context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
                     actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
                     relation_encoding=RELATION_ENCODING)
@@ -299,11 +375,10 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
             or tuple(native.balatro_selection_limits()) != LIMITS
             or [tuple(x) for x in native.balatro_actor_zone_limits()] != list(ZONE_LIMITS)
             or [tuple(x) for x in native.balatro_public_context_schema()] != [x for x in CONTEXT_LAYOUT if x[0] != "source_availability"]
-            or len(actions) != N_ACTIONS or len(selectors) != N_SELECTORS
-            or [actions[i] for i in SEL_ACTIONS] != list(selectors)
-            or actions[JOKER_ACTION] != "REORDER_JOKERS" or actions[HAND_ACTION] != "REORDER_HAND"
-            or selectors[JOKER_SELECTOR] != "REORDER_JOKERS" or selectors[HAND_SELECTOR] != "REORDER_HAND"
-            or receipt != expected):
+            or tuple(native.balatro_hands()) != NATIVE_HAND_NAMES
+            or tuple(map(tuple,native.balatro_action_selection_map())) != NATIVE_SELECTOR_MAP
+            or tuple(actions) != CANONICAL_ACTIONS or tuple(selectors) != CANONICAL_SELECTORS
+            or json.dumps(receipt,sort_keys=True,separators=(",",":")) != json.dumps(expected,sort_keys=True,separators=(",",":"))):
         raise ValueError("successor native/model action contract mismatch")
 
 
@@ -431,9 +506,7 @@ def initialize_model(model, base_state, *, migrate=False):
     heads. The only old tensors that change shape are the appended action
     readout and selector embeddings. No legacy inference path is retained.
     """
-    if (len(model.actions) != N_ACTIONS or len(model.sel_verbs) != N_SELECTORS
-            or model.actions[-1] != "REORDER_HAND" or model.sel_verbs[-1] != "REORDER_HAND"):
-        raise ValueError("model not instantiated for successor action names")
+    validate_model_mapping(model)
     if not hasattr(model, "computed"):
         model.computed = Computed(model.d)
     model.computed.history = nn.Linear(CONTEXT_SIZE, model.d, bias=False)
@@ -513,57 +586,69 @@ def allowed(chosen, done, lo, hi, eligible, required, masker, declared=None):
 
 @torch.no_grad()
 def decision_disposition(mask, spec, hctx, counts, actions, picks):
-    """Distinguish actual nontrainable forced decisions from branching pointers.
+    """Validate every incumbent macro, then classify actual branching decisions.
 
     A single action is not necessarily a single macro. Only when every next
     ordered pick (including STOP) on the unique path is forced do we certify
-    no alternative. Fresh harvest should retain each disposition in its source
-    ledger, never count a deterministic state as a failed game or quietly omit it.
+    no alternative. Multiple legal action IDs never bypass pointer legality.
     """
     validate_specs(mask, spec, counts)
     n = len(mask)
     if (hctx.shape != (n,32) or hctx.dtype != np.int32 or actions.shape != (n,)
             or actions.dtype != np.int32 or picks.shape != (n,WIDTH) or picks.dtype != np.int32):
         raise ValueError("invalid root disposition arrays")
-    dispositions = []
     index = {act: v for v, act in enumerate(SEL_ACTIONS)}
+    selected, verbs, specs, lengths, dispositions = [], [], [], [], []
+    multiple = mask.sum(1) > 1
     for row, act in enumerate(actions):
         p = unpack_macro(int(act), picks[row])
         if not mask[row,act]:
-            raise ValueError("root incumbent outside native legal actions")
+            raise ValueError(f"root incumbent outside native legal actions at row {row}")
         v = index.get(int(act), -1)
         lo, hi, bits = spec[row,v] if v >= 0 else (0,-1,0)
         if hi < 0:
             if p:
-                raise ValueError("non-target incumbent has picks")
-            dispositions.append("action-choice" if mask[row].sum() > 1 else "deterministic-action")
+                raise ValueError(f"non-target incumbent has picks at row {row}")
+            dispositions.append("action-choice" if multiple[row] else "deterministic-action")
             continue
         if not lo <= len(p) <= hi:
-            raise ValueError("root incumbent has wrong target count")
-        # Other legal actions already establish an action-level choice; exact
-        # replay on those states still verifies their incumbent/candidates.
-        if mask[row].sum() > 1:
-            dispositions.append("action-choice")
-            continue
-        ctx = torch.from_numpy(hctx[row:row+1]).long()
-        eligible = ((torch.tensor([int(bits)])[:, None] >> torch.arange(WIDTH)) & 1).bool()
-        required = ((ctx[:, :WIDTH] >> 9) & 1).bool() & eligible
-        if v in (JOKER_SELECTOR,HAND_SELECTOR):
-            required.zero_()
-        target = 12 if v == 0 else v-21 if 21 <= v < 32 else -1
-        declared = torch.tensor([0]) if target >= 0 else None
-        masker = hs.HandMasker(ctx,torch.tensor([target]),boss=True,ctx_host=hctx[row:row+1]) if target >= 0 else None
-        chosen, done = torch.zeros((1,WIDTH),dtype=torch.bool),torch.zeros(1,dtype=torch.bool)
-        lower, upper = torch.tensor([int(lo)]),torch.tensor([int(hi)])
-        branch = False
-        for slot in (*p, WIDTH):
-            allowed_next = allowed(chosen, done, lower, upper, eligible, required, masker, declared)
-            if not allowed_next[0,slot]:
-                raise ValueError("root incumbent outside native pointer legality")
-            branch |= bool(allowed_next.sum() > 1)
-            if slot < WIDTH:
-                chosen[0,slot] = True
-        dispositions.append("pointer-choice" if branch else "deterministic-selection")
+            raise ValueError(f"root incumbent has wrong target count at row {row}")
+        dispositions.append(None)
+        selected.append(row)
+        verbs.append(v)
+        specs.append((lo,hi,bits))
+        lengths.append(len(p))
+    if not selected:
+        return dispositions
+    # One shared native-derived legality construction for all selected rows;
+    # iterate their actual ordered prefixes, even when other action IDs exist.
+    ix = np.asarray(selected,np.int64)
+    ctx = torch.from_numpy(hctx[ix]).long()
+    vi = torch.tensor(verbs)
+    lower, upper, bits = torch.tensor(specs,dtype=torch.long).T
+    eligible = ((bits[:,None] >> torch.arange(WIDTH)) & 1).bool()
+    required = ((ctx[:,:WIDTH] >> 9) & 1).bool() & eligible
+    required[(vi == JOKER_SELECTOR)|(vi == HAND_SELECTOR)] = False
+    target = torch.where(vi == 0,12,torch.where((vi >= 21)&(vi < 32),vi-21,-1))
+    declared = torch.where(target >= 0)[0]
+    masker = hs.HandMasker(ctx[declared],target[declared],boss=True,ctx_host=hctx[ix]) if len(declared) else None
+    size = len(ix)
+    chosen = torch.zeros((size,WIDTH),dtype=torch.bool)
+    done, branch = torch.zeros(size,dtype=torch.bool),torch.zeros(size,dtype=torch.bool)
+    order = torch.from_numpy(picks[ix]).long()
+    for k in range(max(lengths)+1):
+        next_mask = allowed(chosen,done,lower,upper,eligible,required,masker,declared)
+        choice = order[:,k] if k < WIDTH else torch.full((size,),-1,dtype=torch.long)
+        choice = torch.where(choice >= 0,choice,WIDTH)
+        invalid = ~next_mask.gather(1,choice[:,None])[:,0]
+        if invalid.any():
+            raise ValueError(f"root incumbent outside native pointer legality at rows {ix[invalid.numpy()].tolist()}")
+        branch |= (next_mask.sum(1) > 1) & ~done
+        card = ~done & (choice < WIDTH)
+        chosen |= F.one_hot(choice.clamp(max=WIDTH-1),WIDTH).bool() & card[:,None]
+        done |= choice == WIDTH
+    for j,row in enumerate(ix):
+        dispositions[row] = "action-choice" if multiple[row] else "pointer-choice" if branch[j] else "deterministic-selection"
     return dispositions
 
 

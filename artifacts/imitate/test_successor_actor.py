@@ -140,16 +140,26 @@ def test_bell_explicit_play_and_death_order():
         s.macros(m, out, c, legal, spec, ctx, forced=(torch.tensor([0]), pk))
 
 
+def native_receipt_fixture():
+    native = SimpleNamespace(
+        balatro_selection_limits=lambda:s.LIMITS,
+        balatro_public_context_schema=lambda:[x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
+        balatro_actor_zone_limits=lambda:s.ZONE_LIMITS,
+        balatro_hands=lambda:s.NATIVE_HAND_NAMES,
+        balatro_action_selection_map=lambda:s.NATIVE_SELECTOR_MAP,
+    )
+    actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
+    sha="a"*64
+    meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,
+              action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=5,context=s.context_schema(),
+              context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
+              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
+              relation_encoding=s.RELATION_ENCODING)
+    return native,actions,selectors,sha,meta
+
+
 def test_native_contract_and_overflow_not_loss():
-    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
-                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
-                             balatro_actor_zone_limits=lambda: s.ZONE_LIMITS)
-    actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
-    sha = "a"*64
-    receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
-                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS, precision="fp32",
-                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
-                   relation_encoding=s.RELATION_ENCODING)
+    native,actions,selectors,sha,receipt = native_receipt_fixture()
     s.validate_native(native, actions, selectors, receipt, sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
@@ -292,16 +302,7 @@ def test_masked_context_is_verified_again_at_learner_boundary():
 
 def test_same_width_reordered_segment_receipt_rejected():
     assert s.CONTEXT_SIZE == 658
-    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
-                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
-                             balatro_actor_zone_limits=lambda: s.ZONE_LIMITS)
-    actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
-    sha = "a"*64
-    meta = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
-                picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE,
-                order_proposals=s.PROPOSALS, precision="fp32",
-                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
-                   relation_encoding=s.RELATION_ENCODING)
+    native,actions,selectors,sha,meta = native_receipt_fixture()
     s.validate_native(native, actions, selectors, meta, sha)
     reordered = meta["context"][::-1]
     with pytest.raises(ValueError, match="contract"):
@@ -384,15 +385,7 @@ def test_native_actor_capacity_overflow_each_zone(zone):
 
 
 def test_native_actor_zone_descriptor_and_config_are_exact():
-    native = SimpleNamespace(balatro_selection_limits=lambda:s.LIMITS,
-                             balatro_public_context_schema=lambda:[x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
-                             balatro_actor_zone_limits=lambda:s.ZONE_LIMITS)
-    actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
-    sha="a"*64
-    meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,picks=24,flags=5,
-              context=s.context_schema(),context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
-              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
-              relation_encoding=s.RELATION_ENCODING)
+    native,actions,selectors,sha,meta = native_receipt_fixture()
     s.validate_native(native,actions,selectors,meta,sha)
     for wrong in (dict(meta,reorder_mask=True),dict(meta,obs_hide_face_down=False),
                   dict(meta,actor_zones=meta["actor_zones"][::-1]),dict(meta,relation_encoding="raw-id")):
@@ -497,3 +490,75 @@ def test_clean_unsupported_root_preserved_before_compute_and_oracle_config_rejec
             s.Buffers(core,1)
     with pytest.raises(ValueError,match="hide_face_down"):
         s.exact_options({"obs_hide_face_down":False})
+
+
+def test_full_canonical_native_table_cannot_self_attest_swapped_slots():
+    native,actions,selectors,sha,meta = native_receipt_fixture()
+    assert s.ACTION_TABLE_SHA == "3e2cbbab85cb8ffbcb58625715da3db9f69498dbe96fe58d7221925c279e8601"
+    assert tuple(actions) == s.CANONICAL_ACTIONS and tuple(selectors) == s.CANONICAL_SELECTORS
+    s.validate_native(native,actions,selectors,meta,sha)
+    # A caller-forged, internally consistent receipt is not independent proof.
+    a=actions.copy()
+    i,j = a.index("BUY_0"),a.index("BUY_1")
+    a[i],a[j]=a[j],a[i]
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,a,selectors,dict(meta,actions=a),sha)
+    a,v=actions.copy(),selectors.copy()
+    i,j=a.index("USE_CONS_0"),a.index("USE_CONS_1")
+    a[i],a[j]=a[j],a[i]
+    v[2],v[3]=v[3],v[2]
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,a,v,dict(meta,actions=a,selectors=v),sha)
+    bad=list(s.NATIVE_SELECTOR_MAP)
+    bad[71],bad[72]=(71,3),(72,2)
+    native.balatro_action_selection_map=lambda:bad
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,actions,selectors,meta,sha)
+
+
+def test_model_dispatch_must_match_native_even_with_correct_action_names(monkeypatch):
+    import antezero_sim
+    from antezero_agent.models import policy
+    groups,_=antezero_sim.balatro_obs_layout()
+    monkeypatch.setattr(policy,"ACTIONS",list(s.CANONICAL_ACTIONS))
+    monkeypatch.setattr(policy,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
+    m=policy.Policy(groups,d=8,layers=1,heads=2)
+    s.validate_model_mapping(m)
+    m.aslot[8],m.aslot[9]=m.aslot[9].clone(),m.aslot[8].clone()
+    with pytest.raises(ValueError,match="aslot dispatch"):
+        s.validate_model_mapping(m)
+    m.aslot[8],m.aslot[9]=m.aslot[9].clone(),m.aslot[8].clone()
+    m.sel_vmap[71]=3
+    with pytest.raises(ValueError,match="selector dispatch"):
+        s.validate_model_mapping(m)
+
+
+def test_multi_action_root_must_validate_complete_actual_pointer_path():
+    n=3
+    m=np.zeros((n,s.N_ACTIONS),np.uint8)
+    sp=np.tile(np.array([0,-1,0],np.int32),(n,s.N_SELECTORS,1))
+    ctx=np.zeros((n,32),np.int32)
+    ctx[:,:3]=[1024|2,1024|2,1024|4]
+    ctx[:,24:30]=[3,0,0,0,1,3]
+    # Two equal ranks exist, but the incumbent actually selects one rank2
+    # and one rank4. A separate legal DISCARD cannot excuse the wrong declaration.
+    m[0,[151,1]]=1
+    sp[0,31]=[1,3,7]
+    sp[0,1]=[1,3,7]
+    # Death and PLAY both have a locked slot1 that must be explicitly placed.
+    ctx[1:,1] |= 512
+    m[1,[71,0]]=1
+    sp[1,2]=[2,2,7]
+    sp[1,0]=[1,3,7]
+    m[2,[0,1]]=1
+    sp[2,0]=[1,3,7]
+    sp[2,1]=[0,2,5]
+    a=np.array([151,71,0],np.int32)
+    valid=np.stack([s.pad_macro(act,order) for act,order in zip(a,[[0,1],[0,1],[1]],strict=True)])
+    occupancy=zones([(3,2)]*n)
+    assert s.decision_disposition(m,sp,ctx,occupancy,a,valid)==["action-choice"]*n
+    for row,bad_order in ((0,[0,2]),(1,[0,2]),(2,[0])):
+        bad=valid.copy()
+        bad[row]=s.pad_macro(a[row],bad_order)
+        with pytest.raises(ValueError,match=f"pointer legality at rows.*{row}"):
+            s.decision_disposition(m,sp,ctx,occupancy,a,bad)
