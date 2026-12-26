@@ -32,6 +32,8 @@ NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
 WORLD_BASE = 95_000_000_000
 REJOIN_WORLDS = 2
+#: Worlds in which the model's own move must beat the blind every time for a short puzzle to be left out.
+SCOUT_WORLDS = 24
 HARVEST_THREADS = 6
 
 
@@ -127,6 +129,9 @@ def spread(own, every, packet, versions, rng):
 
 
 class Labeller(SuccessorNative):
+    #: Stop every game once the current blind is beaten: did the move win the blind, not the run.
+    short = False
+
     @torch.no_grad()
     def arms(self, model, dev, versions):
         """The model's move first, then every other legal kind of action."""
@@ -149,6 +154,11 @@ class Labeller(SuccessorNative):
             if self.redraw([(i, WORLD_BASE - 1 - w) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
                 out[i] = "hidden cards cannot be redrawn exactly"
                 continue
+            if self.short:
+                scouts = [(i, own, WORLD_BASE - 100 - w) for w in range(SCOUT_WORLDS)]
+                if all(x is None or x[0] for x in self.play_out(model, dev, scouts).values()):
+                    out[i] = "the blind is already safe"
+                    continue
             if len(others) >= self.n:
                 raise ValueError("more alternatives than lanes")
             same = self.rejoining(model, dev, i, [own, *others]) if others else set()
@@ -193,7 +203,10 @@ class Labeller(SuccessorNative):
 
     @torch.no_grad()
     def play_out(self, model, dev, tasks):
-        """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}."""
+        """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
+
+        In short puzzles, beating the current blind is what counts as won.
+        """
         results, queue, job = {}, iter(tasks), [None] * self.n
         live, blinds = np.zeros(self.n, np.uint8), np.zeros(self.n, int)
         while True:
@@ -236,14 +249,15 @@ class Labeller(SuccessorNative):
             if info["illegal"][on].any():
                 raise RuntimeError("illegal move while playing out")
             blinds[on] += info["blinds"][on]
-            finished = (info["truncated"] | info["terminated"]).astype(bool)
+            beaten = (blinds > 0) & self.short
+            finished = (info["truncated"] | info["terminated"]).astype(bool) | beaten
             for lane in on[finished[on]]:
-                if len(results) % 200 == 0:
+                if not self.short and len(results) % 200 == 0:
                     print(f"  {len(results)}/{len(tasks)}", flush=True)
                 if info["truncated"][lane]:
                     results[job[lane]] = None
-                elif info["terminated"][lane]:
-                    results[job[lane]] = [int(info["won"][lane]), int(info["ante"][lane]), int(blinds[lane]),
+                else:
+                    results[job[lane]] = [int(info["won"][lane] or beaten[lane]), int(info["ante"][lane]), int(blinds[lane]),
                                           int(info["approximate_rng_order"][lane])]
                 live[lane] = 0
 
@@ -296,6 +310,7 @@ def race(arms, rounds, play):
 def judge(model, dev, roots, args, receipt):
     """One line per decision: every tested move with its outcomes, and the winner's result in fresh worlds."""
     native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=8)
+    native.short = args.short
 
     def play(tasks):
         """Worlds are numbered per decision; the same number is the same world for every move."""
@@ -346,6 +361,7 @@ def main():
     p.add_argument("--bank", type=Path, nargs="+", help="label puzzle banks together, least covered items first")
     p.add_argument("--roots", type=int, help="stop after this many decisions instead of going on to the last")
     p.add_argument("--part", type=int, nargs=2, default=(0, 1), metavar=("K", "N"), help="only every N-th decision, from the K-th")
+    p.add_argument("--short", action="store_true", help="only decisions during a blind, judged by whether that blind is beaten")
     p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
     p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
     p.add_argument("--confirm", type=int, default=96)
@@ -366,10 +382,10 @@ def main():
     if args.bank:
         from puzzle_bank import decisions, ordered
 
-        roots = ordered(decisions(args.bank, head))
+        roots = ordered(q for q in decisions(args.bank, head) if not args.short or q["kind"] == "play")
     else:
-        roots = harvest(model, dev, args.roots or 8, args.seed_base, (1, 8))
-    head |= dict(versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
+        roots = (q for q in harvest(model, dev, args.roots or 8, args.seed_base, (1, 8)) if not args.short or q["kind"] == "play")
+    head |= dict(short=args.short, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
     def known(q):
         return q["seed"], tuple(q["fingerprint"])
 

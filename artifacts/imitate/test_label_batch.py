@@ -66,6 +66,26 @@ def test_last_hand_labels_match_the_known_answer(setup):
         native.close()
 
 
+def test_short_puzzles_end_with_the_blind(setup):
+    model, receipt, path = setup
+    roots = [r for r in lb.harvest(model, "cpu", 60, 93_300_000_000, (1, 2)) if r["kind"] == "play"]
+    native = lb.Labeller(roots, 32, receipt=receipt, model_path=path, threads=2)
+    try:
+        assert not any(v == "the blind is already safe" for v in native.arms(model, "cpu", 2).values())
+        tasks = [(i, (r["action"], tuple(r["picks"])), 1000 + w) for i, r in enumerate(roots) for w in range(8)]
+        whole = native.play_out(model, "cpu", tasks)
+        native.short = True
+        short = native.play_out(model, "cpu", tasks)
+        # Same worlds: the short game must say exactly whether the whole one got past this blind.
+        known = [t for t in tasks if whole[t] is not None]
+        assert [short[t][0] for t in known] == [int(whole[t][2] > 0) for t in known]
+        assert {short[t][0] for t in known} == {0, 1}
+        safe = {i for i, v in native.arms(model, "cpu", 2).items() if v == "the blind is already safe"}
+        assert all(short[t] is None or short[t][0] for t in tasks if t[0] in safe)
+    finally:
+        native.close()
+
+
 def test_same_plan_in_another_order_is_dropped(setup):
     model, receipt, path = setup
     roots = lb.harvest(model, "cpu", 24, 93_100_000_000, (1, 1))
