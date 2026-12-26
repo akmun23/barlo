@@ -1144,3 +1144,160 @@ def test_v3_joint_shop_pack_quota_from_reachable_source():
         ("train", "pack-decision", "tarot_pack:5:2:2:PICK_0:2"), ("train", "pack-decision", "tarot_pack:5:2:1:PICK_0:2")}
     with pytest.raises(ValueError, match="screening differs"):
         teacher.v3_screening([ep], "build", {k:v for k,v in ledger.items() if k != teacher.v3_root_key(first_pack)}, set())
+
+
+@pytest.mark.parametrize("case", ["first_pack", "directed_death"])
+def test_v3_successor_qualification_canary(case):
+    """Real isolated successor ABI only; intentionally cannot qualify full V3.
+
+    No model weights, training labels, real corpus, or production gate bypass.
+    """
+    from pathlib import Path
+
+    import antezero_sim as sim
+    import harvest_coverage as harvest
+    import nebula_loss_shop_teacher as build
+    import numpy as np
+    from successor_actor import (
+        CANONICAL_ACTIONS,
+        CANONICAL_SELECTORS,
+        LIMITS,
+        NATIVE_SELECTOR_MAP,
+        WIDTH,
+        Buffers,
+        exact_options,
+        pad_macro,
+    )
+
+    if tuple(sim.balatro_selection_limits()) != LIMITS:
+        pytest.skip("qualification canary requires isolated successor native")
+    if case == "directed_death":
+        pytest.skip("no naturally offered Death found in 32 controlled Zodiac first-shop Arcana seeds; exact successor replay fixture pending")
+    assert tuple(harvest.ACTIONS) == CANONICAL_ACTIONS and tuple(harvest.SEL_VERBS) == CANONICAL_SELECTORS
+    assert tuple(map(tuple, sim.balatro_action_selection_map())) == NATIVE_SELECTOR_MAP
+    assert harvest.V3_HARVEST_NATIVE is None
+    with pytest.raises(ValueError, match="qualified native"):
+        harvest.require_coverage_v3(journal.sha(next(Path(sim.__file__).parent.glob('*.so'))), harvest.V3_HARVEST_SEED, harvest.V3_HARVEST_GAMES)
+    opts = exact_options({**harvest.mh.options(), "record": True})
+    active = np.ones(1, np.uint8)
+    env = harvest.BalatroVecEnv(1, threads=1, **opts)
+    core = env._core
+    buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+    assert env._cards.shape == (1, WIDTH)
+    computed = Buffers(core, 1)
+    vmap = np.asarray([harvest.SEL_VERBS.index(a) if a in harvest.SEL_VERBS else -1 for a in harvest.ACTIONS])
+    names = harvest.ACTIONS
+
+    def reset(deck, seed):
+        env.set_deck(0, deck, 8)
+        core.reset_active(np.asarray([seed], np.uint64), active, *buf)
+
+    def step(action, ordered):
+        info = core.step_active(np.asarray([action], np.int32), np.asarray([pad_macro(action, ordered)], np.int32), active, *buf)
+        harvest.v3_transition_check(info, active)
+        assert not info["illegal"][0] and not info["truncated"][0]
+        return info
+
+    def controlled(deck, seed):
+        reset(deck, seed)
+        capture = harvest.CoverageV3()
+        pack = None
+        opened = False
+        for _ in range(80):
+            phase = harvest.PHASES[int(np.argmax(buf[0][0,:10]))]
+            mask, spec = buf[2][0], buf[3][0]
+            legal = np.flatnonzero(mask)
+            if phase == "blind":
+                action, ordered = names.index("SELECT_BLIND"), []
+            elif phase == "cashout":
+                action, ordered = names.index("CASH_OUT"), []
+            elif phase == "hand":
+                action = names.index("PLAY")
+                if not opened:
+                    packet = computed.rows(active, [0])
+                    choices = [k for k,m in enumerate(packet.plays[0]) if m > 0]
+                    k = max(choices, key=lambda k: (packet.values[0,k,1], packet.values[0,k,0]))
+                    ordered = [i for i in range(WIDTH) if int(packet.plays[0,k]) & (1 << i)]
+                else:
+                    ordered = [next(i for i in range(WIDTH) if int(spec[0,2]) & (1 << i))]
+            elif phase == "shop":
+                choices = [int(a) for a in legal if names[a].startswith("OPEN_")]
+                if not opened and not choices:
+                    return None
+                action = choices[0] if not opened else names.index("END_SHOP")
+                opened = True
+                ordered = []
+            elif phase.endswith("_pack"):
+                action, ordered = names.index("SKIP_PACK"), []
+            else:
+                raise AssertionError(f"unknown controlled phase {phase}")
+            assert mask[action], (phase,names[action],list(map(int,legal)))
+            capture.capture(core, buf, 0, deck, seed, action, ordered)
+            if phase.endswith("_pack") and pack is None:
+                pack = (capture.material[-1], buf[0][0].copy(), mask.copy(), spec.copy())
+            info = step(action, ordered)
+            if info["terminated"][0]:
+                if pack is None:
+                    return None
+                outcome = dict(won=bool(info["won"][0]), ante=int(info["ante"][0]), terminated=True, truncated=False)
+                roots = capture.finish(capture.legacy)
+                for r in roots:
+                    r["outcome"] = outcome
+                ep = dict(deck=deck, seed=seed, roots=roots, final_script=core.recorded_scripts([0])[0], outcome=outcome,
+                          decision_trace=capture.trace, native_steps=int(info["steps"][0]))
+                ep.update(harvest.coverage_v3_partition(ep["final_script"]))
+                return ep, pack
+        raise AssertionError("controlled canary exceeded 80 native actor decisions")
+
+    def qualify(ep, packet):
+        root, obs, mask, spec = packet
+        harvest.v3_replay_episode(env, ep)
+        for malformed in (dict(ep, roots=[]), dict(ep, roots=[r for r in ep["roots"] if r != root]), dict(ep, decision_trace=ep["decision_trace"][:-1])):
+            with pytest.raises(ValueError, match="coverage-v3"):
+                harvest.v3_replay_episode(env, malformed)
+        base, catalog, facts = build.broad_candidates(root, obs, mask, spec, vmap)
+        arms = [base]
+        for a,picks in catalog:
+            if not any(a==b and len(picks)==len(q) for b,q in arms):
+                arms.append((a,picks))
+        for a,picks in list(arms):
+            if root["public_items"].get(str(a)) == "c_death" and (a,picks[::-1]) not in arms:
+                arms.append((a,picks[::-1]))
+        for a,picks in arms:
+            reset(ep["deck"],ep["seed"])
+            for previous, ordered in ep["decision_trace"][:root["decision_index"]]:
+                step(previous, ordered)
+            assert list(map(int,core.policy_fingerprints(np.asarray([0],np.int64),*buf)[0])) == root["fingerprint"]
+            proof = dict(root)
+            harvest.v3_capture_native(proof, core, buf, 0)
+            assert proof == root
+            step(a,picks)
+        entry = dict(root=root, actions=arms, native_qualified=True, evidence=dict(visible=facts,
+                     alternatives=[dict(action=a,**d) for a,d in catalog.items()],
+                     unrepresented_legal={str(a):"outside-canary-catalog" for a,*_ in root["legal"] if not any(a==b for b,_ in catalog)}))
+        teacher.v3_catalog(entry)
+        if root["public_items"].get(str(base[0])) == "c_death":
+            bad = dict(entry, evidence=dict(entry["evidence"], alternatives=[dict(d,item="c_strength") if d["action"][0]==base[0] else d for d in entry["evidence"]["alternatives"]]))
+            with pytest.raises(ValueError, match="native public slot"):
+                teacher.v3_catalog(bad)
+        return entry
+
+    try:
+        first = controlled("b_red", 85550102)
+        assert first is not None, "controlled first shop/pack unavailable"
+        ep, pack = first
+        entry = qualify(ep,pack)
+        assert ep["role"] == "build"
+        root = entry["root"]
+        selected = {teacher.v3_root_key(root)}
+        ledger = {teacher.v3_root_key(r): ("outside-role" if not teacher.v3_role_root(ep,r) else r["disposition"] if r["disposition"].startswith("deterministic-") else "qualified" if teacher.v3_root_key(r) in selected else "quota-not-selected") for r in ep["roots"]}
+        req = sorted(map(list,teacher.v3_screening([ep],"build",ledger,selected)))
+        plan = dict(coverage_version=3, actor_schema=harvest.coverage_v3_schema(), source_role="build", stages=teacher.V3_ROLE_STAGES["build"], screening=ledger, pack_requirements=req, roots=[entry])
+        manifest = {"meta":{"actor_schema":plan["actor_schema"]}}
+        gate = teacher.validate_v3_plan(plan,manifest,raise_on_failure=False)
+        assert not gate["complete"] and gate["missing"]
+        assert not teacher.validate_v3_plan(plan,manifest,{"roots":[]},raise_on_failure=False)["complete"]
+        print(json.dumps({"first_seed":ep["seed"],"first_native_steps":ep["native_steps"],"first_roots":len(ep["roots"]),"first_preflight_arms":len(entry["actions"]),"first_forced_roots":sum(r["disposition"].startswith("deterministic-") for r in ep["roots"]),"full_quota_missing":len(gate["missing"]),"terminal_labels":0}))
+
+    finally:
+        env.close()
