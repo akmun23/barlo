@@ -16,7 +16,9 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import sqlite3
+from inspect import getfile
 from pathlib import Path
 
 import antezero_sim as sim
@@ -336,6 +338,53 @@ def validate(native, model, roots, pref, ties, controls):
     return [roots[i] for i in used], arrays, rem(pp), rem(tt), rem(cc)
 
 
+def durable_save(value, path):
+    """An interrupted write never replaces the last completed epoch."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with tmp.open("wb") as stream:
+        torch.save(value, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    tmp.replace(path)
+    sync_directory(path.parent)
+
+
+def sync_directory(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def training_identity(data, roots, pref, ties, controls, args, metadata, device):
+    # Hash actual validated arrays (including controls), ordered root identity,
+    # legal ordered arms and exact deck/seed-group partition. Counts alone
+    # cannot authorize resuming on a different batch or split.
+    h = hashlib.sha256()
+    h.update(
+        encode([(r["deck"], r["seed"], seed_group(r), split(r), r["script"], r["fingerprint"]) for r in roots]).encode()
+    )
+    h.update(encode([pref, ties, controls]).encode())
+    for arr in data:
+        arr = np.ascontiguousarray(arr)
+        h.update(encode([arr.shape, arr.dtype.str]).encode())
+        h.update(memoryview(arr).cast("B"))
+    return {
+        "version": 1,
+        "inputs": h.hexdigest(),
+        "metadata": metadata,
+        "epochs": args.epochs,
+        "lr": args.lr,
+        "device": str(device),
+        "torch": str(torch.__version__),
+        "threads": torch.get_num_threads(),
+        "precision": torch.get_float32_matmul_precision(),
+        "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else "cpu",
+        "sources": {str(Path(x).name): sha(Path(x)) for x in (__file__, getfile(logps), getfile(load_policy))},
+    }
+
+
 def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
@@ -426,7 +475,28 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
 
     base_val = metrics("val")
     best = None
-    for epoch in range(args.epochs):
+    first_epoch = 0
+    resume_path = args.out.with_suffix(args.out.suffix + ".resume") if save else None
+    identity = training_identity(data, roots, pref, ties, controls, args, metadata, device) if save else None
+    if resume_path is not None and resume_path.is_file():
+        saved = torch.load(resume_path, map_location="cpu", weights_only=True)
+        if saved.get("identity") != identity:
+            raise ValueError(f"training resume identity mismatch: {resume_path}")
+        first_epoch = saved["completed_epochs"]
+        if not 0 < first_epoch <= args.epochs:
+            raise ValueError("invalid completed epoch in training resume")
+        # Actor baseline/reference tensors above are always rebuilt from the
+        # original checkpoint, not from the resumed student.
+        model.load_state_dict(saved["current_state"], strict=True)
+        opt.load_state_dict(saved["optimizer"])
+        best, base_val = saved["best"], saved["baseline_validation"]
+        rng.bit_generator.state = saved["numpy_rng"]
+        torch.set_rng_state(saved["torch_rng"])
+        if device.type == "cuda":
+            torch.cuda.set_rng_state(saved["cuda_rng"], device)
+        print(json.dumps({"resumed_epochs": first_epoch, "epochs": args.epochs}), flush=True)
+        del saved
+    for epoch in range(first_epoch, args.epochs):
         chosen = np.array([rng.choice(v, p=weights[v] / weights[v].sum()) for v in bygroup.values()])
         for q in np.array_split(rng.permutation(chosen), max(1, (len(chosen) + 15) // 16)):
             c = rng.choice(ctl, size=min(32, len(ctl)), replace=False)
@@ -448,7 +518,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
         if best is None or quality > best[0]:
             best = (
-                quality,
+                float(quality),
                 {
                     k: v.detach().cpu().clone()
                     for k, v in model.state_dict().items()
@@ -456,6 +526,21 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 },
                 epoch + 1,
                 val,
+            )
+        if resume_path is not None:
+            durable_save(
+                {
+                    "identity": identity,
+                    "completed_epochs": epoch + 1,
+                    "current_state": model.state_dict(),
+                    "optimizer": opt.state_dict(),
+                    "best": best,
+                    "baseline_validation": base_val,
+                    "numpy_rng": rng.bit_generator.state,
+                    "torch_rng": torch.get_rng_state(),
+                    "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+                },
+                resume_path,
             )
     # Test was never inspected during epoch selection.
     current = model.state_dict()
@@ -488,9 +573,13 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         "not_promoted": True,
         "requires_independent_fresh_gold_eval": True,
     }
-    tmp = args.out.with_suffix(".tmp")
-    torch.save(ck, tmp)
-    tmp.replace(args.out)
+    durable_save(ck, args.out)
+    # Partial states have no `model` or config fields and are not loadable as
+    # policy checkpoints. Remove resume state only after the final artifact
+    # and its directory entry are durable.
+    if resume_path is not None:
+        resume_path.unlink()
+        sync_directory(resume_path.parent)
     print(json.dumps(ck["distill"]), flush=True)
 
 
