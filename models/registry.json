@@ -46,7 +46,8 @@
       },
       "benchmarks": {
         "deck": "green",
-        "gold_win_rate": 0.370625
+        "gold_win_rate": 0.370625,
+        "white_win_rate": 0.9666666666666667
       }
     },
     "barlo-blue": {
@@ -93,7 +94,8 @@
       },
       "benchmarks": {
         "deck": "blue",
-        "gold_win_rate": 0.544
+        "gold_win_rate": 0.544,
+        "white_win_rate": 1.0
       }
     },
     "barlo-general": {
@@ -137,6 +139,8 @@
         "optional_features": []
       },
       "benchmarks": {
+        "gold_win_rate": 0.3582666666666667,
+        "white_win_rate": 0.9377777777777777,
         "gold_by_deck": {
           "red": 0.35,
           "blue": 0.544,
@@ -153,6 +157,23 @@
           "anaglyph": 0.367,
           "plasma": 0.204,
           "erratic": 0.304
+        },
+        "white_by_deck": {
+          "abandoned": 1.0,
+          "anaglyph": 0.9333333333333333,
+          "black": 0.8666666666666667,
+          "blue": 1.0,
+          "checkered": 0.9666666666666667,
+          "erratic": 0.9,
+          "ghost": 0.9,
+          "green": 0.9333333333333333,
+          "magic": 0.9333333333333333,
+          "nebula": 0.8666666666666667,
+          "painted": 0.9666666666666667,
+          "plasma": 0.9666666666666667,
+          "red": 0.9333333333333333,
+          "yellow": 0.9666666666666667,
+          "zodiac": 0.9333333333333333
         }
       }
     },
@@ -295,7 +316,10 @@
       "author_url": "https://huggingface.co/happyPydog/AnteZero-16M",
       "source_url": "https://huggingface.co/happyPydog/AnteZero-16M",
       "license": "Not specified by original author; upstream AnteZero is MIT",
-      "attribution": "AnteZero-16M by happyPydog (https://huggingface.co/happyPydog/AnteZero-16M). Independently trained reproduction of AnteZero Large; simulator, observation/action layout and policy architecture from namecallfilter/antezero (MIT, commit 4475dadcdebca50653143f1a6d8185f82c69ddc3). Safetensors export is a format conversion of the original weights."
+      "attribution": "AnteZero-16M by happyPydog (https://huggingface.co/happyPydog/AnteZero-16M). Independently trained reproduction of AnteZero Large; simulator, observation/action layout and policy architecture from namecallfilter/antezero (MIT, commit 4475dadcdebca50653143f1a6d8185f82c69ddc3). Safetensors export is a format conversion of the original weights.",
+      "benchmarks": {
+        "gold_win_rate": 0.44993882646691635
+      }
     }
   }
 }

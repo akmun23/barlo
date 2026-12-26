@@ -114,7 +114,9 @@ Entries that clients can download include, in addition to the `.pt` metadata:
 - `format` (`barlo-safetensors-v1`, `barlo-safetensors-v2` for
   config-driven policy v2 / HL-Gauss value heads, or unreleased
   `barlo-safetensors-v3` for hand reorder)
-- optional generic `benchmarks` metadata for the client's model info panel
+- optional generic `benchmarks` metadata for the client's model info panel:
+  `gold_win_rate`/`white_win_rate` overall and/or `gold_by_deck`/`white_by_deck`
+  per-deck maps (missing values are shown as "no data")
 - `min_client_version`
 - optional provenance fields for community models: `author`, `author_url`,
   `source_url`, `license`, `attribution`
