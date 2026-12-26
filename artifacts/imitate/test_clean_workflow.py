@@ -666,9 +666,10 @@ def test_final_v19_pin_and_both_patch_receipts(monkeypatch):
 
     final = journal.V19_CANDIDATE
     assert final.native == "dd2757a1bf6eb6809ce559ea66392c68ee98f71289b110dd4a303d1c155a1844"
-    assert journal.known_clean_native(journal.RETIRED_V19_NATIVE)
-    with pytest.raises(ValueError, match="retired or unqualified"):
-        journal.require_clean_native(journal.RETIRED_V19_NATIVE)
+    for retired in (journal.RETIRED_V19_NATIVE, journal.RETIRED_V20_NATIVE, final.native):
+        assert journal.known_clean_native(retired)
+        with pytest.raises(ValueError, match="retired or unqualified"):
+            journal.require_clean_native(retired)
     # Model the future explicit activation without changing any registry source.
     monkeypatch.setattr(journal, "SELECTED_CLEAN", replace(final, qualified=True))
     patches = {

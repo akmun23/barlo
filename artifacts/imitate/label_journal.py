@@ -89,6 +89,8 @@ CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b73
 V19_SOURCE_PATCH_SHA = "58a91a99223259c305e3612924b0361a014a651257282599ed14fdfbab809893"
 # The preliminary V19 lacked the verified final public Oracle normalization.
 RETIRED_V19_NATIVE = "36e67d5876488134c7c1df4f12916eb6c23935e30ee8f6fc30daf9ceb51a1db4"
+# V20 was never activated and shares the hidden per-copy history defect.
+RETIRED_V20_NATIVE = "986471b321cb6d4c3e41f22a824664b82b2bcfd54adbafd9d29f5d0e3d2fd33b"
 CLEAN_NATIVE = SELECTED_CLEAN.native
 CLEAN_STEM = SELECTED_CLEAN.stem
 CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
@@ -96,7 +98,7 @@ CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 
 def known_clean_native(native):
-    return native == RETIRED_V19_NATIVE or any(native == generation.native for generation in CLEAN_GENERATIONS)
+    return native in (RETIRED_V19_NATIVE, RETIRED_V20_NATIVE) or any(native == generation.native for generation in CLEAN_GENERATIONS)
 
 
 def require_clean_native(native):
