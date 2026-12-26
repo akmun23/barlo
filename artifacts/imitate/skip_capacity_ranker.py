@@ -22,6 +22,7 @@ from computed import greedy, load_policy
 from opus_strategic_ranker import (
     ANTE,
     BLIND_SELECT,
+    ON_DECK,
     advantage,
     fit,
     load_records,
@@ -48,9 +49,37 @@ BUDGET_NAMES = [
 EXTRA_NAMES = ["capacity " + x for x in BUDGET_NAMES]
 EXTRA_NAMES += ["skip capacity " + x for x in BUDGET_NAMES]
 EXTRA_NAMES += ["skip capacity " + x + " * ante" for x in BUDGET_NAMES[:6]]
+HANDS = (
+    "flush-five",
+    "flush-house",
+    "five-kind",
+    "straight-flush",
+    "four-kind",
+    "full-house",
+    "flush",
+    "straight",
+    "three-kind",
+    "two-pair",
+    "pair",
+    "high-card",
+)
+TAG_NAMES = ["offered orbital " + h for h in HANDS]
+TAG_NAMES += [f"active tag {i}" for i in range(24)]
+TAG_NAMES += [f"triggered tag {i}" for i in range(24)]
+TAG_NAMES += [f"{state} orbital {h}" for state in ("active", "triggered") for h in HANDS]
 
 
-def features(obs, comp, logs, deck, actions, capacity):
+def tag_columns(obs, actions, tags):
+    tags = np.asarray(tags, dtype=np.float64)
+    if tags.shape != (len(actions), 96) or not np.isfinite(tags).all():
+        raise ValueError("invalid public tag context")
+    # Use the actual target of the currently offered tag, not a future Orbital.
+    blind = obs[:, ON_DECK].astype(int) - 1
+    orbital = np.where((blind == 0)[:, None], tags[:, :12], np.where((blind == 1)[:, None], tags[:, 12:24], 0))
+    return np.column_stack((orbital, np.log1p(tags[:, 24:]))) * (actions == SKIP)[:, None]
+
+
+def features(obs, comp, logs, deck, actions, capacity, tags=None):
     cap = np.asarray(capacity, dtype=np.float64).copy()
     if cap.shape != (len(actions), 9) or not np.isfinite(cap).all():
         raise ValueError("invalid capacity shape")
@@ -58,6 +87,8 @@ def features(obs, comp, logs, deck, actions, capacity):
     cap[:, 6:] /= 5
     skip = (actions == SKIP)[:, None]
     extra = np.column_stack((cap, cap * skip, cap[:, :6] * skip * obs[:, ANTE, None] / 8))
+    if tags is not None:
+        extra = np.column_stack((extra, tag_columns(obs, actions, tags)))
     return np.column_stack((phi(obs, comp[1], comp[0], logs, deck, actions), extra))
 
 
@@ -81,6 +112,8 @@ def extract(args):
         raise RuntimeError("no actual paired skip roots")
     roots = [r["root"] for _, r in records]
     native = Native(roots, args.slots)
+    with_tags = hasattr(native.core, "tag_contexts")
+    result_stem = "skip_tag_capacity" if with_tags else "skip_capacity"
     wheel = next(Path(__import__("antezero_sim").__file__).parent.glob("*.so"))
     version = hashlib.sha256(wheel.read_bytes()).hexdigest()
     database = sqlite3.connect(BASE / "skip_capacity_features.sqlite3")
@@ -118,6 +151,7 @@ def extract(args):
             if not cache:
                 continue
             at = np.array(list(cache))
+            tags = np.asarray(native.core.tag_contexts(on[at].tolist())) if with_tags else None
             logs = policy_logp(
                 model, torch.device("cpu"), *(z[at] for z in (obs, sel, mask, ctx)), [z[at] for z in comp]
             )
@@ -136,7 +170,15 @@ def extract(args):
                 ix = np.repeat(k, 2)
                 deck = np.repeat(DECKS.index(roots[j]["deck"]), 2)
                 xs.append(
-                    features(obs[ix], [z[ix] for z in comp], logs[np.repeat(n, 2)], deck, np.asarray(actions), val)
+                    features(
+                        obs[ix],
+                        [z[ix] for z in comp],
+                        logs[np.repeat(n, 2)],
+                        deck,
+                        np.asarray(actions),
+                        val,
+                        None if tags is None else tags[np.repeat(n, 2)],
+                    )
                 )
                 counts.append(tables(row)[[row["actions"].index(a) for a in actions]])
                 acts.extend(actions)
@@ -160,7 +202,7 @@ def extract(args):
         raise RuntimeError("no valid public capacity estimates")
     data = dict(
         x=np.concatenate(xs).astype(np.float32),
-        names=np.array(names() + EXTRA_NAMES),
+        names=np.array(names() + EXTRA_NAMES + (TAG_NAMES if with_tags else [])),
         root=np.repeat(np.arange(len(selected)), 2),
         action=np.array(acts),
         counts=np.concatenate(counts),
@@ -171,18 +213,19 @@ def extract(args):
         source=np.array([records[j][0] for j in selected]),
         capacity=np.asarray(capacities),
     )
-    np.savez_compressed(BASE / "skip_capacity_features.npz", **data)
+    np.savez_compressed(BASE / f"{result_stem}_features.npz", **data)
     ranker, report = fit(data)
     ck = {**ranker, "report": json.loads(json.dumps(report)), "worlds": args.worlds}
-    torch.save(ck, BASE / "skip_capacity_ranker.pt")
-    (BASE / "skip_capacity_ranker.json").write_text(json.dumps(report, indent=1))
+    torch.save(ck, BASE / f"{result_stem}_ranker.pt")
+    (BASE / f"{result_stem}_ranker.json").write_text(json.dumps(report, indent=1))
     print(json.dumps(report), flush=True)
 
 
 class SkipCapacityRanker:
     def __init__(self, path, inner=None):
         ck = torch.load(path, map_location="cpu", weights_only=True)
-        if ck["names"] != names() + EXTRA_NAMES:
+        self.with_tags = ck["names"] == names() + EXTRA_NAMES + TAG_NAMES
+        if not self.with_tags and ck["names"] != names() + EXTRA_NAMES:
             raise ValueError("wrong skip capacity features")
         self.beta, self.inverse = ck["beta"].numpy(), ck["inverse"].numpy()
         self.slope, self.scale, self.caution, self.enabled, self.worlds = (
@@ -192,6 +235,8 @@ class SkipCapacityRanker:
         self.changed = self.eligible = 0
 
     def native_context(self, core, lanes):
+        if self.with_tags and not hasattr(core, "tag_contexts"):
+            raise ValueError("tag-capacity ranker requires native public tag context")
         self.core, self.lanes = core, np.asarray(lanes)
 
     @torch.no_grad()
@@ -213,6 +258,7 @@ class SkipCapacityRanker:
         values = np.asarray(
             self.core.budget_previews(self.lanes[at].tolist(), [[["select"], ["skip"]] for _ in at], self.worlds)
         )
+        tags = np.asarray(self.core.tag_contexts(self.lanes[at].tolist())) if self.with_tags else None
         logs = policy_logp(model, dev, *(z[at] for z in (obs, sel, mask, ctx)), [z[at] for z in comp])
         for k, j in enumerate(at):
             if not (values[k, :, 0] == 1).all():
@@ -222,7 +268,15 @@ class SkipCapacityRanker:
             actions = np.array([base, SKIP if base == SELECT else SELECT])
             val = values[k] if base == SELECT else values[k, ::-1]
             ix = np.repeat(j, 2)
-            x = features(obs[ix], [z[ix] for z in comp], logs[np.repeat(k, 2)], np.repeat(decks[j], 2), actions, val)
+            x = features(
+                obs[ix],
+                [z[ix] for z in comp],
+                logs[np.repeat(k, 2)],
+                np.repeat(decks[j], 2),
+                actions,
+                val,
+                None if tags is None else tags[np.repeat(k, 2)],
+            )
             best = pick(*advantage(x, 0, self.beta, self.inverse, self.slope, self.scale), self.caution)
             if best:
                 a[j] = actions[best]
@@ -233,7 +287,9 @@ class SkipCapacityRanker:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--sources", nargs="+", default=["strategic_pairs", "early_strategic_teacher", "strategic_value_teacher"]
+        "--sources",
+        nargs="+",
+        default=["strategic_pairs", "early_strategic_teacher", "strategic_value_teacher", "skip_terminal_teacher"],
     )
     parser.add_argument("--worlds", type=int, default=8)
     parser.add_argument("--slots", type=int, default=16)

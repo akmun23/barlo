@@ -276,12 +276,40 @@ def tally(base, arm):
 
 
 def tables(record):
-    """(arms, 2 stages, 4) counts. Stage 0 has every candidate; stage 1 those graded again in new worlds."""
-    actions, out = record["actions"], np.zeros((len(record["actions"]), 2, 4), np.int64)
-    for a, runs in enumerate(record["discovery"]):
-        out[a, 0] = tally(record["discovery"][0], runs)
-    for a, runs in zip(record.get("confirmation_actions", ()), record.get("confirmation", ()), strict=True):
-        out[actions.index(a), 1] = tally(record["confirmation"][0], runs)
+    """Common-world counts including uncertainty-raced discovery blocks.
+
+    Slot 0: discovery seen by every arm. Slot 1: independent confirmation.
+    Slots 2..4: the extra 8/16/32-world racing blocks, only for surviving
+    arms. Never compare unequal pools of worlds or silently discard the
+    extra experiments. Validation/confirmation remain independent.
+    """
+    actions = record["actions"]
+    out = np.zeros((len(actions), 5, 4), np.int64)
+    discovery = record["discovery"]
+    if isinstance(discovery, dict):
+        runs = [discovery[str(a)] for a in actions]
+        if len(runs[0]) not in (8, 16, 32, 64):
+            raise ValueError("unrecognized adaptive discovery block boundaries")
+        if any(len(r) not in (8, 16, 32, 64) or len(r) > len(runs[0]) for r in runs):
+            raise ValueError("adaptive arms must contain complete shared blocks")
+        for stage, lo, hi in ((0, 0, 8), (2, 8, 16), (3, 16, 32), (4, 32, 64)):
+            if len(runs[0]) >= hi:
+                for j, r in enumerate(runs):
+                    if len(r) >= hi:
+                        out[j, stage] = tally(runs[0][lo:hi], r[lo:hi])
+    else:
+        if len(discovery) != len(actions) or any(len(r) != len(discovery[0]) for r in discovery):
+            raise ValueError("discovery arms must share identical world counts")
+        for j, r in enumerate(discovery):
+            out[j, 0] = tally(discovery[0], r)
+    confirmation_actions = record.get("confirmation_actions", ())
+    confirmation = record.get("confirmation", ())
+    if confirmation and (not confirmation_actions or confirmation_actions[0] != actions[0]):
+        raise ValueError("independent confirmation must retain the incumbent")
+    for a, runs in zip(confirmation_actions, confirmation, strict=True):
+        if len(runs) != len(confirmation[0]):
+            raise ValueError("confirmation arms must share identical world counts")
+        out[actions.index(a), 1] = tally(confirmation[0], runs)
     return out
 
 
@@ -363,7 +391,7 @@ def moments(d, groups):
     p = d["x"].shape[1]
     gram, cross = np.zeros((groups.max() + 1, p, p)), np.zeros((groups.max() + 1, p))
     for i, arms in enumerate(arms_of(d)):
-        for stage in (0, 1):
+        for stage in range(d["counts"].shape[1]):
             wins, n = d["counts"][arms, stage, :2].T
             on = n > 0
             if on.sum() < 2:

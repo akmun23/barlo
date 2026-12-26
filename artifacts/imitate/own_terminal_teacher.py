@@ -168,6 +168,8 @@ class Native:
                         act[on], picks[on] = greedy([model], dev, *(a[on] for a in self.buf), comp)
                     else:
                         decks = [DECKS.index(self.rows[batch[j][0]]["deck"]) for j in on]
+                        if hasattr(self.ranker, "native_context"):
+                            self.ranker.native_context(self.core, on)
                         act[on], picks[on] = self.ranker.act(model, dev, *(a[on] for a in self.buf), comp, decks)
                 info = self.core.step_active(act, picks, active, *self.buf)
                 bad = on[info["illegal"][on].astype(bool)]

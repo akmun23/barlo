@@ -245,3 +245,25 @@ def test_a_trained_file_loads_and_plays(tmp_path, monkeypatch):
     sr.train(SimpleNamespace(features=features, out=out, threads=1))
     assert json.loads(out.with_suffix(".json").read_text())["roots"]["test"] > 0
     play(sr.StrategicRanker(out, Inner()), monkeypatch)
+
+
+def test_adaptive_world_blocks_preserve_extra_comparisons_and_independent_confirmation():
+    win, loss = [True, 9], [False, 5]
+    t = sr.tables(
+        dict(
+            actions=[6, 7, 8],
+            discovery={"6": [loss] * 64, "7": [win] * 16, "8": [loss] * 8},
+            confirmation_actions=[6, 8],
+            confirmation=[[win] * 24, [loss] * 24],
+        )
+    )
+    assert t.shape == (3, 5, 4)
+    assert t[1, 0].tolist() == [8, 8, 8, 0]
+    assert t[1, 2].tolist() == [8, 8, 8, 0]
+    assert not t[1, 3:].any() and not t[2, 2:].any()
+    assert t[2, 1].tolist() == [0, 24, 0, 24]
+    d = dict(x=np.array([[0.0], [1.0], [-1.0]]), root=np.array([0, 0, 0]), counts=t, seed=np.array([1]))
+    _, cross = sr.moments(d, np.array([0]))
+    assert cross[0, 0] > 0
+    with pytest.raises(ValueError):
+        sr.tables(dict(actions=[6, 7], discovery={"6": [loss] * 8, "7": [win] * 5}))

@@ -61,6 +61,8 @@ def games(model, todo, dev, slots=448, threads=8, ranker=None, dual_sort=False):
             act[on], picks[on] = greedy([model], dev, *(z[on] for z in buf), comp)
         else:
             decks = [DECKS.index(todo[int(game[i])][0]) for i in on]
+            if hasattr(ranker, "native_context"):
+                ranker.native_context(core, on)
             act[on], picks[on] = ranker.act(model, dev, *(z[on] for z in buf), comp, decks)
         info = core.step_active(act, picks, live, *buf)
         if info["illegal"][on].any():
