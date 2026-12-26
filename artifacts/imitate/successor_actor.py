@@ -27,7 +27,7 @@ from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-public-context-v5"
+VERSION = "research-full-order-public-context-v6"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
@@ -367,7 +367,7 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
     if not all(hasattr(native,name) for name in ("balatro_action_names","balatro_action_selection_map")):
         raise ValueError("successor native selection map export missing")
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
-                    actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=5,
+                    actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=6,
                     context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
                     actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
                     relation_encoding=RELATION_ENCODING)
@@ -429,9 +429,11 @@ def validate_specs(mask, spec, counts):
 
 
 def transition_flags(flags, active):
-    if flags.shape != (len(active), 5) or flags.dtype != np.uint8 or (flags > 1).any():
+    if flags.shape != (len(active), 6) or flags.dtype != np.uint8 or (flags > 1).any():
         raise ValueError("successor transition flags mismatch")
     live = flags[np.asarray(active, bool)]
+    if live[:, 5].any():
+        raise ValueError("unsupported public evidence on transition: invalid cohort, never game loss")
     if live[:, 4].any():
         raise ValueError("public representation overflow: invalid cohort, never game loss")
     if live[:, 0].any() or (live[:, 1] & live[:, 2]).any() or (live[:, 3] & ~live[:, 1] & 1).any():
@@ -832,9 +834,15 @@ def step_active(core, actions, picks, active, buffers, flags):
         raise ValueError("successor transition macro shape mismatch")
     for row in np.flatnonzero(active):
         unpack_macro(int(actions[row]), picks[row])
-    if active.dtype != np.uint8 or (active > 1).any() or flags.shape != (len(active),5) or flags.dtype != np.uint8:
+    if active.dtype != np.uint8 or (active > 1).any() or flags.shape != (len(active),6) or flags.dtype != np.uint8:
         raise ValueError("invalid successor transition buffers")
     core.step_active_flags(actions, picks, active, *buffers, flags)
+    unknown = np.flatnonzero(active & flags[:, 5])
+    if len(unknown):
+        errors = core.hypothetical_sort_errors(unknown.tolist())
+        if errors != [True] * len(unknown):
+            raise ValueError("unsupported native evidence flag disagrees with diagnostics")
+        raise ValueError(f"unsupported public evidence on transition: lanes {unknown.tolist()}, invalid cohort")
     overflow = np.flatnonzero(active & flags[:, 4])
     if len(overflow):
         validate_zone_counts(core.actor_zone_counts(overflow.tolist()), len(overflow), overflow)

@@ -31,7 +31,7 @@ def actor_canary(expected_sha):
     nn.init.zeros_(model.computed.history.weight)
     model.computed.successor_order = s.OrderAdapter()
     receipt = dict(version=s.VERSION, native=sha, limits=[5,20,24], actions=list(s.CANONICAL_ACTIONS),
-                   selectors=list(s.CANONICAL_SELECTORS), action_table_sha=s.ACTION_TABLE_SHA, picks=24, flags=5,
+                   selectors=list(s.CANONICAL_SELECTORS), action_table_sha=s.ACTION_TABLE_SHA, picks=24, flags=6,
                    context=s.context_schema(), context_columns=658, order_proposals=s.PROPOSALS, precision='fp32',
                    actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
                    relation_encoding=s.RELATION_ENCODING)
@@ -67,7 +67,7 @@ def actor_canary(expected_sha):
     assert s.decision_disposition(mask,spec,hctx,packet.zone_counts,forced_a,forced_p) == ['action-choice']
     off,rows,cols = model.g['hand']
     before = obs[:,off:off+rows*cols].reshape(rows,cols)[:size,1:8].copy()
-    flags = np.zeros((1,5),np.uint8)
+    flags = np.zeros((1,6),np.uint8)
     s.step_active(core,forced_a,forced_p,live,data,flags)
     assert not flags.any()
     after = obs[:,off:off+rows*cols].reshape(rows,cols)[:size,1:8]

@@ -152,7 +152,7 @@ def native_receipt_fixture():
     actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
     sha="a"*64
     meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,
-              action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=5,context=s.context_schema(),
+              action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=6,context=s.context_schema(),
               context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
               actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
               relation_encoding=s.RELATION_ENCODING)
@@ -166,7 +166,7 @@ def test_native_contract_and_overflow_not_loss():
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
     with pytest.raises(s.CapacityOverflow, match="hand=25 > 24"):
         packet([(25, 2)])
-    flags = np.array([[0, 0, 1, 0, 1]], np.uint8)
+    flags = np.array([[0, 0, 1, 0, 1, 0]], np.uint8)
     with pytest.raises(ValueError, match="overflow"):
         s.transition_flags(flags, [True])
     with pytest.raises(ValueError, match="width"):
@@ -364,7 +364,7 @@ def test_full_spec_and_cashout_native_actor_contract():
     spec[1,20]=[5,5,31]
     with pytest.raises(ValueError,match="order"):
         s.validate_specs(mask,spec,zones([(0,2),(8,7)]))
-    flags=np.array([[1,0,0,0,0]],np.uint8)
+    flags=np.array([[1,0,0,0,0,0]],np.uint8)
     with pytest.raises(ValueError,match="illegal"):
         s.transition_flags(flags,[1])
 
@@ -567,3 +567,58 @@ def test_multi_action_root_must_validate_complete_actual_pointer_path():
         bad[row]=s.pad_macro(a[row],bad_order)
         with pytest.raises(ValueError,match=f"pointer legality at rows.*{row}"):
             s.decision_disposition(m,sp,ctx,occupancy,a,bad)
+
+
+def test_terminal_unsupported_evidence_invalidates_entire_batch():
+    flags=np.array([[0,1,0,1,0,0],[0,0,1,0,0,1]],np.uint8)
+    with pytest.raises(ValueError,match="unsupported public evidence"):
+        s.transition_flags(flags,np.ones(2,np.uint8))
+    with pytest.raises(ValueError,match="flags mismatch"):
+        s.transition_flags(flags[:,:5],np.ones(2,np.uint8))
+    np.testing.assert_array_equal(s.transition_flags(flags,np.array([1,0],np.uint8))[0],[0,1,0,1])
+
+
+def test_successor_reader_exact_ordered_arms_and_evidence(monkeypatch):
+    import hashlib
+
+    import harvest_coverage as hc
+    import own_unified_preferences as trainer
+
+    monkeypatch.setattr(hc,"ACTIONS",list(s.CANONICAL_ACTIONS))
+    monkeypatch.setattr(hc,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
+    arms=[(s.JOKER_ACTION,tuple(reversed(range(7)))),(s.HAND_ACTION,tuple(range(8)))]
+    a,p=trainer.successor_arm_arrays(arms)
+    assert p.shape==(2,24) and p[0,:7].tolist()==list(reversed(range(7)))
+    assert p[1,:8].tolist()==list(range(8)) and (p[1,8:]==-1).all()
+    for bad in ((s.JOKER_ACTION,(*range(7),-1)),(s.HAND_ACTION,[0]*8),(0,range(7)),(True,[])):
+        with pytest.raises(ValueError):
+            trainer.successor_arm_arrays([bad])
+    mask=np.zeros((2,153),np.uint8)
+    spec=np.tile(np.array([0,-1,0],np.int32),(2,33,1))
+    for i,(_,sel,n) in enumerate(((s.JOKER_ACTION,20,7),(s.HAND_ACTION,32,8))):
+        mask[i,a[i]]=1
+        spec[i,sel]=[n,n,(1<<n)-1]
+    ctx=np.zeros((2,32),np.int32)
+    c=packet([(8,7),(8,7)])
+    b=(np.zeros((2,8282),np.float32),np.zeros((2,44),np.float32),mask,spec,ctx)
+    for i in range(2):
+        root=dict(action=int(a[i]),picks=list(arms[i][1]),legal=hc.coverage_v3_legal(mask[i],spec[i]),
+                  hctx=ctx[i].tolist(),zone_counts=c.zone_counts[i].tolist(),disposition="pointer-choice",
+                  public_context_sha=hashlib.sha256(c.history[i:i+1].tobytes()).hexdigest())
+        trainer.successor_root_evidence(root,b,c,i)
+        with pytest.raises(ValueError):
+            trainer.successor_root_evidence(dict(root,picks=root["picks"][:-1]),b,c,i)
+        with pytest.raises(ValueError,match="evidence differs"):
+            trainer.successor_root_evidence(dict(root,public_context_sha="0"*64),b,c,i)
+    # The forced learner receives the order untouched (not a sorted set).
+    _,_,_,_,receipt=native_receipt_fixture()
+    data=trainer.SuccessorRows(b,c,receipt)
+    expected=torch.tensor([-2.,-3.])
+    def actor(*args,forced=None):
+        ap,pp=forced
+        assert torch.equal(ap,torch.from_numpy(a).long()) and torch.equal(pp,torch.from_numpy(p).long())
+        return ap,pp,expected,None,None
+    monkeypatch.setattr(s,"actor",actor)
+    assert torch.equal(trainer.successor_logps(None,"cpu",data,np.arange(2),arms),expected)
+    with pytest.raises(ValueError,match="not exact"):
+        trainer.successor_logps(None,"cpu",trainer.SuccessorRows(b,c,dict(receipt,picks=5)),np.arange(2),arms)

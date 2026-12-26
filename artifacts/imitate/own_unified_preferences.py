@@ -19,6 +19,7 @@ import json
 import math
 import os
 import sqlite3
+from dataclasses import dataclass
 from inspect import getfile
 from pathlib import Path
 
@@ -608,6 +609,10 @@ def load(stems, proof, audit, uncertainty=False, survival=False):
 
 
 def validate(native, model, roots, pref, ties, controls):
+    # Historical five-slot validation is NOT a fallback for successor data.
+    from own_terminal_teacher import SuccessorNative
+    if isinstance(native, SuccessorNative) or len(model.actions) != 152:
+        raise ValueError("historical reader cannot accept successor action contract")
     arms = collections.defaultdict(set)
     for i, a, b, *_ in [*pref, *ties]:
         arms[i].update((a, b))
@@ -668,6 +673,122 @@ def validate(native, model, roots, pref, ties, controls):
         flush=True,
     )
     return [roots[i] for i in used], arrays, rem(pp), rem(tt), rem(cc)
+
+
+
+@dataclass(frozen=True)
+class SuccessorRows:
+    """Replay-proven public inputs, separate from historical five-slot tensors."""
+    native_inputs: tuple
+    packet: object
+    receipt: dict
+
+    def at(self, ids):
+        from successor_actor import Packet
+
+        return (*[v[ids] for v in self.native_inputs], Packet(*(v[ids] for v in self.packet.arrays())))
+
+
+def successor_arm_arrays(arms):
+    """Strict ordered IDs, no declared-hand aliasing or set-equivalent labels."""
+    from successor_actor import pad_macro
+
+    if not arms:
+        raise ValueError("empty successor arm batch")
+    actions, picks = [], []
+    for a, p in arms:
+        if type(a) is not int:
+            raise ValueError("successor action must be an exact integer")
+        actions.append(a)
+        picks.append(pad_macro(a, p))
+    return np.asarray(actions, np.int32), np.stack(picks)
+
+
+def successor_root_evidence(root, native_inputs, packet, row):
+    """Full exact stored actor and ordered incumbent legality; no skipped roots."""
+    from harvest_coverage import coverage_v3_legal
+    from successor_actor import decision_disposition
+
+    _, _, mask, spec, hctx = native_inputs
+    a, p = successor_arm_arrays([(root["action"], root["picks"])])
+    counts = packet.zone_counts[row:row+1]
+    actual = decision_disposition(mask[row:row+1],spec[row:row+1],hctx[row:row+1],counts,a,p)[0]
+    if (coverage_v3_legal(mask[row],spec[row]) != root["legal"] or hctx[row].tolist() != root["hctx"]
+            or counts[0].tolist() != root["zone_counts"] or actual != root["disposition"]
+            or hashlib.sha256(packet.history[row:row+1].tobytes()).hexdigest() != root["public_context_sha"]):
+        raise ValueError("successor root ordered public evidence differs")
+
+
+def validate_successor(native, model, roots, pref, ties, controls, receipt):
+    """Dormant exact reader for independently journal-qualified V3 rows only.
+
+    This is not a loader for reports. Source/terminal receipt verification must
+    precede it. No historical fallbacks, dropped invalid roots or label rewrites.
+    The generation gate remains disabled until independent full qualification.
+    """
+    from harvest_coverage import require_v3_actor_contract
+    from own_terminal_teacher import SuccessorNative
+    from successor_actor import Packet, validate_model_mapping, validate_native
+
+    require_v3_actor_contract()
+    if not isinstance(native,SuccessorNative) or native.receipt != receipt or native.rows != roots:
+        raise ValueError("successor replay reader requires exact native generation/receipt")
+    wheel = next(Path(sim.__file__).parent.glob("*.so"))
+    validate_native(sim,model.actions,model.sel_verbs,receipt,sha(wheel))
+    validate_model_mapping(model)
+    arms = collections.defaultdict(set)
+    for i, a, b, *_ in [*pref,*ties]:
+        if a == b:
+            raise ValueError("duplicate successor preference arm")
+        successor_arm_arrays([a,b])
+        arms[i].update((a,b))
+    for i,a in controls:
+        successor_arm_arrays([a])
+        arms[i].add(a)
+    if not roots or set(arms) != set(range(len(roots))) or any(x<0 for x in native.ids):
+        raise ValueError("successor reader requires every root and its exact macro")
+    parts, packets = [], []
+    for start in range(0,len(roots),native.n):
+        ids = list(range(start,min(start+native.n,len(roots))))
+        active = native.reset([(i,0) for i in ids],False)
+        on,b,c = native.input_rows(active)
+        if len(on)!=len(ids) or not all(native.verify(on,ids)):
+            raise ValueError("successor reader native fingerprint differs")
+        c.validate()
+        for j,i in enumerate(ids):
+            successor_root_evidence(roots[i],b,c,j)
+            native.public_computed[i] = tuple(z[j].copy() for z in c.arrays())
+        parts.append(b)
+        packets.append(c.arrays())
+    # Shared checked_step validates every ordered prefix, STOP and the actual
+    # transition status. A single illegal/overflow/truncated/unsupported result
+    # vetoes the entire dataset, not just its inconvenient pair.
+    work = [(i,a) for i in sorted(arms) for a in sorted(arms[i])]
+    for start in range(0,len(work),native.n):
+        batch = work[start:start+native.n]
+        active = native.reset([(i,93_200_000_000+i) for i,_ in batch],True)
+        on,b,c = native.verify_packet(active,[i for i,_ in batch])
+        for j,(i,_) in enumerate(batch):
+            successor_root_evidence(roots[i],b,c,j)
+        native.checked_step(active,*native.forced_arms(active,batch),c)
+    data = SuccessorRows(tuple(np.concatenate(v,axis=0) for v in zip(*parts,strict=True)),
+                         Packet(*(np.concatenate(v,axis=0) for v in zip(*packets,strict=True))).validate(),
+                         json.loads(encode(receipt)))
+    return roots,data,pref,ties,controls
+
+
+def successor_logps(model,device,data,ids,arms):
+    """Exact shared learner likelihood of full ordered successor macros."""
+    from successor_actor import ACTION_TABLE_SHA, VERSION, actor
+
+    if (not isinstance(data,SuccessorRows) or len(ids)!=len(arms)
+            or data.receipt.get("version") != VERSION or data.receipt.get("action_table_sha") != ACTION_TABLE_SHA
+            or data.receipt.get("picks") != 24 or data.receipt.get("flags") != 6):
+        raise ValueError("not exact successor learner rows")
+    a,p = successor_arm_arrays(arms)
+    b = data.at(ids)
+    forced = (torch.from_numpy(a).long().to(device),torch.from_numpy(p).long().to(device))
+    return actor(model,device,*b,forced=forced)[2]
 
 
 def durable_save(value, path):
@@ -872,6 +993,14 @@ def actual_greedy_macros(model, device, data, ids):
     from computed import greedy
 
     out = {}
+    if isinstance(data, SuccessorRows):
+        from successor_actor import actor, unpack_macro
+        for start in range(0,len(ids),64):
+            q = ids[start:start+64]
+            a,p,*_ = actor(model,device,*data.at(q))
+            for i,k,row in zip(q,a.cpu().numpy(),p.cpu().numpy().astype(np.int32),strict=True):
+                out[int(i)] = (int(k),unpack_macro(int(k),row))
+        return out
     for start in range(0, len(ids), 64):
         q = ids[start : start + 64]
         x = data[0][q]
@@ -954,12 +1083,16 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
         encode([(r["deck"], r["seed"], seed_group(r), split(r), r["script"], r["fingerprint"]) for r in roots]).encode()
     )
     h.update(encode([pref, ties, controls]).encode())
-    for arr in data:
+    arrays = data
+    if isinstance(data,SuccessorRows):
+        h.update(encode(data.receipt).encode())
+        arrays = (*data.native_inputs,*data.packet.arrays())
+    for arr in arrays:
         arr = np.ascontiguousarray(arr)
         h.update(encode([arr.shape, arr.dtype.str]).encode())
         h.update(memoryview(arr).cast("B"))
     return {
-        "version": 1,
+        "version": 2 if isinstance(data,SuccessorRows) else 1,
         "inputs": h.hexdigest(),
         "metadata": metadata,
         "epochs": args.epochs,
@@ -978,6 +1111,8 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
 def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
+    if isinstance(data,SuccessorRows):
+        raise ValueError("successor learner generation not independently qualified; fit disabled")
     if known_clean_native(metadata.get("native")):
         require_clean_native(metadata["native"])
     elif known_clean_native(metadata.get("label_native")):
