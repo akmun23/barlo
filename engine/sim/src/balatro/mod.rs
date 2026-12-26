@@ -22,7 +22,7 @@ pub use self::bal_config::{BalConfig, ConfigError};
 pub use self::bal_env::BalEnv;
 pub use self::bal_step_info::BalStepInfo;
 pub use self::deck_metrics::{DeckMetrics, deck_metrics};
-pub use self::hand_eval::{HS_CTX, MAX_HAND, Picks, straight_lut};
+pub use self::hand_eval::{HS_CTX, HandWords, MAX_HAND, Picks, straight_lut};
 pub use self::ids::{jokers_by_key, vouchers_by_key};
 pub use self::legal::{ACTOR_ZONE_LIMITS, SelSpec, actor_capacity_overflow, actor_zone_counts};
 pub use self::obs::{HCTX_FORCED, OBS_GROUPS, OBS_SIZE, ObsGroup, SEL_F, PUBLIC_RESOURCE_CONTEXT_V1_COLUMNS, public_resource_context_v1, public_fool_center_map};

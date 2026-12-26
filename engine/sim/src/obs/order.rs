@@ -80,7 +80,7 @@ impl Play<'_> {
 	fn world(&mut self, k: usize, mv: Option<Move>) -> &mut Game {
 		let copy = self
 			.scratch
-			.copy(self.scenarios.view(k), self.scenarios.alt(k));
+			.trial(self.scenarios.view(k), self.scenarios.alt(k));
 		if let Some(Move { from, to }) = mv {
 			let joker = copy.areas.jokers.remove(from);
 			copy.areas.jokers.insert(to, joker);
@@ -351,7 +351,7 @@ fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool
         None
     };
     worlds.iter().map(|world| {
-        let q=scratch.copy(world,&world.rng);
+        let q=scratch.trial(world,&world.rng);
         for &(from,to) in &moves {
             try_out(q,if held {Action::MoveHand{from,to}} else {Action::MoveJoker{from,to}}).ok()?;
         }

@@ -16,6 +16,7 @@ import hashlib
 import itertools
 import json
 import math
+import struct
 import time
 from pathlib import Path
 
@@ -40,6 +41,13 @@ SCOUT_WORLDS = 24
 #: Blinds a short puzzle goes on for: a move during a blind shows its worth in that blind, any other in the next ante.
 SHORT = {"play": 1, "shop": 3, "pack": 3, "blind": 3}
 HARVEST_THREADS = 6
+#: Columns of `public_facts_into`.
+FACTS = 19
+#: Share of the positions met before that are worked out again to check them.
+AUDIT = 1 / 32
+#: A remembered move: action, card slots and what the model was given.
+MOVE = struct.Struct(f"<h{exact.WIDTH}s8s")
+MOVE_ROW = np.dtype([("action", "<i2"), ("picks", "i1", exact.WIDTH), ("inputs", "V8")])
 
 
 class HalfPrecision(computed.WithTokens):
@@ -51,6 +59,11 @@ class HalfPrecision(computed.WithTokens):
         if not torch.isfinite(out).all():
             raise FloatingPointError("16 bits are too few for this position")
         return out
+
+
+def packet_prints(packet):
+    columns = [np.ascontiguousarray(a).reshape(len(a), -1).view(np.uint8) for a in packet.arrays()]
+    return [hashlib.blake2b(row, digest_size=8).digest() for row in np.concatenate(columns, 1)]
 
 
 def numpy_moves(result):
@@ -152,7 +165,7 @@ class Labeller(SuccessorNative):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        self.moves = {}
+        self.moves, self.root_keys, self.rng = {}, {}, np.random.default_rng(0)
 
     @torch.no_grad()
     def arms(self, model, dev, versions):
@@ -226,23 +239,39 @@ class Labeller(SuccessorNative):
             same &= {arm for arm, s in zip(arms[1:], seen[1:], strict=True) if s & seen[0]}
         return same
 
+    def keys(self, on):
+        """One short key per lane of all the scores and proposed orders depend on: the observation, the public context
+        and the visible cards counted. Finding them is what costs, so lanes with a known key are spared it."""
+        facts = np.empty((len(on), FACTS), np.float32)
+        self.core.public_facts_into(on.tolist(), facts)
+        columns = (np.array(self.core.policy_fingerprints(on, *self.buf), np.uint64), *self.computed.context(on), facts)
+        rows = np.concatenate([np.ascontiguousarray(a).view(np.uint8).reshape(len(on), -1) for a in columns], 1)
+        return [hashlib.blake2b(row, digest_size=16).digest() for row in rows]
+
+    def audited(self, n):
+        """Which of n known positions are worked out again all the same, to prove that the key says it all."""
+        return self.rng.random(n) < AUDIT
+
     def decide(self, model, dev, active):
         """The model's moves. About a third of the positions come up again, in another world or after another first
         move: a position that is the same in every input gets the move it got before."""
-        on, inputs, packet = self.input_rows(active, snapshot=False)
-        columns = [np.ascontiguousarray(a).reshape(len(on), -1).view(np.uint8) for a in packet.arrays()]
-        rest = [hashlib.blake2b(row, digest_size=16).digest() for row in np.concatenate(columns, 1)]
-        keys = list(zip(map(tuple, self.core.policy_fingerprints(on, *self.buf)), rest, strict=True))
-        new = list({key: j for j, key in enumerate(keys) if key not in self.moves}.values())
-        if new:
-            # When every row is new, avoid copying the entire native batch again.
-            if new != list(range(len(on))):
-                inputs = tuple(a[new] for a in inputs)
-                packet = exact.Packet(*(a[new] for a in packet.arrays()))
+        on = np.flatnonzero(active)
+        keys = self.keys(on)
+        audit = self.audited(len(on))
+        first = {key: j for j, key in reversed(list(enumerate(keys))) if key not in self.moves}
+        todo = sorted({*first.values(), *np.flatnonzero(audit)})
+        if todo:
+            some = np.zeros_like(active)
+            some[on[todo]] = 1
+            _, inputs, packet = self.input_rows(some, snapshot=False)
+            prints = packet_prints(packet)
             result = exact._actor_from_valid_packet(model, dev, *inputs, packet, encoder_type=self.encoder)
-            self.moves.update((keys[j], (a, p)) for j, a, p in zip(new, *numpy_moves(result), strict=True))
-        actions, picks = zip(*(self.moves[key] for key in keys), strict=True)
-        return on, np.array(actions, np.int32), np.stack(picks)
+            for j, action, picks, seen in zip(todo, *numpy_moves(result), prints, strict=True):
+                move = self.moves.setdefault(keys[j], MOVE.pack(action, bytes(picks.astype(np.int8)), seen))
+                if MOVE.unpack(move)[2] != seen:
+                    raise ValueError("a position with the same key has other inputs")
+        moves = np.frombuffer(b"".join(self.moves[key] for key in keys), MOVE_ROW)
+        return on, moves["action"].astype(np.int32), moves["picks"].astype(np.int32)
 
     @torch.no_grad()
     def play_out(self, model, dev, tasks):
@@ -271,7 +300,16 @@ class Labeller(SuccessorNative):
                 started[list(fresh)] = 1
             if fresh:
                 # Same public decision in the new world, down to every model input.
-                self.verify_packet(started, [fresh[k][0] for k in sorted(fresh)])
+                lanes = np.array(sorted(fresh))
+                roots, keys = [fresh[k][0] for k in lanes], self.keys(lanes)
+                if any(self.root_keys.get(i, key) != key for i, key in zip(roots, keys, strict=True)):
+                    raise ValueError("a new world shows the player something else")
+                full = self.audited(len(lanes)) | [i not in self.root_keys for i in roots]
+                if full.any():
+                    started[lanes[~full]] = 0
+                    self.verify_packet(started, [i for i, f in zip(roots, full, strict=True) if f])
+                    started[lanes] = 1
+                self.root_keys.update(zip(roots, keys, strict=True))
                 live[started == 1], blinds[started == 1] = 1, 0
             if not live.any():
                 return results

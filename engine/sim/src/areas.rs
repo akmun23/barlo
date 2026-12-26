@@ -406,6 +406,15 @@ impl Clone for Areas {
 	}
 
 	fn clone_from(&mut self, source: &Areas) {
+		self.copy_from(source, true);
+	}
+}
+
+impl Areas {
+	/// Makes these areas a copy of `source` in the buffers they have. Without
+	/// `records`, what the player has learned of the cards (which no rule
+	/// reads) is left empty.
+	pub(crate) fn copy_from(&mut self, source: &Areas, records: bool) {
 		let Areas {
 			deck,
 			hand,
@@ -448,11 +457,17 @@ impl Clone for Areas {
 		*consumable_buffer = source.consumable_buffer;
 		consumed.clone_from(&source.consumed);
 		*last_id = source.last_id;
-		copy_history.clone_from(&source.copy_history);
 		hidden_sort_anchors.clone_from(&source.hidden_sort_anchors);
 		*known_origin_suits = source.known_origin_suits;
-		public_origins.clone_from(&source.public_origins);
-		origin_exchangeable.clone_from(&source.origin_exchangeable);
+		if records {
+			copy_history.clone_from(&source.copy_history);
+			public_origins.clone_from(&source.public_origins);
+			origin_exchangeable.clone_from(&source.origin_exchangeable);
+		} else {
+			*copy_history = Default::default();
+			*public_origins = Default::default();
+			origin_exchangeable.clear();
+		}
 		*hypothetical_ui_seed = source.hypothetical_ui_seed;
 		*hypothetical_birth_anchor = source.hypothetical_birth_anchor;
 		*hypothetical_sort_error = source.hypothetical_sort_error;

@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from pathlib import Path
 
+import antezero_sim
 import numpy as np
 import torch
 from antezero_agent.models import hand_select as hs
@@ -11,6 +12,7 @@ from computed import (
     COLS,
     FOOL,
     GLOB,
+    N_STEP,
     PLAYS,
     ROWS,
     Computed,
@@ -574,6 +576,14 @@ class Buffers:
         self.scratch_tables = (np.empty((*shape, WIDTH), np.int32), np.empty((*shape, ORDER_FEATURES), np.float32),
                                np.empty(shape, bool), np.empty(shape, np.int32), np.empty(shape, np.int32))
 
+    def context(self, on, *, snapshot=False):
+        """The checked zone counts and public context of lanes `on`."""
+        counts, context = _context_rows(self.core, on.tolist(), None if snapshot else tuple(a[:len(on)] for a in self.scratch_context))
+        validate_zone_counts(counts, len(on), on)
+        validate_context(context, counts)
+        require_clean_context(context, on)
+        return counts, context
+
     def rows(self, active, on, *, snapshot=True):
         """Return owned rows by default; borrowed rows expire on the next call."""
         on = np.asarray(on, np.int64)
@@ -583,10 +593,7 @@ class Buffers:
                 or len(np.unique(on)) != n):
             raise ValueError("inactive lane")
         lanes = on.tolist()
-        counts, context = _context_rows(self.core, lanes, None if snapshot else tuple(a[:n] for a in self.scratch_context))
-        validate_zone_counts(counts, n, on)
-        validate_context(context, counts)
-        require_clean_context(context, on)
+        counts, context = self.context(on, snapshot=snapshot)
         self.core.computed(active, *self.base)
         base = self.base if not snapshot and n == self.n and np.array_equal(on, np.arange(n)) else tuple(a[on] for a in self.base)
         shape = (n, PROPOSALS)
@@ -846,89 +853,93 @@ def public_hand_type(chosen, prep):
 
 
 def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH):
-    """One recurrence for greedy, sampled, forced ordered macros and their LP."""
+    """One recurrence for greedy, sampled, forced ordered macros and their LP.
+
+    The rules and the looked-up facts of each pick come from the engine; the network only weighs them.
+    """
     dev, n = r.device, len(r)
     if not LIMITS[0] <= max_steps <= WIDTH:
         raise ValueError("invalid pointer rollout width")
     if forced_order is not None and (forced_order.shape != (n, WIDTH) or sample or forced_order.dtype != torch.long):
         raise ValueError("invalid forced ordered macro")
-    reorder = (vi == JOKER_SELECTOR) | (vi == HAND_SELECTOR)
-    caps = torch.where(vi == JOKER_SELECTOR, LIMITS[1], torch.where(vi == HAND_SELECTOR, LIMITS[2], LIMITS[0]))
-    errors = (lo < 0) | (hi < lo) | (hi > caps) | (hi > max_steps)
-    ok = ((el[:, None] >> torch.arange(WIDTH, device=dev)) & 1).bool()
-    hc = torch.as_tensor(np.asarray(hctx), device=dev).long()[r]
-    required = ((hc[:, :WIDTH] >> 9) & 1).bool() & ok & ~reorder[:, None]
-    if forced_order is not None:
-        pad = forced_order < 0
-        errors |= ((forced_order < -1) | (forced_order >= WIDTH)).any(1)
-        errors |= ((pad.cumsum(1) > 0) & ~pad).any(1)
-    declared = torch.where(model.sel_ht[vi] >= 0)[0]
-    masker = hs.HandMasker(hc[declared], model.sel_ht[vi[declared]], boss=True, ctx_host=hctx) if len(declared) else None
+    ids = torch.stack([r, vi, lo, hi, el], 1).cpu().numpy()
+    verb, spec = ids[:, 1].astype(np.int32), ids[:, 2:].astype(np.int32)
+    caps = np.where(verb == JOKER_SELECTOR, LIMITS[1], np.where(verb == HAND_SELECTOR, LIMITS[2], LIMITS[0]))
+    if ((spec[:, 0] < 0) | (spec[:, 1] < spec[:, 0]) | (spec[:, 1] > caps) | (spec[:, 1] > max_steps)).any():
+        raise ValueError("invalid ordered macro or impossible native spec")
+    order_picks, order_features, order_valid, order_selector = c["order"]
+    rows = (verb, spec, np.ascontiguousarray(np.asarray(hctx)[ids[:, 0]], np.int32),
+            *(a[r].cpu().numpy() for a in (c["plays"], c["values"], order_picks, order_features, order_valid, order_selector)))
+    order = None if forced_order is None else forced_order.cpu().numpy()
+
     play, toss = is_kind(model, act)
-    scored = torch.where((play + toss) > 0)[0]
-    selected_order = torch.where(reorder)[0]
     hand, ro, jok = out[2][r].float(), out[3][r].float(), out[5][r].float()
     vh = ro[torch.arange(n, device=dev), vi] if ro.dim() == 3 else ro
     q0, t = model.sel_q(torch.cat([vh, model.sel_verb(vi)], 1)), model.sel_ht[vi]
     q0 = q0 + model.hand_emb(t.clamp(0, 11)) * ((t >= 0) & (t < 12))[:, None]
+    reorder = np.isin(verb, (JOKER_SELECTOR, HAND_SELECTOR))
     items = torch.where((vi == JOKER_SELECTOR)[:, None, None], F.pad(jok, (0, 0, 0, WIDTH - jok.shape[1])), hand)
     keys = model.sel_k(items)
-    he_rows = torch.where(model.sel_he[vi])[0]
-    prep = public_hand_info(hc[he_rows]) if len(he_rows) else None
+    glob = c["glob"][r][:, None].expand(-1, WIDTH + 1, -1)
+    scored = (play + toss)[:, None]
     cond = torch.zeros_like(q0)
-    ordered_prefix=model.computed.ordered_prefix
-    prefix_state=ordered_prefix.start(q0)
-    chosen = torch.zeros(n, WIDTH, dtype=torch.bool, device=dev)
-    done = torch.zeros(n, dtype=torch.bool, device=dev)
-    logp, ent = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
-    picks = []
+    ordered_prefix = model.computed.ordered_prefix
+    prefix_state = ordered_prefix.start(q0)
+    picks, done = np.full((n, WIDTH), -1, np.int32), np.zeros(n, bool)
+    steps = []
     for k in range(max_steps):
-        mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
-        errors |= ~mask.any(1)
-        q = q0 + model.sel_cond(cond+ordered_prefix.summary(prefix_state))
-        if len(he_rows):
-            q = q.index_add(0, he_rows, model.hand_emb(public_hand_type(chosen[he_rows], prep)))
+        allow, leads, orders, formed = pointer_facts(k, *rows, picks, done)
+        if not allow.any(1).all():
+            raise ValueError("invalid ordered macro or impossible native spec")
+        on = [torch.from_numpy(a).to(dev, non_blocking=True) for a in (allow, leads, orders, formed)]
+        q = q0 + model.sel_cond(cond + ordered_prefix.summary(prefix_state))
+        if (formed >= 0).any():
+            q = q + model.hand_emb(on[3].clamp(min=0)) * (on[3] >= 0)[:, None]
         lg = torch.cat([(keys * q[:, None]).sum(-1), (q * model.sel_stop).sum(-1, keepdim=True)], 1).float() * model.d**-0.5
-        if len(scored):
-            extra = model.computed.step(c, r[scored], chosen[scored, None], play[scored], toss[scored])[:, 0]
-            lg = lg.index_add(0, scored, extra)
-        if len(selected_order):
-            prefix = torch.stack(picks, 1)[selected_order] if picks else torch.empty(
-                (len(selected_order), 0), dtype=torch.long, device=dev)
-            extra = model.computed.successor_order.pointer_for(c, r[selected_order], vi[selected_order], prefix)
-            lg = lg.index_add(0, selected_order, extra)
-        lp = torch.log_softmax(lg.masked_fill(~mask, -1e9), -1)
-        if forced_order is None:
-            selection = lp.masked_fill(~mask, -torch.inf)
+        if not reorder.all():
+            lg = lg + model.computed.pick(torch.cat([on[1], glob], -1)).squeeze(-1) * scored
+        if reorder.any():
+            lg = lg + model.computed.successor_order.pick(on[2]).squeeze(-1)
+        lp = torch.log_softmax(lg.masked_fill(~on[0], -1e9), -1)
+        if order is None:
+            selection = lp.masked_fill(~on[0], -torch.inf)
             if sample:
                 selection = selection - torch.empty_like(selection).exponential_().log()
             p = selection.argmax(1)
+            chosen = p.cpu().numpy()
         else:
-            p = torch.where(forced_order[:, k] >= 0, forced_order[:, k], WIDTH).clamp(0, WIDTH)
-            errors |= done & (p != WIDTH)
-        errors |= ~mask.gather(1, p[:, None])[:, 0]
-        logp = logp + lp.gather(1, p[:, None])[:, 0] * ~done
-        ent = ent - (lp.exp() * lp.clamp(min=-1e4)).sum(1) * ~done
-        card = ~done & (p < WIDTH)
-        picks.append(torch.where(card, p, -1))
-        cc = p.clamp(max=WIDTH - 1)
-        selected_slot=F.one_hot(cc,WIDTH).bool() & card[:,None]
-        chosen=chosen | selected_slot
-        token=items.gather(1,cc[:,None,None].expand(-1,1,items.shape[2])).squeeze(1)
-        cond=cond+token*card[:,None]
-        prefix_state=ordered_prefix.add(prefix_state,token,selected_slot,k)
-        done = done | (p == WIDTH)
-        # Greedy CPU inference has no RNG draws to preserve. Once every row
-        # stopped, subsequent iterations can only add padding and zero scores.
-        if dev.type == "cpu" and forced_order is None and not sample and bool(done.all()):
+            chosen = np.where(order[:, k] >= 0, order[:, k], WIDTH)
+            if (chosen > WIDTH).any() or not allow[np.arange(n), chosen].all():
+                raise ValueError("invalid ordered macro or impossible native spec")
+            p = torch.from_numpy(chosen).to(dev)
+        # Nothing is left to weigh for a row that stopped before.
+        steps.append((lp, p, torch.from_numpy(~done).to(dev, non_blocking=True)))
+        card = ~done & (chosen < WIDTH)
+        picks[:, k] = np.where(card, chosen, -1)
+        done = done | (chosen == WIDTH)
+        if done.all():
             break
-    final_mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
-    errors |= ~final_mask[:, WIDTH]
-    if forced_order is not None:
-        errors |= (forced_order[:, max_steps:] != -1).any(1)
-    if errors.any():
+        slot = F.one_hot(p, WIDTH + 1)[:, :WIDTH].bool()
+        token = items.gather(1, p.clamp(max=WIDTH - 1)[:, None, None].expand(-1, 1, items.shape[2])).squeeze(1)
+        cond = cond + token * slot.any(1, keepdim=True)
+        prefix_state = ordered_prefix.add(prefix_state, token, slot, k)
+    if not done.all() and not pointer_facts(max_steps, *rows, picks, done)[0][:, WIDTH].all():
         raise ValueError("invalid ordered macro or impossible native spec")
-    return F.pad(torch.stack(picks, 1), (0, WIDTH - len(picks)), value=-1), logp, ent
+    if order is not None and not np.array_equal(order, picks):
+        raise ValueError("invalid ordered macro or impossible native spec")
+    lps, ps, going = (torch.stack(v, 1) for v in zip(*steps, strict=True))
+    logp = (lps.gather(2, ps[..., None])[..., 0] * going).sum(1)
+    ent = -((lps.exp() * lps.clamp(min=-1e4)).sum(2) * going).sum(1)
+    return torch.from_numpy(picks).to(dev).long(), logp, ent
+
+
+def pointer_facts(step, *rows):
+    """What the engine says of each next pick: legal, what it leads to, the best proposed order, the hand so far."""
+    shape = (len(rows[0]), WIDTH + 1)
+    facts = (np.empty(shape, bool), np.empty((*shape, N_STEP), np.float32), np.empty((*shape, ORDER_FEATURES + 1), np.float32),
+             np.empty(shape[0], np.int64))
+    antezero_sim.balatro_pointer_facts(step, *rows, *facts)
+    return facts
 
 
 def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):

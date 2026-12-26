@@ -53,7 +53,7 @@ def fixture(n):
                         sel_q=nn.Linear(2*d, d), sel_k=nn.Identity(), sel_cond=nn.Identity(),
                         hand_emb=nn.Embedding(13, d), sel_stop=torch.zeros(d),
                         _prep_hand_info=lambda _: None, _eval_hand=lambda p, _: torch.full((len(p),), 12, dtype=torch.long),
-                        computed=SimpleNamespace(step=lambda c, r, *args: torch.zeros(len(r), 1, 25),
+                        computed=SimpleNamespace(pick=lambda f: torch.zeros(*f.shape[:-1], 1),
                                                  successor_order=s.OrderAdapter(),ordered_prefix=s.OrderedPrefix(d,s.WIDTH)))
     out = (torch.randn(n, len(actions)), None, torch.randn(n, 24, d), torch.randn(n, d),
            (torch.zeros(n, 1), torch.zeros(n, 1)), torch.randn(n, 20, d))

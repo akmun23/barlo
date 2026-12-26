@@ -364,15 +364,7 @@ pub(super) fn core_ctx(g: &Game, hide: bool) -> Option<CoreCtx> {
 		if cd.forced.is_locked() {
 			x.forced |= 1u32 << i;
 		}
-		for (q, n) in x.suit_counts.iter_mut().enumerate() {
-			*n += (x.suit[i] >> q) & 1;
-		}
-		if let Ok(r) = usize::try_from(x.rank[i]) {
-			x.rank_counts[0][r] += 1;
-			for q in 0..4 {
-				x.rank_counts[1 + q][r] += (x.suit[i] >> q) & 1;
-			}
-		}
+		x.count_card(i);
 	}
 	// Psychic debuffs short plays, but they are legal and not dominated:
 	// e.g. Matador pays on a debuffed hand and a short play preserves cards.
@@ -384,6 +376,121 @@ pub(super) fn core_ctx(g: &Game, hide: bool) -> Option<CoreCtx> {
 		x.hi = hi.min(5);
 	}
 	Some(x)
+}
+
+impl CoreCtx {
+	/// The context from the [`HS_CTX`] words an observation gives of it.
+	fn of_words(words: &[i32; HS_CTX]) -> CoreCtx {
+		let bit = |word: i32, b: u32| (word >> b) & 1 != 0;
+		let mut x = CoreCtx {
+			nh: 0,
+			rank: [-1; MAX_HAND],
+			suit: [0; MAX_HAND],
+			forced: 0,
+			jokers: HandJokers {
+				four_fingers: bit(words[25], 0),
+				shortcut: bit(words[25], 1),
+			},
+			lo: usize::try_from(words[28]).unwrap_or(0),
+			hi: usize::try_from(words[29]).unwrap_or(0),
+			rank_counts: [[0; 13]; 5],
+			suit_counts: [0; 4],
+			root_picks: std::array::from_fn(|_| OnceLock::new()),
+		};
+		for (i, &word) in words[..MAX_HAND].iter().enumerate().take_while(|&(_, &w)| bit(w, 10)) {
+			x.nh = i + 1;
+			x.suit[i] = ((word >> 4) & 15).cast_unsigned() as u8;
+			x.forced |= u32::from(bit(word, 9)) << i;
+			let rank = word & 15;
+			if (2..=14).contains(&rank) {
+				x.rank[i] = (rank - 2) as i8;
+			}
+			x.count_card(i);
+		}
+		x
+	}
+
+	/// Adds hand card `i` to the counts of ranks and suits.
+	fn count_card(&mut self, i: usize) {
+		for (q, n) in self.suit_counts.iter_mut().enumerate() {
+			*n += (self.suit[i] >> q) & 1;
+		}
+		if let Ok(r) = usize::try_from(self.rank[i]) {
+			self.rank_counts[0][r] += 1;
+			for q in 0..4 {
+				self.rank_counts[1 + q][r] += (self.suit[i] >> q) & 1;
+			}
+		}
+	}
+}
+
+/// A hand being picked, known only from its [`HS_CTX`] words: what a policy
+/// needs of the rules between two picks of one macro action.
+#[derive(Clone, Debug)]
+pub struct HandWords(CoreCtx);
+
+impl HandWords {
+	/// No hand type: nothing is picked.
+	pub const NOTHING: usize = N_HANDS;
+
+	#[must_use]
+	pub fn new(words: &[i32; HS_CTX]) -> HandWords {
+		HandWords(CoreCtx::of_words(words))
+	}
+
+	/// The cards that count as picked from the start.
+	#[must_use]
+	pub fn forced(&self) -> u32 {
+		self.0.forced
+	}
+
+	/// What may follow the picks `chosen` for the declared hand `hand` (a
+	/// position in `HandType::ALL`, or 12 for any cards): the rule each pick
+	/// is checked with.
+	#[must_use]
+	pub fn picks(&self, hand: usize, chosen: u32) -> Picks {
+		core_rule_uncached(&self.0, hand, chosen | self.0.forced)
+	}
+
+	/// The poker hand the picks `chosen` and the forced cards form (a position
+	/// in `HandType::ALL`), or [`NOTHING`](Self::NOTHING).
+	#[must_use]
+	pub fn hand_type(&self, chosen: u32) -> usize {
+		let picked = chosen | self.0.forced;
+		if picked == 0 {
+			return Self::NOTHING;
+		}
+		let (mut of_rank, mut of_suit) = ([0u8; 13], [0u8; 4]);
+		for i in CardMask::from_bits(picked).indices() {
+			for (q, n) in of_suit.iter_mut().enumerate() {
+				*n += (self.0.suit[i] >> q) & 1;
+			}
+			if let Ok(r) = usize::try_from(self.0.rank[i]) {
+				of_rank[r] += 1;
+			}
+		}
+		let need = if self.0.jokers.four_fingers { 4 } else { 5 };
+		let flush = of_suit.iter().any(|&n| n >= need);
+		let straight = straight_lut()[self.0.jokers.mode()][usize::from(ranks(&of_rank))] & STRAIGHT != 0;
+		of_rank.sort_unstable_by(|a, b| b.cmp(a));
+		let (first, second) = (of_rank[0].min(5), of_rank[1].min(5));
+		[
+			first == 5 && flush,
+			first == 3 && second == 2 && flush,
+			first == 5,
+			straight && flush,
+			first >= 4,
+			first == 3 && second == 2,
+			flush,
+			straight,
+			first >= 3,
+			first == 2 && second == 2,
+			first >= 2,
+		]
+		.iter()
+		.position(|&is| is)
+		.unwrap_or(N_HANDS - 1)
+	}
 }
 
 struct RuleScratch {

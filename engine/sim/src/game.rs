@@ -416,8 +416,8 @@ impl Game {
 
 	/// Makes this game a copy of `source` that draws from a copy of `rng`,
 	/// in the buffers it has: what a search makes for each candidate in place
-	/// of a fresh clone.
-	fn copy_from(&mut self, source: &Game, rng: &PseudoRandom) {
+	/// of a fresh clone. `records` as in [`Areas::copy_from`].
+	fn copy_from(&mut self, source: &Game, rng: &PseudoRandom, records: bool) {
 		let Game {
 			rng: own_rng,
 			events,
@@ -437,7 +437,7 @@ impl Game {
 		} = self;
 		own_rng.clone_from(rng);
 		events.clone_from(&source.events);
-		areas.clone_from(&source.areas);
+		areas.copy_from(&source.areas, records);
 		tags.clone_from(&source.tags);
 		joker_belief.clone_from(&source.joker_belief);
 		*setup = source.setup;
@@ -500,7 +500,7 @@ impl Clone for Game {
 	}
 
 	fn clone_from(&mut self, source: &Game) {
-		self.copy_from(source, &source.rng);
+		self.copy_from(source, &source.rng, true);
 	}
 }
 
@@ -513,8 +513,19 @@ impl Scratch {
 	/// A copy of `source` that draws from a copy of `rng`, made in the
 	/// buffers of the previous copy.
 	pub fn copy(&mut self, source: &Game, rng: &PseudoRandom) -> &mut Game {
+		self.fill(source, rng, true)
+	}
+
+	/// Like [`copy`](Self::copy), for previews and tried-out actions, which
+	/// run the rules alone: what the player has learned of the cards, which no
+	/// rule reads, is left out unless an unsettled transition needs it.
+	pub(crate) fn trial(&mut self, source: &Game, rng: &PseudoRandom) -> &mut Game {
+		self.fill(source, rng, source.areas.hidden_transition.is_some())
+	}
+
+	fn fill(&mut self, source: &Game, rng: &PseudoRandom, records: bool) -> &mut Game {
 		if let Some(ref mut copy) = self.0 {
-			copy.copy_from(source, rng);
+			copy.copy_from(source, rng, records);
 			copy
 		} else {
 			let mut first = source.clone();

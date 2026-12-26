@@ -607,13 +607,13 @@ fn expected_best_play(scratch: &mut Scratch, v: &Game, alts: &[PseudoRandom]) ->
 	rank_plays(v)
 		.into_iter()
 		.filter_map(|m| {
-			let first = preview_in(scratch.copy(v, &alts[0]), m)?;
+			let first = preview_in(scratch.trial(v, &alts[0]), m)?;
 			if !first.chance {
 				return Some(first.score);
 			}
 			let rest: f64 = alts[1..]
 				.iter()
-				.filter_map(|alt| preview_in(scratch.copy(v, alt), m))
+				.filter_map(|alt| preview_in(scratch.trial(v, alt), m))
 				.map(|p| p.score)
 				.sum();
 			Some((first.score + rest) / num::float(alts.len()))
@@ -643,7 +643,7 @@ fn place_copies(v: &mut Game) {
 	let mut plays: Vec<(f64, CardMask)> = rank_plays(v)
 		.into_iter()
 		.filter_map(|m| {
-			let score = scratch.copy(v, &v.rng).preview_play(m).ok()?;
+			let score = scratch.trial(v, &v.rng).preview_play(m).ok()?;
 			Some((score, m))
 		})
 		.collect();
@@ -655,7 +655,7 @@ fn place_copies(v: &mut Game) {
 		plays
 			.iter()
 			.filter_map(|&(_, m)| {
-				let copy = scratch.copy(v, &v.rng);
+				let copy = scratch.trial(v, &v.rng);
 				copy.areas.jokers.clone_from_slice(row);
 				renumber(&mut copy.areas.jokers, TRIAL_JOKER_IDS);
 				copy.preview_play(m).ok()
@@ -746,7 +746,7 @@ fn rank_plays(v: &Game) -> Vec<CardMask> {
 fn best_of(scratch: &mut Scratch, v: &Game, plays: &[CardMask]) -> f64 {
 	plays
 		.iter()
-		.filter_map(|&m| scratch.copy(v, &v.rng).preview_play(m).ok())
+		.filter_map(|&m| scratch.trial(v, &v.rng).preview_play(m).ok())
 		.fold(0.0, f64::max)
 }
 
@@ -891,7 +891,7 @@ fn best_typed(scratch: &mut Scratch, v: &Game) -> (f64, Option<HandType>) {
 	let flags = v.areas.eval_flags();
 	let mut best = (0.0, None);
 	for m in rank_plays(v) {
-		if let Ok(s) = scratch.copy(v, &v.rng).preview_play(m)
+		if let Ok(s) = scratch.trial(v, &v.rng).preview_play(m)
 			&& s > best.0
 		{
 			best = (

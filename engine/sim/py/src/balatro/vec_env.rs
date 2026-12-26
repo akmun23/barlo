@@ -32,7 +32,7 @@ use crate::rows::{borrow, slice};
 ///
 /// Returns a `ValueError` if `a` does not have the shape `shape` or is not
 /// C-contiguous.
-fn input<'a, T: Element, D: Dimension>(
+pub(super) fn input<'a, T: Element, D: Dimension>(
 	a: &'a PyReadonlyArray<'_, T, D>, name: &str, shape: &[usize],
 ) -> PyResult<&'a [T]> {
 	if a.shape() != shape {
@@ -70,6 +70,7 @@ pub(crate) struct PyBalatroVecEnv {
 /// Columns of [`PyBalatroVecEnv::computed`]: whole-game values, rows and columns of the per-card values
 /// (the rows are the card groups of the observation, in its order), and the listed plays.
 const COMP_GLOB: usize = 34;
+const FACTS: usize = 19;
 const COMP_ROWS: usize = 78;
 const COMP_COLS: usize = 4;
 const COMP_PLAYS: usize = 64;
@@ -152,7 +153,7 @@ fn compute(
 	items.fill(0.0);
 	plays.fill(-1);
 	values.fill(0.0);
-	facts(g, &mut glob[14..33]);
+	facts(g, &mut glob[14..14 + FACTS]);
 	let mut g = g.clone();
 	g.update_derived();
 	let feat = |x: f64| x as f32;
@@ -706,6 +707,24 @@ impl PyBalatroVecEnv {
 					if !info.terminated && !info.truncated { row.write(env); }
 					flags.copy_from_slice(&[u8::from(info.illegal),u8::from(info.terminated),u8::from(info.truncated),u8::from(info.won),u8::from(info.capacity_overflow),u8::from(info.unsupported_public_evidence)]);
 				});
+		}));
+		Ok(())
+	}
+
+	/// What `computed` counts of the visible cards (columns 14 to 32 of its `glob`), written to `out` (n, 19)
+	/// without scoring anything. With the observation and the public context it is all that `computed` and
+	/// `public_orders_into` depend on.
+	fn public_facts_into(&self, py: Python<'_>, lanes: Vec<usize>, out: &Bound<'_, PyArrayDyn<f32>>) -> PyResult<()> {
+		if lanes.iter().any(|&i| i >= self.envs.len()) {
+			return Err(PyValueError::new_err("invalid public facts lane"));
+		}
+		let mut out = borrow(out.as_unbound(), py, &[lanes.len(), FACTS])?;
+		let out = slice(&mut out)?;
+		py.detach(|| self.pool.install(|| {
+			lanes.par_iter().zip(out.par_chunks_mut(FACTS)).for_each(|(&i, out)| {
+				out.fill(0.0);
+				facts(self.envs[i].game(), out);
+			});
 		}));
 		Ok(())
 	}

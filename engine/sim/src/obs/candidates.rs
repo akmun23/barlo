@@ -72,7 +72,7 @@ pub(super) fn face_down_jokers(areas: &Areas) -> bool {
 pub fn preview_score(
 	scratch: &mut Scratch, g: &Game, mask: CardMask, alt: &PseudoRandom,
 ) -> Option<PlayPreview> {
-	preview_in(scratch.copy(g, alt), mask)
+	preview_in(scratch.trial(g, alt), mask)
 }
 
 /// The preview of playing `mask` in `copy`, which is spent on it.
@@ -480,7 +480,7 @@ pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate
 	let mut first: Vec<FirstPreview> = plays
 		.iter()
 		.filter_map(|&mask| {
-			let p = preview_in(scratch.copy(scenarios.view(0), &scenarios.alts[0]), mask)?;
+			let p = preview_in(scratch.trial(scenarios.view(0), &scenarios.alts[0]), mask)?;
 			let preview = PlayPreview {
 				chance: p.chance || scenarios.hidden(),
 				..p
@@ -503,7 +503,7 @@ pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate
 			let (mut scores, mut sampled) = ([preview.score; PREVIEW_SAMPLES], 1);
 			if preview.chance {
 				for (i, alt) in scenarios.alts.iter().enumerate().skip(1) {
-					if let Some(p) = preview_in(scratch.copy(scenarios.view(i), alt), mask) {
+					if let Some(p) = preview_in(scratch.trial(scenarios.view(i), alt), mask) {
 						scores[sampled] = p.score;
 						sampled += 1;
 					}
