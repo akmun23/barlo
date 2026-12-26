@@ -191,7 +191,7 @@ def metrics(model, data, arms, ctrl, labels, ref, rc, ids, ci):
     worst = max(rms.values())
     return dict(
         roots=len(ids),
-        informative=sum(np.ptp(labels[k]) > 1e-6 for k in ids),
+        informative=int(sum(np.ptp(labels[k]) > 1e-6 for k in ids)),
         conditional_gain=gain,
         actual_macro_gain=raw,
         gain_lcb=gain - 1.645 * float(np.std(gains, ddof=1) / np.sqrt(len(gains))),

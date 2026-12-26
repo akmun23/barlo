@@ -489,3 +489,21 @@ def test_short_order_epoch_gate_preserves_zero_baseline():
     assert fit.admissible(good)
     for key,value in (("informative",1),("conditional_gain",0),("actual_macro_gain",0),("worst_retention_rms",.31),("quality",0)):
         assert not fit.admissible(good|{key:value})
+
+
+def test_short_order_metrics_json_receipt(monkeypatch):
+    import fit_order_clean as fit
+    import numpy as np
+
+    ids = np.array([0, 1], dtype=np.int64)
+    labels = [np.array([0., .5]), np.array([0., .2])]
+    ref = [torch.tensor([-2., -3.]), torch.tensor([-3., -2.])]
+    rc = torch.tensor([-2., -3.])
+    controls = [(0, (0, (0,))), (1, (0, (1,)))]
+    monkeypatch.setattr(fit, "lps", lambda *a: ref)
+    monkeypatch.setattr(fit, "rc_lps", lambda *a: rc)
+    baseline = fit.metrics(None, None, None, controls, labels, ref, rc, ids, ids)
+    logged = json.loads(json.dumps(dict(epoch=0, **baseline)))
+    assert type(logged["informative"]) is int and logged["informative"] == 2
+    assert logged["conditional_gain"] == logged["actual_macro_gain"] == 0.
+    assert json.loads(json.dumps(dict(baseline=baseline))) == dict(baseline=baseline)
