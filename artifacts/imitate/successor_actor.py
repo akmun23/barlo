@@ -14,9 +14,11 @@ from computed import (
     COLS,
     FOOL,
     GLOB,
+    HISTORY_CONTEXT_SIZE,
     PLAYS,
     PUBLIC_HISTORY_SIZE,
     ROWS,
+    TAG_CONTEXT_SIZE,
     Computed,
     forward,
     is_kind,
@@ -67,8 +69,16 @@ class Packet:
             if a.shape != s or a.dtype != dtype or not np.isfinite(a).all():
                 raise ValueError("invalid successor packet")
         counts = np.asarray(counts)
-        if counts.shape != (n, 2) or (counts < 0).any() or (counts > [24, 20]).any():
+        if counts.shape != (n, 2) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any() or (counts > [24, 20]).any():
             raise ValueError("unsupported public hand/Joker capacity")
+        tag, history = self.history[:, :TAG_CONTEXT_SIZE], self.history[:, TAG_CONTEXT_SIZE:TAG_CONTEXT_SIZE+HISTORY_CONTEXT_SIZE]
+        tag_available, history_available = self.history[:, PUBLIC_HISTORY_SIZE-2:PUBLIC_HISTORY_SIZE].T
+        memory = self.history[:, PUBLIC_HISTORY_SIZE:]
+        if (not np.isin([tag_available, history_available, memory[:, 0]], [0, 1]).all()
+                or (tag[tag_available == 0] != 0).any() or (history[history_available == 0] != 0).any()
+                or (memory[:, 1:] < 0).any() or (memory[memory[:, 0] == 0, 1:] != 0).any()
+                or (memory[:, 1:].sum(1) > counts[:, 1] + 1e-4).any()):
+            raise ValueError("invalid masked public context")
         for r, col in zip(*np.nonzero(self.order_valid), strict=True):
             sel = self.order_selector[r, col]
             if sel not in (JOKER_SELECTOR, HAND_SELECTOR):
@@ -205,10 +215,6 @@ class Buffers:
         memory = np.asarray(self.core.public_joker_memories(on.tolist()), np.float32)
         if memory.shape != (len(on), JOKER_MEMORY_SIZE):
             raise ValueError("invalid public Joker memory context")
-        if ((memory[:, 0] != 0) & (memory[:, 0] != 1)).any() or (memory[:, 1:] < 0).any():
-            raise ValueError("invalid public Joker memory values")
-        if (memory[memory[:, 0] == 0, 1:] != 0).any():
-            raise ValueError("unknown inventory must be masked")
         packet = Packet(*(a[on] for a in self.base), np.concatenate([history, memory], 1), *tables)
         return packet.validate(counts)
 

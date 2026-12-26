@@ -207,7 +207,7 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
     obs, sel = np.zeros((1, size), np.float32), np.zeros((1, 44), np.float32)
     ctx = np.zeros((1,32), np.int32)
     p = packet([(0,0)])
-    p.history[:] = 1
+    p.history[:, :s.PUBLIC_HISTORY_SIZE] = 1
     old_c = computed.on_device("cpu", p.arrays()[:4], ctx)
     x = torch.from_numpy(np.concatenate([obs,sel],1))
     with torch.no_grad():
@@ -228,3 +228,19 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
         a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p,[(0,0)])
         assert a.item() == old_lp.argmax().item()
         assert (picks == -1).all() and lp.item() == old_lp.max().item()
+
+
+def test_masked_context_is_verified_again_at_learner_boundary():
+    p = packet([(3, 2)])
+    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 1
+    with pytest.raises(ValueError, match="masked"):
+        p.validate([(3, 2)])
+    p.history[0, s.PUBLIC_HISTORY_SIZE] = 1
+    p.validate([(3, 2)])
+    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 3
+    with pytest.raises(ValueError, match="masked"):
+        p.validate([(3, 2)])
+    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 1
+    p.history[0, 96] = 1
+    with pytest.raises(ValueError, match="masked"):
+        p.validate([(3, 2)])
