@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -12,8 +13,10 @@ import mechanic_terminal_teacher as mech
 import numpy as np
 from antezero_agent.env import ACTIONS
 from capacity_budget import round_rollout, step_public
-from label_journal import sha
+from label_journal import CLEAN_NATIVE, sha
+from mechanic_coverage_audit import INV, SETS, SPECTRALS, family, group
 from nebula_shop_teacher import PLANETS, SOURCE, encode, items
+from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, worlds
 from own_unified_preferences import STEMS, seed_group
 from train_blind_preferences import macro
@@ -187,6 +190,209 @@ def nominate(g, root, ev, i):
             "short_probe_not_terminal_label": True,
         },
     )
+
+
+# Dormant broad-build nomination for a separately reserved clean source. The
+# existing approved main/opening plan code above is deliberately unchanged.
+BROAD_BUILD_FAMILIES = frozenset(
+    ("shop", "buffoon_pack", "tarot_pack", "spectral_pack", "standard_pack", "planet_pack")
+)
+BUILD_ZONES = {
+    "BUY": "shop",
+    "BUY_USE": "shop",
+    "SELL_JOKER": "jokers",
+    "SELL_CONS": "consumables",
+    "USE_CONS": "consumables",
+    "REDEEM": "vouchers",
+    "OPEN": "boosters",
+    "PICK": "pack",
+}
+BUILD_EXITS = {"END_SHOP", "SKIP_PACK"}
+BUILD_SCALING = SETS["scaling_play"] | SETS["scaling_discard"] | SETS["scaling_shop"]
+
+
+def broad_candidates(root, obs, mask, spec, vmap):
+    """Actor-legal no-target choices, plus the exact observed incumbent."""
+    if root["family"] not in BROAD_BUILD_FAMILIES or not 1 <= root["ante"] <= 4:
+        return None
+    base = macro(root["action"], root["picks"])
+    if not allowed(*base, mask, spec, vmap):
+        return None
+
+    def describe(arm):
+        name = ACTIONS[arm[0]]
+        verb = family(name)
+        zone = BUILD_ZONES.get(verb)
+        key, price = None, None
+        if zone is not None:
+            index = int(name.rsplit("_", 1)[1])
+            row = group(obs, zone)[index]
+            key = INV["center"].get(int(row[1]), "unknown") if row[0] and not row[7] else "unknown"
+            price = float(row[10 if verb.startswith("SELL") else 9]) if key != "unknown" else None
+        if verb == "OPEN" and key and key.startswith("p_"):
+            kind = key.split("_")[1]
+        elif key in BUILD_SCALING:
+            kind = "scaling-joker"
+        elif key in SETS["economy"]:
+            kind = "economy-joker"
+        elif key in PLANETS:
+            kind = "planet"
+        elif key in SPECTRALS:
+            kind = "spectral"
+        elif key and key.startswith("j_"):
+            kind = "joker"
+        elif key and key.startswith("v_"):
+            kind = "voucher"
+        elif key and key.startswith("c_") and key != "c_base":
+            kind = "tarot"
+        elif key == "c_base" or key and key.startswith("m_"):
+            kind = "playing-card"
+        else:
+            kind = "other"
+        return dict(verb=verb, kind=kind, item=key, price=price)
+
+    candidates = {base: describe(base)}
+    for a in np.flatnonzero(mask):
+        name = ACTIONS[a]
+        if family(name) not in BUILD_ZONES and name not in BUILD_EXITS | {"REROLL"}:
+            continue
+        arm = macro(a, ())
+        if allowed(*arm, mask, spec, vmap):
+            candidates.setdefault(arm, describe(arm))
+    if len(candidates) < 4:
+        return None  # fewer than four distinct legal choices; never invent an arm
+    facts = dict(
+        cash=float(obs[12]),
+        hands_left=float(obs[13]),
+        discards_left=float(obs[14]),
+        joker_limit=float(obs[21]),
+        consumable_limit=float(obs[22]),
+        joker_count=int(np.count_nonzero(group(obs, "jokers")[:, 0])),
+        consumable_count=int(np.count_nonzero(group(obs, "consumables")[:, 0])),
+    )
+    return base, candidates, facts
+
+
+def broad_world(root, stage, index):
+    """Common public root/world identity, safely under the native RNG key limit."""
+    identity = json.dumps([CLEAN_NATIVE, stage, seed_group(root), root["fingerprint"], index], separators=(",", ":"))
+    return "BB" + hashlib.blake2b(identity.encode(), digest_size=12, person=b"barlo-build-v1").hexdigest()
+
+
+def broad_probe(g, arm, world):
+    """Optional first-blind ranking proxy; unresolved branches are not losses.
+
+    No target order or subsequent pack/shop move is invented. Actual terminal
+    grading uses the full frozen actor from the original paired native root.
+    """
+    name = ACTIONS[arm[0]]
+    if arm[1] or family(name) not in BUILD_ZONES and name not in BUILD_EXITS | {"REROLL"}:
+        return None  # ordered/targeted incumbent still goes to terminal grading
+    h = g.clone()
+    h.resample_hidden(world)
+    if name.startswith(("OPEN_", "REDEEM_")):
+        verb, slot = name.lower().split("_", 1)
+        commands = [f"{verb} {slot}"]
+    elif name == "REROLL":
+        commands = ["reroll"]
+    else:
+        commands = mech.commands(arm, 0)
+    try:
+        for code in commands:
+            if code is None or code not in h.legal_codes():
+                return None
+            step_public(h, code)
+        if h.phase == "pack" or name == "REROLL":
+            return None  # the newly revealed choices must be made by the real continuation
+        result = round_rollout(h, world + "R", lookahead=0)
+        if result is None:
+            return None
+        return float(2 * result["clear"] + np.log1p(min(result["ratio"], 100)) + 0.02 * min(h.dollars, 25))
+    except (ValueError, RuntimeError):
+        return None
+
+
+def broad_nominate(g, root, obs, mask, spec, vmap, stage):
+    """Four arms with matched common-world probes and an explicit comparator.
+
+    A missing/partial proxy never removes the actual incumbent, or becomes a
+    zero. Reserve a slot for a distinct unresolved option when available.
+    """
+    proposal = broad_candidates(root, obs, mask, spec, vmap)
+    if proposal is None:
+        return None
+    base, candidates, facts = proposal
+    worlds_ = [broad_world(root, stage, k) for k in range(2)]
+    values = {a: [broad_probe(g, a, w) for w in worlds_] for a in candidates}
+    scores = {a: float(np.mean(v)) for a, v in values.items() if all(x is not None and np.isfinite(x) for x in v)}
+    alternatives = [a for a in candidates if a != base]
+
+    # Deterministic root-specific order avoids treating low slot numbers as better.
+    def tie(a):
+        return hashlib.blake2b(repr((worlds_[0], a)).encode(), digest_size=8).digest()
+
+    def kind(a):
+        d = candidates[a]
+        return d["verb"], d["kind"]
+
+    controls = [a for a in alternatives if ACTIONS[a[0]] in BUILD_EXITS]
+    ranked = sorted((a for a in alternatives if a in scores), key=lambda a: (-scores[a], tie(a)))
+    if controls:
+        control, control_reason = min(controls, key=tie), "legal-exit"
+    elif len(ranked) >= 2:
+        control, control_reason = ranked[-1], "lowest-scored-alternative"
+    else:
+        control = min((a for a in alternatives if a not in ranked), key=tie)
+        control_reason = "unscored-comparator"
+    remaining = [a for a in alternatives if a != control]
+    ranked = [a for a in ranked if a != control]
+    first = ranked[0] if ranked else min(remaining, key=lambda a: (kind(a) == kind(base), tie(a)))
+    remaining.remove(first)
+    # Cover missing pack/reroll proxies proactively, not by guessing a continuation.
+    second = min(
+        remaining, key=lambda a: (a in scores, kind(a) in (kind(first), kind(base)), -scores.get(a, 0.0), tie(a))
+    )
+    arms = [base, first, second, control]
+    assert len(set(arms)) == 4 and all(allowed(*a, mask, spec, vmap) for a in arms)
+    return dict(
+        root=dict(root, focus="broad-build"),
+        actions=arms,
+        evidence=dict(
+            visible=facts,
+            alternatives=[dict(action=a, **candidates[a], proxy=values[a]) for a in candidates],
+            proxy_worlds=worlds_,
+            proxy_not_terminal_label=True,
+            control=control,
+            control_reason=control_reason,
+            incumbent_proxy_available=base in scores,
+        ),
+    )
+
+
+def broad_preflight(native, vmap, stage):
+    """For a future reserved source only: replay-prove roots and all four actor arms."""
+    used, selected = set(), []
+    for start in range(0, len(native.rows), native.n):
+        inds = [i for i in range(start, min(start + native.n, len(native.rows))) if native.ids[i] >= 0]
+        if not inds:
+            continue
+        on, b, comp = native.input_rows(native.reset([(i, 0) for i in inds], False))
+        proposed = {}
+        for j, (i, ok) in enumerate(zip(inds, native.verify(on, inds), strict=True)):
+            root = native.rows[i]
+            if not ok or seed_group(root) in used:
+                continue
+            entry = broad_nominate(mech.visible_game(native, i), root, b[0][j], b[2][j], b[3][j], vmap, stage)
+            if entry is not None:
+                proposed[i] = entry
+                native.public_computed[i] = tuple(z[j].copy() for z in comp)
+        verified = mech.actor_check(native, {i: e["actions"] for i, e in proposed.items()})
+        for i, entry in proposed.items():
+            lineage = seed_group(entry["root"])
+            if lineage not in used and all((i, a) in verified for a in entry["actions"]):
+                selected.append(entry)
+                used.add(lineage)
+    return selected
 
 
 def plan():

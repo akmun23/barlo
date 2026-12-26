@@ -856,3 +856,166 @@ def test_opening_nomination_worlds_fit_native_rng_key_and_preserve_main(monkeypa
     arms, evidence = rescue.nominate(None, [0, 1], identity)
     assert arms == [0, 1] and evidence["proxy_seeds"] == seeds
     assert calls == [(0, seed) for seed in seeds] + [(1, seed) for seed in seeds]
+
+
+def test_broad_build_nomination_retains_unresolved_incumbent_packs_and_control(monkeypatch):
+    import nebula_loss_shop_teacher as build
+    import numpy as np
+    from antezero_agent.env import ACTIONS, IDS
+    from mechanic_coverage_audit import GROUPS, group
+
+    def fixture(name, picks=()):
+        obs = np.zeros(max(off + n * c for off, n, c in GROUPS.values()), np.float32)
+        obs[12] = 15
+        mask = np.zeros(len(ACTIONS), np.uint8)
+        spec = np.full((32, 3), -1, np.int32)
+        vmap = np.full(len(ACTIONS), -1, np.int32)
+        roots = dict(
+            script="seed BUILDTEST deck b_black stake 8\n",
+            fingerprint=[1, 2],
+            action=ACTIONS.index(name),
+            picks=list(picks),
+            ante=2,
+            family="shop",
+            deck="b_black",
+        )
+        return roots, obs, mask, spec, vmap
+
+    def present(obs, zone, index, center):
+        row = group(obs, zone)[index]
+        row[0], row[1], row[9], row[10] = 1, IDS["center"][center] + 1, 4, 2
+
+    def enable(mask, *names):
+        for name in names:
+            mask[ACTIONS.index(name)] = 1
+
+    root, obs, mask, spec, vmap = fixture("OPEN_0")
+    for i, pack in enumerate(("buffoon", "arcana", "spectral", "standard")):
+        name = next(k for k in IDS["center"] if k.startswith(f"p_{pack}"))
+        present(obs, "boosters", i, name)
+        enable(mask, f"OPEN_{i}")
+    present(obs, "shop", 0, "j_rocket")
+    present(obs, "jokers", 0, "j_green_joker")
+    enable(mask, "BUY_0", "SELL_JOKER_0", "END_SHOP", "REROLL")
+    calls = []
+
+    def proxy(_g, arm, world):
+        calls.append((arm, world))
+        name = ACTIONS[arm[0]]
+        return None if name.startswith("OPEN") or name == "REROLL" or arm[1] else float(name == "BUY_0")
+
+    monkeypatch.setattr(build, "broad_probe", proxy)
+    plan = build.broad_nominate(None, root, obs, mask, spec, vmap, 8600)
+    names = [ACTIONS[a] for a, _ in plan["actions"]]
+    assert names[:2] == ["OPEN_0", "BUY_0"] and names[-1] == "END_SHOP"
+    assert names[2].startswith("OPEN_") or names[2] == "REROLL"
+    assert len(set(names)) == 4 and not plan["evidence"]["incumbent_proxy_available"]
+    assert plan["evidence"]["control_reason"] == "legal-exit"
+    assert {e["kind"] for e in plan["evidence"]["alternatives"] if e["verb"] == "OPEN"} == {
+        "buffoon",
+        "arcana",
+        "spectral",
+        "standard",
+    }
+    assert {e["kind"] for e in plan["evidence"]["alternatives"]} >= {"economy-joker", "scaling-joker"}
+    common = plan["evidence"]["proxy_worlds"]
+    assert len(set(common)) == 2 and max(map(len, common)) <= 32
+    assert all([w for a, w in calls if a == e["action"]] == common for e in plan["evidence"]["alternatives"])
+    assert build.broad_nominate(None, root, obs, mask, spec, vmap, 8600) == plan
+    assert build.broad_world(root, 8601, 0) != common[0]
+    # Four native booster slots; exercise Celestial on another visible offer.
+    celestial = next(k for k in IDS["center"] if k.startswith("p_celestial"))
+    present(obs, "boosters", 0, celestial)
+    _, candidates, _ = build.broad_candidates(root, obs, mask, spec, vmap)
+    assert candidates[(ACTIONS.index("OPEN_0"), ())]["kind"] == "celestial"
+
+    # The actual targeted incumbent is retained, but unrelated targeted PICKs
+    # are not fabricated as no-target alternatives.
+    root, obs, mask, spec, vmap = fixture("PICK_0", (2,))
+    root["family"] = "spectral_pack"
+    for i, card in enumerate(("c_aura", "c_black_hole", "c_talisman", "c_ankh")):
+        present(obs, "pack", i, card)
+        enable(mask, f"PICK_{i}")
+    vmap[ACTIONS.index("PICK_0")] = 0
+    vmap[ACTIONS.index("PICK_2")] = 1
+    spec[:2] = [1, 1, 1 << 2]
+    enable(mask, "SKIP_PACK", "SELL_JOKER_0")
+    present(obs, "jokers", 0, "j_rocket")
+    plan = build.broad_nominate(None, root, obs, mask, spec, vmap, 8600)
+    assert plan["actions"][0] == (ACTIONS.index("PICK_0"), (2,))
+    assert all(a != ACTIONS.index("PICK_2") for a, _ in plan["actions"])
+    assert len(set(plan["actions"])) == 4 and plan["actions"][-1][0] == ACTIONS.index("SKIP_PACK")
+    assert not plan["evidence"]["incumbent_proxy_available"]
+
+
+def test_broad_build_source_exclusions_and_unresolved_proxy(monkeypatch):
+    import nebula_loss_shop_teacher as build
+    import opening_clean_plan as opening
+    from antezero_agent.env import ACTIONS
+
+    def game(seed, deck, families):
+        roots = [
+            dict(
+                seed=seed,
+                script=f"seed BB{seed} deck {deck} stake 8\n",
+                fingerprint=[seed, j],
+                family=family,
+                deck=deck,
+                ante=1 + j % 4,
+                opportunities=["PICK", "SKIP"],
+            )
+            for j, family in enumerate(families)
+        ]
+        return dict(seed=seed, deck=deck, outcome=dict(terminated=True, truncated=False, won=False), roots=roots)
+
+    source = [
+        game(1, "b_black", sorted(opening.BROAD_BUILD_FAMILIES)),
+        game(2, "b_nebula", ["shop"]),
+        game(3, "b_red", ["spectral_pack"]),
+    ]
+    selected = list(opening.broad_source_candidates(source, {"BB2"}, {(3, 0)}, 8600))
+    assert {r["family"] for r in selected} == opening.BROAD_BUILD_FAMILIES
+    assert {r["seed"] for r in selected} == {1}
+
+    class FakeGame:
+        def __init__(self):
+            self.phase = "shop"
+            self.dollars = 5
+            self.calls = []
+
+        def clone(self):
+            return self
+
+        def resample_hidden(self, seed):
+            self.calls.append(seed)
+
+        def legal_codes(self):
+            return ["open 0", "reroll"]
+
+        def step(self, code):
+            self.calls.append(code)
+            if code == "open 0":
+                self.phase = "pack"
+
+    for name in ("OPEN_0", "REROLL"):
+        g = FakeGame()
+        monkeypatch.setattr(build, "round_rollout", lambda *_a, **_kw: pytest.fail("unresolved continuation guessed"))
+        assert build.broad_probe(g, (ACTIONS.index(name), ()), "BB-SHARED") is None
+        assert g.calls == ["BB-SHARED", "open 0" if name == "OPEN_0" else "reroll"]
+
+    # Engine preflight must retain four exact actor-legal arms, never silently
+    # shrink a root after one branch fails execution.
+    import numpy as np
+
+    roots = [source[0]["roots"][0], source[2]["roots"][0]]
+    arms = [(i, ()) for i in range(4)]
+    native = SimpleNamespace(rows=roots, ids=[0, 1], n=2, public_computed={})
+    native.reset = lambda *_: None
+    native.input_rows = lambda _: (np.arange(2), [np.zeros((2, 1))] * 4, [np.zeros((2, 1))])
+    native.verify = lambda *_: [True, True]
+    monkeypatch.setattr(build.mech, "visible_game", lambda *_: None)
+    monkeypatch.setattr(build, "broad_nominate", lambda _g, r, *_: dict(root=r, actions=arms))
+    monkeypatch.setattr(
+        build.mech, "actor_check", lambda _, cs: {(i, a) for i, aa in cs.items() for a in aa if i == 0 or a != arms[-1]}
+    )
+    assert build.broad_preflight(native, None, 8600) == [dict(root=roots[0], actions=arms)]

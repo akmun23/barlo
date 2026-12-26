@@ -14,6 +14,7 @@ from antezero_agent.env import ACTIONS
 from computed import load_policy
 from label_journal import CLEAN_NATIVE, CLEAN_OPENING_STEM, CLEAN_STEM, sha
 from last_blind_rescue_teacher import candidate_arms, nominate
+from nebula_loss_shop_teacher import BROAD_BUILD_FAMILIES
 from nebula_loss_shop_teacher import nominate as shop_nominate
 from nebula_loss_shop_teacher import visible as shop_visible
 from own_terminal_teacher import BASE, MODEL, Native
@@ -131,6 +132,46 @@ def source_candidates(episodes, excluded):
                 yield buckets[k].pop()
             else:
                 keys.remove(k)
+
+
+def broad_source_candidates(episodes, excluded_groups, excluded_fingerprints, stage):
+    """Dormant source selector; caller must reserve a separately eligible cohort.
+
+    Round-robin early build states by weak-deck priority, deck, phase and ante.
+    Actual source outcome is retained as context, never a candidate label.
+    A later plan builder must retain at most one accepted root per canonical lineage.
+    """
+    buckets = collections.defaultdict(list)
+    for ep in episodes:
+        outcome = ep["outcome"]
+        if not outcome["terminated"] or outcome["truncated"]:
+            continue
+        distinct = {}
+        for r in ep["roots"]:
+            if (
+                r["family"] not in BROAD_BUILD_FAMILIES
+                or not 1 <= r["ante"] <= 4
+                or seed_group(r) in excluded_groups
+                or tuple(r["fingerprint"]) in excluded_fingerprints
+            ):
+                continue
+            cell = (r["deck"], r["family"], r["ante"])
+            priority = (len(r["opportunities"]), -len(r["script"]))
+            if cell not in distinct or priority > distinct[cell][0]:
+                distinct[cell] = (priority, r)
+        for cell, (_, root) in distinct.items():
+            buckets[cell].append(root)
+    rng = np.random.default_rng(stage)
+    for bucket in buckets.values():
+        rng.shuffle(bucket)
+    weak = HAND | BUILD
+    keys = sorted(buckets, key=lambda k: (k[0] not in weak, k[2], k[1], k[0]))
+    while keys:
+        for key in list(keys):
+            if buckets[key]:
+                yield buckets[key].pop()
+            else:
+                keys.remove(key)
 
 
 def select(bank, limit=64):
