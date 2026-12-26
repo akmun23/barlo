@@ -63,8 +63,8 @@ class DirectScoring(nn.Module):
 
 
 PUBLIC_HISTORY_CONTRACT = "research-public-history-v1-dormant"
-TAG_CONTEXT_SIZE, HISTORY_CONTEXT_SIZE = 96, 44
-PUBLIC_HISTORY_SIZE = TAG_CONTEXT_SIZE + HISTORY_CONTEXT_SIZE + 2
+TAG_CONTEXT_SIZE, HISTORY_CONTEXT_SIZE, DISCARD_CONTEXT_SIZE = 96, 48, 53
+PUBLIC_HISTORY_SIZE = TAG_CONTEXT_SIZE + HISTORY_CONTEXT_SIZE + DISCARD_CONTEXT_SIZE + 3
 
 
 class PublicHistoryAdapter(nn.Module):
@@ -95,10 +95,12 @@ def public_history_inputs(core, lanes, history_known):
         history[ids] = np.asarray(
             core.public_history_contexts_v1([lanes[i] for i in ids]), dtype=np.float32
         ).reshape(len(ids), HISTORY_CONTEXT_SIZE)
-    if not (np.isfinite(tags).all() and np.isfinite(history).all()):
+    discards = np.asarray(core.public_discard_contexts_v1(lanes), dtype=np.float32).reshape(len(lanes), DISCARD_CONTEXT_SIZE)
+    if not (np.isfinite(tags).all() and np.isfinite(history).all() and np.isfinite(discards).all()):
         raise ValueError("nonfinite public history context")
     return np.concatenate(
-        [tags, history, np.ones((len(lanes), 1), np.float32), known[:, None].astype(np.float32)], axis=1
+        [tags, history, discards, np.ones((len(lanes), 1), np.float32), known[:, None].astype(np.float32),
+         np.ones((len(lanes), 1), np.float32)], axis=1
     )
 
 

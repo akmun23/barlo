@@ -10,7 +10,7 @@ diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
  use crate::game::{BlindSlot, Game, Phase};
  
  /// Number of columns returned by the independent capacity preview.
-@@ -236,3 +236,25 @@
+@@ -236,3 +236,46 @@
  	}
  	out
  }
@@ -21,7 +21,7 @@ diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
 +/// of boss announcements/rerolls (native order). These are remembered from
 +/// legitimate public events, not future roll predictions. No individual
 +/// played-card flag is included; indistinguishable copies may be unknown.
-+pub const PUBLIC_HISTORY_CONTEXT_V1_COLUMNS: usize = 2 + ALL_PLANETS.len() + ALL_BLINDS.len();
++pub const PUBLIC_HISTORY_CONTEXT_V1_COLUMNS: usize = 6 + ALL_PLANETS.len() + ALL_BLINDS.len();
 +
 +#[must_use]
 +pub fn public_history_context_v1(g: &Game) -> [f32; PUBLIC_HISTORY_CONTEXT_V1_COLUMNS] {
@@ -34,6 +34,27 @@ diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
 +	for (i, b) in ALL_BLINDS.iter().enumerate() {
 +		out[2 + ALL_PLANETS.len() + i] = crate::num::feat(f64::from(g.blind_select.bosses_used[*b]));
 +	}
++	let at = 2 + ALL_PLANETS.len() + ALL_BLINDS.len();
++	out[at] = crate::num::feat(g.round.temp_handsize.unwrap_or(0.0));
++	out[at + 1] = f32::from(g.blind_select.boss_rerolled);
++	out[at + 2] = f32::from(g.history.gros_michel_extinct);
++	out[at + 3] = crate::num::feat(g.history.consumable_usage_tarot);
++	out
++}
++
++/// Publicly seen discard pile: rank/suit counts and Stone count. Cards
++/// discarded unseen are part of the unknown pool and must not enter this
++/// histogram. Unlike remembered run history this is current visible data.
++pub const PUBLIC_DISCARD_CONTEXT_V1_COLUMNS: usize = 53;
++
++#[must_use]
++pub fn public_discard_context_v1(g: &Game) -> [f32; PUBLIC_DISCARD_CONTEXT_V1_COLUMNS] {
++	use crate::data::Rank;
++	let mut out = [0.0; PUBLIC_DISCARD_CONTEXT_V1_COLUMNS];
++	for c in super::tokens::seen_discards(&g.areas) {
++		let i = if c.is_stone() { 52 } else { c.suit.index() * Rank::ALL.len() + c.rank.index() };
++		out[i] += 1.0;
++	}
 +	out
 +}
 diff --git a/sim/src/obs/mod.rs b/sim/src/obs/mod.rs
@@ -45,8 +66,8 @@ diff --git a/sim/src/obs/mod.rs b/sim/src/obs/mod.rs
  
 -pub use budget_preview::{BUDGET_COLUMNS, TAG_CONTEXT_COLUMNS, budget_preview, public_tag_context};
 +pub use budget_preview::{
-+	BUDGET_COLUMNS, PUBLIC_HISTORY_CONTEXT_V1_COLUMNS, TAG_CONTEXT_COLUMNS, budget_preview,
-+	public_history_context_v1, public_tag_context,
++	BUDGET_COLUMNS, PUBLIC_DISCARD_CONTEXT_V1_COLUMNS, PUBLIC_HISTORY_CONTEXT_V1_COLUMNS, TAG_CONTEXT_COLUMNS, budget_preview,
++	public_discard_context_v1, public_history_context_v1, public_tag_context,
 +};
  pub use build_preview::{
  	BuildPreview, Capacity, ItemPreview, PREVIEW_CACHE, PREVIEW_HANDS, PREVIEW_ITEM_HANDS,
@@ -54,7 +75,7 @@ diff --git a/sim/src/obs/mod.rs b/sim/src/obs/mod.rs
 diff --git a/sim/py/src/balatro/vec_env.rs b/sim/py/src/balatro/vec_env.rs
 --- a/sim/py/src/balatro/vec_env.rs
 +++ b/sim/py/src/balatro/vec_env.rs
-@@ -307,6 +307,15 @@
+@@ -307,6 +307,22 @@
  			return Err(PyValueError::new_err("invalid tag context lane"));
  		}
  		Ok(lanes.into_iter().map(|i| sim::obs::public_tag_context(self.envs[i].game()).to_vec()).collect())
@@ -67,6 +88,13 @@ diff --git a/sim/py/src/balatro/vec_env.rs b/sim/py/src/balatro/vec_env.rs
 +			return Err(PyValueError::new_err("invalid public history lane"));
 +		}
 +		Ok(lanes.into_iter().map(|i| sim::obs::public_history_context_v1(self.envs[i].game()).to_vec()).collect())
++	}
++	/// Exact visible discard composition; no discarded-unseen identities.
++	fn public_discard_contexts_v1(&self, lanes: Vec<usize>) -> PyResult<Vec<Vec<f32>>> {
++		if lanes.iter().any(|&i| i >= self.envs.len()) {
++			return Err(PyValueError::new_err("invalid public discard lane"));
++		}
++		Ok(lanes.into_iter().map(|i| sim::obs::public_discard_context_v1(self.envs[i].game()).to_vec()).collect())
  	}
  	/// Research-only public capacity of candidate action sequences, per active
  	/// lane. No game state is exported. Each sequence uses the same independent
@@ -103,7 +131,7 @@ diff --git a/sim/tests/obs/budget.rs b/sim/tests/obs/budget.rs
 diff --git a/sim/py/tests/test_hidden_invariance.py b/sim/py/tests/test_hidden_invariance.py
 --- a/sim/py/tests/test_hidden_invariance.py
 +++ b/sim/py/tests/test_hidden_invariance.py
-@@ -209,9 +209,75 @@
+@@ -209,9 +209,102 @@
          alike(pair(shop, "shop_jokers"), f"offered Stone / Vampire={vampire}")
  
  
@@ -142,14 +170,41 @@ diff --git a/sim/py/tests/test_hidden_invariance.py b/sim/py/tests/test_hidden_i
 +    a, b = copy.deepcopy(base), copy.deepcopy(base)
 +    b["bosses_used"]["bl_hook"] += 1
 +    pairs.append(("announced bosses", a, b, 1, 0))
++    for key, value in (("temp_handsize", 3), ("gros_michel_extinct", True)):
++        a, b = copy.deepcopy(base), copy.deepcopy(base)
++        b[key] = value
++        pairs.append((key, a, b, 1, 0))
++    a, b = copy.deepcopy(base), copy.deepcopy(base)
++    b["consumeable_usage_total"]["tarot"] = 5
++    pairs.append(("tarot usage", a, b, 1, 0))
++    a, b = copy.deepcopy(base), copy.deepcopy(base)
++    a["used_vouchers"] = b["used_vouchers"] = ["v_directors_cut"]
++    a["dollars"] = b["dollars"] = 0
++    b["boss_rerolled"] = True
++    pairs.append(("unaffordable reroll", a, b, 1, 0))
 +    for name, a, b, history_count, tag_count in pairs:
 +        env, arrays = pair(a, b)
 +        assert all(np.array_equal(z[0], z[1]) for z in arrays), name
 +        history = env.core.public_history_contexts_v1([0, 1])
 +        tags = env.core.tag_contexts([0, 1])
-+        assert len(history[0]) == 44
++        assert len(history[0]) == 48
 +        assert np.count_nonzero(np.asarray(history[0]) != history[1]) == history_count, name
 +        assert np.count_nonzero(np.asarray(tags[0]) != tags[1]) == tag_count, name
++
++    g = sim.Game("MOREALIASES", "b_red", 8, True)
++    g.step("select")
++    g.step("discard 1")
++    a = json.loads(g.state_json())
++    b = copy.deepcopy(a)
++    b["discard"][0].update(card="C_2", rank=2, suit="Clubs", suit_nominal_original=0.002)
++    env, _ = pair(a, b)
++    discard = env.core.public_discard_contexts_v1([0, 1])
++    assert len(discard[0]) == 53 and sum(discard[0]) == sum(discard[1]) == 1
++    assert np.count_nonzero(np.asarray(discard[0]) != discard[1]) == 2
++    for d in (a, b):
++        d["discard"][0]["ability"]["wheel_flipped"] = True
++    env, _ = pair(a, b)
++    assert not np.asarray(env.core.public_discard_contexts_v1([0, 1])).any()
 +
 +    # Same remembered count: swapping the played marker of two identical
 +    # hidden deck copies must not reveal their latent physical identity.

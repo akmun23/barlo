@@ -333,13 +333,17 @@ def test_public_history_adapter_zero_parity_and_each_public_field():
 
         def public_history_contexts_v1(self, lanes):
             assert lanes == [3]  # unknown dump history is never read
-            return np.stack([np.arange(44, dtype=np.float32) + lane for lane in lanes])
+            return np.stack([np.arange(48, dtype=np.float32) + lane for lane in lanes])
+
+        def public_discard_contexts_v1(self, lanes):
+            return np.stack([np.arange(53, dtype=np.float32) + lane for lane in lanes])
 
     core = Core()
     data = public_history_inputs(core, [3, 5], [True, False])
     assert data.shape == (2, PUBLIC_HISTORY_SIZE)
-    assert np.array_equal(data[:, -2:], [[1, 1], [1, 0]])
-    assert not data[1, 96:140].any()
+    assert np.array_equal(data[:, -3:], [[1, 1, 1], [1, 0, 1]])
+    assert not data[1, 96:144].any()
+    assert data[1, 144:197].any()  # seen discards are current public facts
     assert data[1, :96].any()  # offered tags are still independently visible
 
     m = Computed(16)
