@@ -156,6 +156,13 @@ def _registry():
     for item in RARE:
         add(item, RARE[item], "exploit forgo", item)
 
+    # Shared control choices, not distinct item-effect Cartesian quotas.
+    consumables=" ".join({k for r in rules.values() for k in r.items if k.startswith("c_")})
+    acquisitions=" ".join({k for r in rules.values() for k in r.items if k.startswith(("j_","c_"))})
+    add("purchase_preserve", "shop pack", "acquire pass", acquisitions)
+    add("consumable_use_timing", "hand blind cashout shop pack", "use reserve", consumables)
+    add("consumable_sell_timing", "hand blind cashout shop pack", "sell keep", consumables)
+
     # Contextual roles require a public modifier on the actual decision.
     pool = " ".join({k for r in rules.values() for k in r.items if k.startswith("j_") and k not in RARE})
     for modifier in sorted(_MODIFIERS):
@@ -199,8 +206,9 @@ ITEM_EFFECTS = MappingProxyType({item: tuple(sorted(name for name, rule in RULES
 MATERIAL_ITEMS = frozenset(item for item in ITEM_EFFECTS if item.startswith(("c_", "v_", "tag_", "bl_")) and item not in LEGALITY_ONLY) | frozenset(
     "j_" + key for key in "four_fingers shortcut splash blackboard card_sharp photograph hanging_chad raised_fist baron mime blueprint brainstorm trading burnt green_joker runner vampire hiker ceremonial madness marble certificate steel_joker blue_joker stone drivers_license ring_master burglar juggler drunkard troubadour turtle_bean stuntman merry_andy riff_raff hallucination cartomancer constellation fortune_teller oops astronomer campfire flash red_card throwback luchador diet_cola credit_card".split())
 FIXTURE_REQUIRED = frozenset(RARE) | FINAL_BOSSES | frozenset(PLANET_HANDS)
-MATERIAL_EFFECTS = frozenset((item,effect) for item in MATERIAL_ITEMS for effect in ITEM_EFFECTS[item])
-FIXTURE_EFFECTS = frozenset((item,effect) for item in FIXTURE_REQUIRED for effect in ITEM_EFFECTS[item])
+SHARED_EFFECTS = frozenset(("purchase_preserve","consumable_use_timing","consumable_sell_timing"))
+MATERIAL_EFFECTS = frozenset((item,effect) for item in MATERIAL_ITEMS for effect in ITEM_EFFECTS[item] if effect not in SHARED_EFFECTS)
+FIXTURE_EFFECTS = frozenset((item,effect) for item in FIXTURE_REQUIRED for effect in ITEM_EFFECTS[item] if effect not in SHARED_EFFECTS)
 
 
 
@@ -327,7 +335,7 @@ def admit(row: Evidence) -> tuple[str, str]:
         raise ValueError("unreviewed mechanic, native item, phase or contrast")
     if (rule.pack and not (auto_pack or row.pack_origin == "open" and row.item in rule.items)) or (not rule.pack and row.pack_origin):
         raise ValueError("wrong or missing public pack origin")
-    if type(row.ante) is not int or not 1 <= row.ante <= 8:
+    if type(row.ante) is not int or not 0 <= row.ante <= 8:
         raise ValueError("invalid ante")
     horizon = next(name for name, end in zip(HORIZONS, (2, 4, 7, 8)) if row.ante <= end)
     if row.mechanic in HORIZONS and row.mechanic != horizon:

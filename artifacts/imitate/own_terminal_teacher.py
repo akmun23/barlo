@@ -321,7 +321,7 @@ def successor_terminal_status(info, active):
     if not np.isin(terminated, (0,1)).all() or not np.isin(won,(0,1)).all() or (won.astype(bool) & ~terminated.astype(bool)).any():
         raise ValueError("successor terminal status contradictory")
     done = terminated.astype(bool)
-    if not np.issubdtype(ante.dtype, np.integer) or not np.isin(ante[done], np.arange(1,10)).all():
+    if not np.issubdtype(ante.dtype, np.integer) or not np.isin(ante[done], np.arange(0,10)).all():
         raise ValueError("successor invalid terminal ante")
     return [(int(lane), [bool(w), int(a)]) for lane,w,a in zip(live[done],won[done],ante[done],strict=True)]
 

@@ -14,7 +14,7 @@ DEATH = m.Evidence("seed 1", 3, "hand", "death", "c_death", ("source_to_target",
 def test_reviewed_mapping():
     # Pin item-to-role membership independently of any retained corpus.
     mapping = sorted((name, sorted(rule.items)) for name, rule in m.RULES.items())
-    assert sha256(repr(mapping).encode()).hexdigest() == "9a13d544d4ea822a040d8443e9e13343bfec68ce0a0fad03a68729860cfb2e3b"
+    assert sha256(repr(mapping).encode()).hexdigest() == "48a451871e3c0124f8561ce7c9bc7a916f230ac6a622c2ad45a0af5469d31eb4"
     assert not m.PRODUCTION_ENABLED
     with pytest.raises(ValueError,match="production evidence not qualified"):
         m.Coverage({}, {}, {}, frozenset()).require_production_ready()
@@ -68,6 +68,8 @@ def test_pack_stages(kind, base):
 def test_horizon(name, ante):
     row = m.Evidence("seed 0", ante, "shop", name, "j_joker", m.RULES[name].contrast, S.INFORMATIVE)
     assert m.admit(row) == ("0", "val")
+    if name=="early":
+        assert m.admit(replace(row,ante=0)) == ("0","val")
     with pytest.raises(ValueError):
         m.admit(replace(row, ante=ante % 8 + 1))
 
@@ -132,3 +134,134 @@ def test_distinct_effects_not_covered_by_unrelated_item_or_modifier():
     for boss in m.FINAL_BOSSES:
         assert boss not in m.RARE and (boss,"train") in report.missing and (f"{boss}/{boss}","fixture") in report.missing
     assert len(m.PLANET_HANDS)==12 and set(m.PLANET_HANDS)<=m.FIXTURE_REQUIRED
+
+
+def _comparison_fixture(phase, names, base, *, cards=(), counts=None, specs=()):
+    """Synthetic public-shaped inputs only; cannot authenticate native replay."""
+    import numpy as np
+    import successor_actor as exact
+    from antezero_agent.env import IDS
+    from mechanic_coverage_audit import family, group
+    from nebula_loss_shop_teacher import BUILD_ZONES, public_build_item
+
+    obs=np.zeros(8282,np.float32)
+    for zone,i,key,rank,suit in cards:
+        row=group(obs,zone)[i]
+        row[0],row[1],row[2],row[3]=1,IDS["center"][key]+1,rank,suit
+        row[24]=int(rank in (10,11,12))
+    mask=np.zeros(exact.N_ACTIONS,np.uint8)
+    spec=np.zeros((exact.N_SELECTORS,3),np.int32)
+    spec[:,1]=-1
+    for name in names:
+        mask[exact.CANONICAL_ACTIONS.index(name)]=1
+    vm=dict(exact.NATIVE_SELECTOR_MAP)
+    for name,v in specs:
+        spec[vm[exact.CANONICAL_ACTIONS.index(name)]]=v
+    hctx=np.zeros(32,np.int32)
+    counts=np.asarray(counts or [0]*9,np.int32)
+    context=np.zeros(exact.CONTEXT_SIZE,np.float32)
+    legal=[[int(a),*map(int,spec[vm[a]])] if vm[a]>=0 else [int(a),0,-1,0] for a in np.flatnonzero(mask)]
+    items={str(a):key for a,*_ in legal if family(exact.CANONICAL_ACTIONS[a]) in BUILD_ZONES and (key:=public_build_item(obs,a)[0]) is not None}
+    root=dict(script="seed 1 deck b_red stake 8\n",deck="b_red",seed=1,ante=2,family=phase,action=exact.CANONICAL_ACTIONS.index(base[0]),picks=list(base[1]),
+              decision_index=0,fingerprint=[1,2],hctx=hctx.tolist(),zone_counts=counts.tolist(),public_context_sha=sha256(context.tobytes()).hexdigest(),legal=legal,public_items=items)
+    return root,obs,mask,spec,hctx,counts,context
+
+
+def test_exact_visible_death_nomination_not_terminal_or_weight():
+    from mechanic_evidence import derive_comparisons
+    root,obs,*arrays=_comparison_fixture("hand",["USE_CONS_0"],("USE_CONS_0",(0,1)),
+        cards=[("consumables",0,"c_death",0,0),("hand",0,"c_base",2,1),("hand",1,"c_base",3,2)],
+        counts=[2,0,1,0,0,0,0,0,0],specs=[("USE_CONS_0",(2,2,3))])
+    arms=[(root["action"],(0,1)),(root["action"],(1,0))]
+    pairs=derive_comparisons(root,obs,*arrays,arms)
+    proof=next(p for p in pairs if p.evidence.mechanic=="death")
+    assert proof.evidence.item=="c_death" and proof.evidence.stage==S.NOMINATED and proof.evidence.weight==0
+    assert proof.first[1]==proof.second[1][::-1] and len(proof.identity)==64
+    with pytest.raises(ValueError,match="public item"):
+        derive_comparisons(dict(root,public_items={str(root["action"]):"c_strength"}),obs,*arrays,arms)
+    from mechanic_coverage_audit import group
+    group(obs,"hand")[1,7]=1
+    assert not any(p.evidence.mechanic=="death" for p in derive_comparisons(root,obs,*arrays,arms))
+
+
+def test_pack_origin_mechanics_second_mega_and_auto_class():
+    from mechanic_evidence import pack_origin
+    from successor_actor import CANONICAL_ACTIONS as A
+    opened=dict(decision_index=0,action=A.index("OPEN_0"),family="shop",picks=[],public_items={str(A.index("OPEN_0")):"p_arcana_mega_1"})
+    first=dict(decision_index=1,action=A.index("PICK_0"),family="tarot_pack",picks=[],pack_shape=[5,2,2])
+    second=dict(first,decision_index=2,pack_shape=[5,2,1])
+    episode=dict(roots=[opened,first,second],decision_trace=[[r["action"],r["picks"]] for r in (opened,first,second)])
+    assert pack_origin(episode,second)==("p_arcana_mega_1","open")
+    skipped=dict(opened,action=A.index("SKIP_BLIND"),family="blind",public_items={})
+    episode=dict(roots=[skipped,first,second],decision_trace=[[r["action"],r["picks"]] for r in (skipped,first,second)])
+    assert pack_origin(episode,second)==("auto:arcana","auto-tag")
+    with pytest.raises(ValueError,match="source trace"):
+        pack_origin(dict(episode,roots=[skipped,first]),second)
+    from mechanic_evidence import derive_comparisons
+    root,obs,*arrays=_comparison_fixture("buffoon_pack",["PICK_0","PICK_1","SKIP_PACK"],("PICK_0",()),
+        cards=[("pack",0,"j_joker",0,0),("pack",1,"j_cavendish",0,0)],counts=[0,0,0,0,0,0,2,0,0])
+    root.update(decision_index=1,pack_shape=[2,1,1])
+    opened=dict(opened,public_items={str(A.index("OPEN_0")):"p_buffoon_normal_1"})
+    episode=dict(roots=[opened,root],decision_trace=[[opened["action"],[]],[root["action"],[]]])
+    arms=[(A.index(n),()) for n in ("PICK_0","PICK_1","SKIP_PACK")]
+    pairs=derive_comparisons(root,obs,*arrays,arms,episode=episode)
+    assert any(p.evidence.mechanic=="p_buffoon_normal:1" and p.evidence.item=="p_buffoon_normal_1" for p in pairs)
+    episode=dict(roots=[skipped,root],decision_trace=[[skipped["action"],[]],[root["action"],[]]])
+    pairs=derive_comparisons(root,obs,*arrays,arms,episode=episode)
+    assert any(p.evidence.mechanic=="p_buffoon_normal:1" and p.evidence.item=="auto:buffoon" for p in pairs)
+
+
+def test_full_copy_and_mult_order_nomination_actual_visible_slots():
+    from mechanic_evidence import derive_comparisons
+    keys=["j_blueprint","j_joker","j_cavendish","j_abstract","j_popcorn","j_gros_michel","j_stencil"]
+    root,obs,*arrays=_comparison_fixture("hand",["REORDER_JOKERS"],("REORDER_JOKERS",tuple(range(7))),
+        cards=[("jokers",i,key,0,0) for i,key in enumerate(keys)],counts=[0,7,0,0,0,0,0,0,0],specs=[("REORDER_JOKERS",(7,7,127))])
+    arms=[(root["action"],tuple(range(7))),(root["action"],(0,2,1,3,4,5,6))]
+    rows=derive_comparisons(root,obs,*arrays,arms)
+    assert {(p.evidence.mechanic,p.evidence.item) for p in rows} >= {("adjacent_copy","j_blueprint"),("joker_order","j_joker"),("joker_order","j_cavendish")}
+    assert all(len(p.first[1])==7 and len(p.second[1])==7 for p in rows)
+    with pytest.raises(ValueError):
+        derive_comparisons(root,obs,*arrays,[arms[0],(root["action"],(0,2,1,3,4))])
+
+
+def test_shared_buy_use_sell_and_public_blind_tag_contrasts():
+    from antezero_agent.env import IDS
+    from mechanic_coverage_audit import group
+    from mechanic_evidence import derive_comparisons
+    from successor_actor import CANONICAL_ACTIONS as A
+    names=["BUY_0","BUY_USE_0","SELL_CONS_0","END_SHOP"]
+    root,obs,*arrays=_comparison_fixture("shop",names,("BUY_0",()),cards=[("shop",0,"c_hermit",0,0),("consumables",0,"c_hermit",0,0)],
+        counts=[0,0,1,1,0,0,0,0,0])
+    pairs=derive_comparisons(root,obs,*arrays,[(A.index(name),()) for name in names])
+    effects={p.evidence.mechanic:p for p in pairs}
+    assert set(effects)>={"purchase_preserve","consumable_use_timing","consumable_sell_timing","liquidity"}
+    assert effects["consumable_use_timing"].second[0]==A.index("BUY_0")
+    root,obs,*arrays=_comparison_fixture("blind",["SELECT_BLIND","SKIP_BLIND"],("SELECT_BLIND",()))
+    obs[26]=1
+    group(obs,"blind_tags").reshape(-1)[0]=IDS["tag"]["tag_investment"]+1
+    pairs=derive_comparisons(root,obs,*arrays,[(A.index("SELECT_BLIND"),()),(A.index("SKIP_BLIND"),())])
+    assert any(p.evidence.mechanic=="tag_delayed_cash" and p.evidence.item=="tag_investment" for p in pairs)
+
+
+def test_played_and_held_order_require_public_relevant_effect():
+    from types import SimpleNamespace
+
+    import numpy as np
+    from mechanic_evidence import derive_comparisons
+    from successor_actor import HAND_SELECTOR, WIDTH
+    root,obs,mask,spec,hctx,counts,context=_comparison_fixture("hand",["PLAY"],("PLAY",(0,1)),
+        cards=[("hand",0,"c_base",12,1),("hand",1,"c_base",12,2),("jokers",0,"j_photograph",0,0),("jokers",1,"j_hanging_chad",0,0)],
+        counts=[2,2,0,0,0,0,0,0,0],specs=[("PLAY",(2,2,3))])
+    hctx[:2]=1024|12
+    hctx[24:30]=[2,0,0,0,2,2]
+    root["hctx"]=hctx.tolist()
+    pairs=derive_comparisons(root,obs,mask,spec,hctx,counts,context,[(root["action"],(0,1)),(root["action"],(1,0))])
+    assert {p.evidence.item for p in pairs if p.evidence.mechanic=="played_order"}=={"j_photograph","j_hanging_chad"}
+    root,obs,*arrays=_comparison_fixture("hand",["REORDER_HAND"],("REORDER_HAND",tuple(range(8))),
+        cards=[("hand",i,"c_base",2+i,1) for i in range(8)]+[("jokers",0,"j_raised_fist",0,0)],
+        counts=[8,1,0,0,0,0,0,0,0],specs=[("REORDER_HAND",(8,8,255))])
+    arms=[(root["action"],tuple(range(8))),(root["action"],tuple(reversed(range(8))))]
+    assert not any(p.evidence.mechanic=="held_order" for p in derive_comparisons(root,obs,*arrays,arms))
+    packet=SimpleNamespace(order_valid=np.ones((1,1),bool),order_selector=np.array([[HAND_SELECTOR]]),order_masks=np.array([[3]]),
+                           order_features=np.ones((1,1,6),np.float32),order_picks=np.array([[list(reversed(range(8)))+[-1]*(WIDTH-8)]]))
+    assert any(p.evidence.mechanic=="held_order" and p.evidence.item=="j_raised_fist" for p in derive_comparisons(root,obs,*arrays,arms,packet=packet))
