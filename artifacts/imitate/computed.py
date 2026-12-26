@@ -62,6 +62,46 @@ class DirectScoring(nn.Module):
         return self.glob(data[:, :DIRECT_GLOB]), self.item(data[:, DIRECT_GLOB:].reshape(-1, ROWS, DIRECT_ITEM))
 
 
+PUBLIC_HISTORY_CONTRACT = "research-public-history-v1-dormant"
+TAG_CONTEXT_SIZE, HISTORY_CONTEXT_SIZE = 96, 44
+PUBLIC_HISTORY_SIZE = TAG_CONTEXT_SIZE + HISTORY_CONTEXT_SIZE + 2
+
+
+class PublicHistoryAdapter(nn.Module):
+    """Add remembered public context to the global actor token; exact zero start."""
+
+    def __init__(self, d):
+        super().__init__()
+        self.proj = nn.Linear(PUBLIC_HISTORY_SIZE, d, bias=False)
+        nn.init.zeros_(self.proj.weight)
+
+    def forward(self, data):
+        return self.proj(data)
+
+
+def public_history_inputs(core, lanes, history_known):
+    """Explicit source receipt decides whether remembered history is trustworthy.
+
+    Fresh native games or full recorded script replay may be marked known;
+    arbitrary external dumps may not. Offered tags remain independently visible.
+    No unqualified model loader or default collection path consumes this schema.
+    """
+    lanes = list(map(int, lanes))
+    known = np.broadcast_to(np.asarray(history_known, dtype=bool), (len(lanes),))
+    tags = np.asarray(core.tag_contexts(lanes), dtype=np.float32).reshape(len(lanes), TAG_CONTEXT_SIZE)
+    history = np.zeros((len(lanes), HISTORY_CONTEXT_SIZE), np.float32)
+    if known.any():
+        ids = np.flatnonzero(known)
+        history[ids] = np.asarray(
+            core.public_history_contexts_v1([lanes[i] for i in ids]), dtype=np.float32
+        ).reshape(len(ids), HISTORY_CONTEXT_SIZE)
+    if not (np.isfinite(tags).all() and np.isfinite(history).all()):
+        raise ValueError("nonfinite public history context")
+    return np.concatenate(
+        [tags, history, np.ones((len(lanes), 1), np.float32), known[:, None].astype(np.float32)], axis=1
+    )
+
+
 class ActionResidual(nn.Module):
     """Direct public pointer/PLAY-vs-DISCARD adjustment; exact zero baseline."""
 
@@ -135,6 +175,8 @@ class Computed(nn.Module):
             add[:, 1] = add[:, 1] + self.glob(c["glob"]) + self.fool(c["fool"])
             if direct_glob is not None:
                 add[:, 1] = add[:, 1] + direct_glob
+            if hasattr(self, "history"):
+                add[:, 1] = add[:, 1] + self.history(c["public_history"])
         return seq + add
 
     def step(self, c, r, chosen, play, toss):
@@ -173,6 +215,8 @@ def direct_checkpoint_contract(contract=DIRECT_CONTRACT):
 
 def load_policy(path, groups, dev="cpu", *, direct=False):
     ck = torch.load(path, map_location="cpu", weights_only=True)
+    if "public_history_contract" in ck or any(k.startswith("computed.history.") for k in ck["model"]):
+        raise ValueError("dormant public history contract requires independent qualification")
     if direct:
         require_direct_native()
         from pathlib import Path
@@ -222,6 +266,11 @@ def forward(m, x, obs, c, amp=True):
 
 
 def on_device(dev, comp, hctx):
+    history = None
+    if len(comp) == 5 and comp[-1].shape == (len(comp[0]), PUBLIC_HISTORY_SIZE):
+        history, comp = comp[-1], comp[:4]
+        if history.dtype != np.float32 or not np.isfinite(history).all():
+            raise ValueError("invalid public history sidecar")
     c = {
         k: torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True)
         for k, v in zip(("glob", "items", "plays", "values"), comp)
@@ -244,6 +293,8 @@ def on_device(dev, comp, hctx):
         if direct.shape != (len(comp[0]), DIRECT_SIZE):
             raise ValueError("direct scoring sidecar shape mismatch")
         c["direct"] = torch.from_numpy(direct).to(dev, non_blocking=True)
+    if history is not None:
+        c["public_history"] = torch.from_numpy(np.ascontiguousarray(history)).to(dev, non_blocking=True)
     c["fool"] = c["glob"][:, FOOL].long()
     if c["glob"].device.type == "cpu":
         c["glob"] = c["glob"].clone()
@@ -256,9 +307,13 @@ def on_device(dev, comp, hctx):
 class Buffers:
     """The computed inputs of a vector environment, refreshed for the lanes in play."""
 
-    def __init__(self, core, n, direct=False, order=False):
+    def __init__(self, core, n, direct=False, order=False, history_known=None):
         self.core = core
         self.order = order
+        if history_known is not None and (direct or order):
+            raise ValueError("public history is an isolated successor contract")
+        self.history_known = history_known
+        self.n = n
         self.all = (
             np.zeros((n, GLOB), np.float32),
             np.zeros((n, ROWS, COLS), np.float32),
@@ -271,7 +326,14 @@ class Buffers:
     def rows(self, live, on):
         if not self.order:
             self.core.computed(live, *self.all)
-            return [z[on] for z in self.all]
+            rows = [z[on] for z in self.all]
+            if self.history_known is not None:
+                lanes = np.arange(self.n)[on]
+                if not np.asarray(live)[lanes].all():
+                    raise ValueError("public history requested for inactive lane")
+                known = np.broadcast_to(np.asarray(self.history_known, dtype=bool), (self.n,))[lanes]
+                rows.append(public_history_inputs(self.core, lanes, known))
+            return rows
         table = self.core.computed(live, *self.all, include_order=True)
         if table is None or len(table) != len(live):
             raise ValueError("native order proposal table unavailable")

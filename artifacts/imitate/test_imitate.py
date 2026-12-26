@@ -321,3 +321,54 @@ def test_ppo_value_sampling_and_stratified_independent_baseline():
     assert set(stats["by_cell"]) == {"0:1", "1:7"}
     single = held_value_deltas(better, baseline, y, d, a, np.zeros(4, int))
     assert single["all"]["nll"]["ucb"] is None
+
+
+
+def test_public_history_adapter_zero_parity_and_each_public_field():
+    from computed import GLOB, PUBLIC_HISTORY_SIZE, ROWS, PublicHistoryAdapter, on_device, public_history_inputs
+
+    class Core:
+        def tag_contexts(self, lanes):
+            return np.stack([np.arange(96, dtype=np.float32) + lane for lane in lanes])
+
+        def public_history_contexts_v1(self, lanes):
+            assert lanes == [3]  # unknown dump history is never read
+            return np.stack([np.arange(44, dtype=np.float32) + lane for lane in lanes])
+
+    core = Core()
+    data = public_history_inputs(core, [3, 5], [True, False])
+    assert data.shape == (2, PUBLIC_HISTORY_SIZE)
+    assert np.array_equal(data[:, -2:], [[1, 1], [1, 0]])
+    assert not data[1, 96:140].any()
+    assert data[1, :96].any()  # offered tags are still independently visible
+
+    m = Computed(16)
+    with torch.no_grad():
+        m.glob[-1].weight.fill_(0.07)
+        m.item[-1].weight.fill_(0.03)
+    seq = torch.zeros(2, ROWS + 4, 16)
+    present = torch.ones(2, ROWS, dtype=torch.bool)
+    raw = [
+        np.ones((2, GLOB), np.float32),
+        np.ones((2, ROWS, 4), np.float32),
+        np.zeros((2, 64), np.int32),
+        np.zeros((2, 64, 2), np.float32),
+    ]
+    hctx = np.zeros((2, 32), np.int32)
+    before = m.tokens(seq, present, on_device("cpu", raw, hctx)).detach()
+    m.history = PublicHistoryAdapter(16)
+    ctx = on_device("cpu", raw + [data], hctx)
+    after = m.tokens(seq, present, ctx)
+    assert torch.equal(before, after)
+    after.sum().backward()
+    assert m.history.proj.weight.grad.abs().sum() > 0
+    with torch.no_grad():
+        m.history.proj.weight.fill_(1)
+        for col in range(PUBLIC_HISTORY_SIZE):
+            changed = data.copy()
+            changed[0, col] += 1
+            q = m.tokens(seq, present, on_device("cpu", raw + [changed], hctx))
+            baseline = m.tokens(seq, present, ctx)
+            assert torch.allclose(q[0, 1] - baseline[0, 1], torch.ones(16))
+            assert torch.equal(q[:, 2:], baseline[:, 2:])
+            assert torch.equal(q[1], baseline[1])
