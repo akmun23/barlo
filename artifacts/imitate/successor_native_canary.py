@@ -22,8 +22,8 @@ from torch import nn
 # Keep qualification outside the files hashed by actor_code_sha. A change to
 # those files requires a new independent qualification and new checkpoints.
 ACTOR_QUALIFICATION = (
-    "5d82dc227e53c38e0ae15c5c5793475f75a4473d8efa34c04d320bff8226ac41",
-    "6012c1654060c91185e38211e2c4a11c3059350361fba8c3e5b3d9f22910a2a2",
+    "fee1bb7c898eb72d73e160ac99847137898493c7ef7fb621397242eb53aa4698",
+    "dcbb704afaa0281cfad63a48ac1c3719ba6301c113f56e1dfce51a5d47d0fa55",
 )
 
 
