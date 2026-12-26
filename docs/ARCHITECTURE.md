@@ -153,13 +153,3 @@ PR on `workflow_dispatch` or `model-<id>-v*` tags.
 - Architecture constraint for any continuation: keep `value_bins: 0` and
   `all_stakes: true` (which keeps `deck_emb=True`), otherwise the checkpoint
   config or tensor shapes will not match.
-
-### Faster local PPO training
-
-The training speed-ups (length-sorted microbatches, fewer CPU/GPU
-synchronizations and rollout copies, batched GAE terms) are part of the agent
-source in `engine/agent`. On a 4 GiB RTX 3050 Ti a larger microbatch (32 → 256)
-took four updates from 49.6 s to 29.5 s, and sorting took one 4,096-row update
-from 3.02 s to 2.50 s. They change floating-point order only, not observations,
-actions, rules or checkpoint format.
-
