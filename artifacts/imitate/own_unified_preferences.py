@@ -1199,6 +1199,44 @@ def selftest():
     print("terminal evidence, paired signs, grouped split and strict journal provenance regression passed", flush=True)
 
 
+def direct_label_receipt(proof):
+    """Immutable V8 logical evidence receipt, independent of SQLite WAL layout."""
+    if proof.native != CLEAN_NATIVE or proof.qualified != {CLEAN_NATIVE}:
+        raise ValueError("direct label receipt requires exact corrected native")
+    path = BASE / f"{CLEAN_STEM}.plan.json"
+    report_path = BASE / f"{CLEAN_STEM}.json"
+    plan, report = json.loads(path.read_text()), json.loads(report_path.read_text())
+    digest = sha(path)
+    check_plan_collisions(path, [e["root"] for e in plan["roots"]], PREPARED[CLEAN_STEM])
+    clean_plan_source(plan, proof.model, proof.ranker, proof.native)
+    rows = proof.prepared(CLEAN_STEM, report, plan, digest)
+    if not rows or len(rows) != len(report["roots"]):
+        raise ValueError("direct label receipt requires complete verified terminal report")
+    runs = [
+        (name, meta)
+        for name, meta in proof.runs
+        if name.startswith((f"{CLEAN_STEM}-discovery:", f"{CLEAN_STEM}-confirm:"))
+    ]
+    if len(runs) != 2:
+        raise ValueError("direct label receipt has ambiguous generations")
+    h = hashlib.sha256()
+    for name, meta in sorted(runs):
+        h.update(encode([name, meta]).encode())
+        for task, result in sorted(proof.bank(name).items()):
+            h.update(encode([task, result]).encode())
+            h.update(b"\n")
+    return dict(
+        plan_sha=digest,
+        report_sha=sha(report_path),
+        logical_journal_sha=h.hexdigest(),
+        source_manifest_sha=plan["source_manifest_sha"],
+        source_sha=plan["source_sha"],
+        native=CLEAN_NATIVE,
+        roots=len(rows),
+        stages=plan["stages"],
+    )
+
+
 def direct_training_contract(args, metadata):
     """The new wheel changes only the sidecar input; clean labels stay V8-proven.
 
@@ -1304,6 +1342,11 @@ def main():
         roots, pref, ties, controls, status, source_hashes = load(
             args.sources, proof, not args.run, args.objective == "uncertainty"
         )
+        if direct:
+            receipt = direct_label_receipt(proof)
+            if receipt["report_sha"] != source_hashes.get(CLEAN_STEM):
+                raise ValueError("clean terminal evidence changed during direct input load")
+            metadata["direct_label_receipt"] = receipt
     finally:
         proof.close()
     if not roots:
