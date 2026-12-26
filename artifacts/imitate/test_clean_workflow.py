@@ -654,6 +654,32 @@ def test_retired_clean_generation_and_disjoint_next_registry():
         synthetic.require_native(HISTORICAL_CLEAN.native)
 
 
+def test_final_v19_dormant_pin_and_both_patch_receipts(monkeypatch):
+    from dataclasses import replace
+
+    import label_journal as journal
+
+    final = journal.V19_CANDIDATE
+    assert final.native == "dd2757a1bf6eb6809ce559ea66392c68ee98f71289b110dd4a303d1c155a1844"
+    assert journal.known_clean_native(journal.RETIRED_V19_NATIVE)
+    with pytest.raises(ValueError, match="retired or unqualified"):
+        journal.require_clean_native(journal.RETIRED_V19_NATIVE)
+    # Model the future explicit activation without changing any registry source.
+    monkeypatch.setattr(journal, "SELECTED_CLEAN", replace(final, qualified=True))
+    patches = {
+        "antezero-public-hand-joker-visibility.patch": journal.CLEAN_SOURCE_PATCH_SHA,
+        "antezero-public-stone-target-v19-research.patch": journal.V19_SOURCE_PATCH_SHA,
+    }
+    monkeypatch.setattr(journal, "sha", lambda path: patches[path.name])
+    journal.require_clean_native(final.native)
+    for name in tuple(patches):
+        expected = patches[name]
+        patches[name] = "changed"
+        with pytest.raises(ValueError, match="source patch changed"):
+            journal.require_clean_native(final.native)
+        patches[name] = expected
+
+
 def test_clean_winner_controls_family_balanced_and_receipted(tmp_path, monkeypatch):
     import own_unified_preferences as trainer
     from winner_retention import family

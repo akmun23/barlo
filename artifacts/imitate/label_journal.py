@@ -73,7 +73,7 @@ NEXT_CLEAN = CleanGeneration(
 )
 # V19 candidate is not active until complete independent native/actor proof.
 V19_CANDIDATE = CleanGeneration(
-    "36e67d5876488134c7c1df4f12916eb6c23935e30ee8f6fc30daf9ceb51a1db4",
+    "dd2757a1bf6eb6809ce559ea66392c68ee98f71289b110dd4a303d1c155a1844",
     False,
     ((80_320_000_000, 1800),),
     80_310_000_000,
@@ -85,7 +85,9 @@ CLEAN_GENERATIONS = (HISTORICAL_CLEAN, NEXT_CLEAN, V19_CANDIDATE)
 
 SELECTED_CLEAN = NEXT_CLEAN
 CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b730a7495dea8"
-V19_SOURCE_PATCH_SHA = "a672d4026a4d210a15e7a8fafa1a13416cede7b9f20080517de915d7086e2b48"
+V19_SOURCE_PATCH_SHA = "58a91a99223259c305e3612924b0361a014a651257282599ed14fdfbab809893"
+# The preliminary V19 lacked the verified final public Oracle normalization.
+RETIRED_V19_NATIVE = "36e67d5876488134c7c1df4f12916eb6c23935e30ee8f6fc30daf9ceb51a1db4"
 CLEAN_NATIVE = SELECTED_CLEAN.native
 CLEAN_STEM = SELECTED_CLEAN.stem
 CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
@@ -93,7 +95,7 @@ CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 
 def known_clean_native(native):
-    return any(native == generation.native for generation in CLEAN_GENERATIONS)
+    return native == RETIRED_V19_NATIVE or any(native == generation.native for generation in CLEAN_GENERATIONS)
 
 
 def require_clean_native(native):
