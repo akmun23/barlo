@@ -123,19 +123,22 @@ def train(args):
     w = models[best["ridge"]]
     p = z @ w.T
     lower = p.mean(1) - best["certainty"] * p.std(1)
+    held_discovery = aggregate(lower, test, best["threshold"], d)
+    held_confirmation = aggregate(lower, test, best["threshold"], c)
+    enabled = bool(valid) and merit(held_discovery) >= 0 and merit(held_confirmation) > 0
     report = dict(
-        enabled=bool(valid),
+        enabled=enabled,
         pairs=len(x),
         groups=len(np.unique(seeds)),
         chosen=best,
-        held_discovery=aggregate(lower, test, best["threshold"], d),
-        held_confirmation=aggregate(lower, test, best["threshold"], c),
+        held_discovery=held_discovery,
+        held_confirmation=held_confirmation,
     )
     state = dict(
         mu=torch.tensor(mu),
         sd=torch.tensor(sd),
         weights=torch.tensor(w),
-        enabled=bool(valid),
+        enabled=enabled,
         threshold=best["threshold"],
         certainty=best["certainty"],
         report=report,
