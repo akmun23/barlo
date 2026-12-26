@@ -526,9 +526,9 @@ def v3_nominate(root, obs, mask, spec, packet, row):
 def v3_plan_entries(native, role):
     """Dormant planner for screened roots. Replay again at execution before grading."""
     from harvest_coverage import coverage_v3_partition, v3_capture_native
-    from own_terminal_teacher import SuccessorNative
+    from own_terminal_teacher import SuccessorReplayNative
 
-    if not isinstance(native, SuccessorNative):
+    if not isinstance(native, SuccessorReplayNative):
         raise ValueError("coverage-v3 requires successor native")
     entries = []
     for start in range(0, len(native.rows), native.n):
@@ -544,7 +544,7 @@ def v3_plan_entries(native, role):
             if part["role"] != role or not v3_role_root(part, root) or root["disposition"].startswith("deterministic-"):
                 raise ValueError("coverage-v3 root outside assigned strategic choices")
             proof = dict(root)
-            v3_capture_native(proof, native.core, native.buf, int(on[j]))
+            v3_capture_native(proof, native.core, native.buf, int(on[j]),packet=packet,row=j)
             if (proof != root or list(map(int, b[4][j])) != root["hctx"]
                     or hashlib.sha256(packet.history[j].tobytes()).hexdigest() != root["public_context_sha"]):
                 raise ValueError("coverage-v3 replayed public context, pack or pointer proof differs")
@@ -917,16 +917,26 @@ def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE, *, a
         or manifest.get("source_sha") != sha(source)
     ):
         raise ValueError("clean harvest provenance or completed cohort differs")
+    verify_durable_source(manifest,source,journal)
+    return manifest, source, journal
+
+
+def verify_durable_source(manifest,source,journal):
+    """Shared exact source export and durable cohort identity, no policy fallback."""
+    meta=manifest["meta"]
+    base,games=meta["base"],meta["games"]
+    if not source.is_file() or not journal.is_file() or manifest.get("source_sha")!=sha(source):
+        raise ValueError("clean harvest source export differs")
     expected = {(DECKS[i % len(DECKS)], base + i) for i in range(games)}
     generation = json.dumps(meta, sort_keys=True)
     with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
         if (
-            db.execute("SELECT metadata FROM clean_generation").fetchall() != [(generation,)]
+            db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]
+            or db.execute("SELECT metadata FROM clean_generation").fetchall() != [(generation,)]
             or db.execute("SELECT DISTINCT run FROM games").fetchall() != [(generation,)]
             or set(db.execute("SELECT deck,seed FROM games WHERE run=?", (generation,))) != expected
         ):
             raise ValueError("clean harvest durable journal is incomplete or changed")
-    return manifest, source, journal
 
 
 def clean_episodes(manifest, source, journal):
@@ -990,7 +1000,13 @@ def clean_episodes(manifest, source, journal):
                     if copy.get("pack_shape") != r.get("pack_shape"):
                         raise ValueError("coverage-v3 pack visit history differs")
             if v3:
-                v3_replay_episode(replay, ep)
+                config=None
+                if manifest["meta"].get("policy_kind")=="native-bootstrap-v1":
+                    from successor_bootstrap_teacher import Config
+                    if ep.get("approximate_rng_order") is not False:
+                        raise ValueError("bootstrap source lacks exact fresh RNG-order evidence")
+                    config=Config(**manifest["meta"]["policy_receipt"]["configuration"])
+                v3_replay_episode(replay, ep,bootstrap_config=config)
             yield ep
     if len(groups) != manifest["source_groups"] or (v3 and role_groups != manifest["role_groups"]):
         raise ValueError("clean export incomplete or duplicate canonical lineage/role")
@@ -1022,11 +1038,7 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
         raise ValueError("duplicate clean source roots")
     episodes = clean_episodes(manifest, source, journal)
     if v3:
-        source_counts={}
-        requirements = v3_screening(episodes, plan["source_role"], plan["screening"], {v3_root_key(e["root"]) for e in plan["roots"]},source_counts=source_counts)
-        if plan["pack_requirements"] != sorted(map(list, requirements)) or plan.get("source_ante_counts")!={k:dict(v) for k,v in sorted(source_counts.items())}:
-            raise ValueError("coverage-v3 reachable joint source quota/ante counts differ")
-        validate_v3_plan(plan, manifest)
+        verify_v3_plan_source(plan,manifest,episodes)
         return manifest, source, journal
     for ep in episodes:
         for r in ep["roots"]:
@@ -1132,6 +1144,15 @@ def select_clean_curriculum(possible, limit=96):
         splits[split(r)] += 1
         modes[r["focus"]] += 1
     return out, decks, splits, modes
+
+
+def verify_v3_plan_source(plan,manifest,episodes,*,require_coverage=True):
+    """Shared exact replayed source roots/role/ante ledger for either policy kind."""
+    source_counts={}
+    requirements=v3_screening(episodes,plan["source_role"],plan["screening"],{v3_root_key(e["root"]) for e in plan["roots"]},source_counts=source_counts)
+    if plan["pack_requirements"]!=sorted(map(list,requirements)) or plan.get("source_ante_counts")!={k:dict(v) for k,v in sorted(source_counts.items())}:
+        raise ValueError("coverage-v3 reachable joint source quota/ante counts differ")
+    validate_v3_plan(plan,manifest,raise_on_failure=require_coverage)
 
 
 def build_clean_plan(manifest_path):
@@ -1424,37 +1445,281 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     atomic(BASE / f"{stem}.json", report)
 
 
+def nominate_bootstrap_pilot_root(root,receipt,*,max_arms=8):
+    """One exact complete bounded catalog, or an explicit eligible shortage."""
+    from harvest_coverage import coverage_v3_partition
+    from own_terminal_teacher import SuccessorReplayNative
+    from successor_mechanic_candidates import CandidateTargetShortage
+
+    native=SuccessorReplayNative([root],1,receipt=receipt,threads=1)
+    try:
+        try:
+            entries=v3_plan_entries(native,coverage_v3_partition(root["script"])["role"])
+        except CandidateTargetShortage as exc:
+            return None,str(exc)
+        entry=entries[0]
+        if len(entry["actions"])>max_arms:
+            return None,f"complete catalog has {len(entry['actions'])} arms (pilot bound {max_arms})"
+        return entry,None
+    finally:
+        native.close()
+
+
+def build_bootstrap_pilot(manifest_path,receipt_path,policy_path,slots):
+    """Pre-outcome 2 roots per role×split×horizon; shortage is explicit, never filled by other cells."""
+    from harvest_coverage import require_v3_actor_contract
+    from mechanic_requirements import HORIZONS
+    from successor_actor import validate_native
+    from successor_bootstrap_receipt import KIND, SCHEMA, stages_for, terminal_stem
+    from successor_bootstrap_receipt import generation_identity as bootstrap_identity
+    from successor_bootstrap_teacher import Config, validate_identity
+    from successor_journal import _bootstrap_source, digest, require_bootstrap_purpose
+
+    require_v3_actor_contract()
+    require_bootstrap_purpose("qualification-pilot")
+    native_sha=sha(next(Path(sim.__file__).parent.glob("*.so")))
+    receipt=json.loads(receipt_path.read_bytes())
+    validate_native(sim,V3_ACTIONS,tuple(receipt["selectors"]),receipt,native_sha)
+    policy=json.loads(policy_path.read_bytes())
+    validate_identity(native_sha,Config(**policy["configuration"]),policy)
+    manifest=json.loads(manifest_path.read_bytes())
+    meta=manifest["meta"]
+    source_policy=meta["policy_receipt"]
+    purpose="qualification-pilot"
+    common=dict(coverage_version=3,purpose=purpose,continuation=KIND,ranker_sha=None,wheel_sha=native_sha,
+                policy_receipt=policy,policy_sha=policy["policy_sha"],source_policy_receipt=source_policy,
+                source_policy_sha=source_policy["policy_sha"],source_base=meta["base"],source_games=meta["games"],
+                source_manifest=manifest_path.name,source_manifest_sha=sha(manifest_path),source_path=manifest["source_path"],
+                source_sha=manifest["source_sha"],actor_schema=meta["actor_schema"])
+    # Source manifest gate has no selected-root dependency; bind exact receipt,
+    # reserved cohort, and bytes before opening the verified source stream.
+    source_identity=dict(schema=SCHEMA,policy_kind=KIND,purpose=purpose,role="fatal",stages=list(stages_for(purpose)["fatal"]),
+                         native=native_sha,policy_sha=policy["policy_sha"],source_policy_sha=source_policy["policy_sha"],
+                         source_policy_receipt_sha=digest(source_policy),source_base=meta["base"],source_games=meta["games"],
+                         source_manifest_sha=common["source_manifest_sha"],source_sha=common["source_sha"],
+                         actor_schema=meta["actor_schema"],actor_receipt_sha=digest(receipt))
+    verified,src,journal=_bootstrap_source(common,source_identity)
+    episodes=list(clean_episodes(verified,src,journal))
+    for role in V3_PHASES:
+        selected=[]
+        exclusions={}
+        cell_counts=collections.Counter()
+        groups=set()
+        for ep in sorted(episodes,key=lambda e:e["seed"]):
+            if ep["role"]!=role:
+                continue
+            cell=(ep["split"],ep["horizon"])
+            if cell_counts[cell]>=2 or ep["source_group"] in groups:
+                continue
+            for root in sorted(ep["roots"],key=lambda r:r["decision_index"]):
+                if not v3_role_root(ep,root) or root["disposition"].startswith("deterministic-"):
+                    continue
+                entry,reason=nominate_bootstrap_pilot_root(root,receipt)
+                if entry is None:
+                    exclusions[v3_root_key(root)]=reason
+                    continue
+                selected.append(entry)
+                groups.add(ep["source_group"])
+                cell_counts[cell]+=1
+                break
+        gaps={f"{split}|{horizon}":2-cell_counts[split,horizon] for split in ("train","val","test") for horizon in HORIZONS if cell_counts[split,horizon]<2}
+        if not selected:
+            print(json.dumps(dict(role=role,roots=0,gaps=gaps,nomination_shortages=len(exclusions))),flush=True)
+            continue
+        keys={v3_root_key(e["root"]) for e in selected}
+        ledger={}
+        for ep in episodes:
+            for root in ep["roots"]:
+                key=v3_root_key(root)
+                if ep["role"]!=role or not v3_role_root(ep,root):
+                    status="outside-role"
+                elif root["disposition"].startswith("deterministic-"):
+                    status=root["disposition"]
+                else:
+                    status="qualified" if key in keys else "quota-not-selected"
+                ledger[key]=status
+        source_counts={}
+        required=v3_screening(episodes,role,ledger,keys,source_counts=source_counts)
+        plan=dict(common,source_role=role,stages=list(stages_for(purpose)[role]),roots=selected,screening=ledger,
+                  pack_requirements=sorted(map(list,required)),source_ante_counts={k:dict(v) for k,v in sorted(source_counts.items())},
+                  pilot_gaps=gaps,pilot_nomination_shortages=exclusions)
+        verify_v3_plan_source(plan,verified,iter(episodes),require_coverage=False)
+        raw=json.dumps(plan).encode()
+        identity=bootstrap_identity(raw,receipt,native_sha=native_sha,policy_receipt=policy,slots=slots)
+        path=BASE/f"{terminal_stem(identity)}.plan.json"
+        if path.exists():
+            if path.read_bytes()!=raw:
+                raise ValueError("immutable bootstrap pilot plan differs")
+        else:
+            atomic(path,plan)
+            if path.read_bytes()!=raw:
+                raise ValueError("bootstrap canonical plan encoding differs")
+        print(json.dumps(dict(role=role,plan=path.name,roots=len(selected),arms=sum(len(e["actions"]) for e in selected),gaps=gaps,nomination_shortages=len(exclusions))),flush=True)
+
+
+def bootstrap_qualification_smoke(receipt_path,policy_path,slots):
+    """Exactly two predeclared early TRAIN seeds, one small complete real root.
+
+    Temporary actual journal, never a production source or training report.
+    No actor checkpoint, optimization, or historical data is opened.
+    """
+    import tempfile
+
+    from harvest_coverage import (
+        coverage_v3_partition,
+        coverage_v3_schema,
+        record_shard,
+        require_v3_actor_contract,
+        v3_replay_episode,
+    )
+    from own_terminal_teacher import BootstrapNative
+    from paired_fp32_eval import all_clean_reserved_seeds, clean_seed_guard
+    from successor_actor import exact_options, validate_native
+    from successor_bootstrap_receipt import KIND, SCHEMA, SOURCE_SCHEMA, stages_for
+    from successor_bootstrap_teacher import Config, validate_identity
+    from successor_journal import (
+        BOOTSTRAP_SOURCE_COHORT,
+        _grade_panel,
+        digest,
+        reconstruct_report,
+        require_bootstrap_approximation,
+        require_bootstrap_purpose,
+        writer_source_digest,
+    )
+
+    require_v3_actor_contract()
+    require_bootstrap_purpose("qualification-smoke")
+    if BOOTSTRAP_SOURCE_COHORT is None:
+        raise ValueError("bootstrap smoke requires exact reserved source cohort")
+    native_sha,source_policy_sha,base,games=BOOTSTRAP_SOURCE_COHORT
+    actual=sha(next(Path(sim.__file__).parent.glob("*.so")))
+    receipt=json.loads(receipt_path.read_bytes())
+    policy=json.loads(policy_path.read_bytes())
+    config=Config(**policy["configuration"])
+    validate_identity(actual,config,policy)
+    validate_native(sim,V3_ACTIONS,receipt["selectors"],receipt,actual)
+    if actual!=native_sha or policy["policy_sha"]!=source_policy_sha:
+        raise ValueError("bootstrap smoke source reservation differs")
+    require_bootstrap_approximation(dict(native=actual))
+    requested=set(range(base,base+games))
+    headers=clean_seed_guard(requested,extra_reserved=all_clean_reserved_seeds()-requested)
+    todo=[]
+    for role in V3_PHASES:
+        for seed in sorted(headers):
+            deck=DECKS[(seed-base)%len(DECKS)]
+            part=coverage_v3_partition(f"seed {headers[seed]} deck {deck} stake 8\n")
+            if part["role"]==role and part["split"]=="train" and part["horizon"]=="early":
+                todo.append((deck,seed))
+                break
+    if len(todo)!=2:
+        raise ValueError("bootstrap smoke predeclared early TRAIN seeds unavailable")
+    meta=dict(schema=SOURCE_SCHEMA,purpose="qualification-smoke",coverage_version=3,policy_kind=KIND,policy_receipt=policy,actor_receipt=receipt,
+              native=actual,ranker=None,base=base,games=games,actor_schema=coverage_v3_schema(),rng_order="actual-fresh-no-reseed")
+    group=json.dumps(meta,sort_keys=True)
+    with contextlib.closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE games(run TEXT,deck TEXT,seed INTEGER,payload BLOB,PRIMARY KEY(run,deck,seed))")
+        if record_shard(todo,db,group,None,None,2,"cpu",actor_receipt=receipt)!=2:
+            raise ValueError("bootstrap smoke incomplete source")
+        episodes=[json.loads(zlib.decompress(row[0])) for row in db.execute("SELECT payload FROM games ORDER BY seed")]
+    from harvest_coverage import BalatroVecEnv, mh
+    with contextlib.closing(BalatroVecEnv(1,threads=1,**exact_options({**mh.options(),"record":True}))) as env:
+        for ep in episodes:
+            v3_replay_episode(env,ep,bootstrap_config=config)
+    print(json.dumps(dict(smoke_sources=[dict(seed=e["seed"],deck=e["deck"],steps=e["native_steps"],roots=len(e["roots"])) for e in episodes])),flush=True)
+    selected=None
+    for ep in episodes:
+        for root in sorted(ep["roots"],key=lambda r:r["decision_index"]):
+            if not v3_role_root(ep,root) or root["disposition"].startswith("deterministic-"):
+                continue
+            entry,reason=nominate_bootstrap_pilot_root(root,receipt,max_arms=4)
+            if entry is not None:
+                selected=(ep,entry)
+                break
+        if selected is not None:
+            break
+    if selected is None:
+        raise ValueError("bootstrap smoke no complete 2–4 arm strategic root; no labels")
+    ep,entry=selected
+    purpose="qualification-smoke"
+    plan=dict(coverage_version=3,purpose=purpose,continuation=KIND,policy_sha=policy["policy_sha"],ranker_sha=None,
+              roots=[entry],stages=list(stages_for(purpose)[ep["role"]]),source_role=ep["role"])
+    identity=dict(schema=SCHEMA,purpose=purpose,policy_kind=KIND,native=actual,policy_sha=policy["policy_sha"],
+                  source_policy_sha=source_policy_sha,source_base=base,source_games=games,source_subset=todo,
+                  source_subset_sha=digest([meta,episodes]),actor_receipt_sha=digest(receipt),policy_receipt_sha=digest(policy),
+                  writer_sha=writer_source_digest(),plan_sha=digest(plan),roots_sha=digest([entry["root"]]),
+                  role=ep["role"],stages=plan["stages"],discovery=8,confirmation=24,precision="cpu-public-fp32",slots=slots)
+    native=BootstrapNative([entry["root"]],slots,receipt=receipt,policy_receipt=policy,episodes=[ep],config=config)
+    try:
+        if encode(v3_plan_entries(native,ep["role"]))!=encode([entry]):
+            raise ValueError("bootstrap smoke immutable catalog differs")
+        with tempfile.TemporaryDirectory(prefix="barlo-bootstrap-smoke-") as temporary:
+            path=Path(temporary)/"smoke.sqlite3"
+            for phase in ("discovery","confirm"):
+                _grade_panel(native,None,plan,identity,path,phase,"cpu")
+            with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro",uri=True)) as db:
+                if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+                    raise ValueError("bootstrap smoke journal integrity differs")
+                report=reconstruct_report(db,plan,identity)
+            row=report["roots"][0]
+            print(json.dumps(dict(purpose=purpose,root=entry["root"]["fingerprint"],arms=row["actions"],
+                       discovery=row["discovery"],confirmation=row["confirmation"],
+                       discovery_approximate_rng_order=row["discovery_approximate_rng_order"],confirmation_approximate_rng_order=row["confirmation_approximate_rng_order"],
+                       receipt=report["successor_receipt"],training_admitted=False)),flush=True)
+    finally:
+        native.close()
+
+
 def successor_cli(args):
     from harvest_coverage import require_v3_actor_contract
+    from own_terminal_teacher import BootstrapNative, SuccessorNative
     from successor_journal import (
+        _bootstrap_source,
+        _identity_arms,
         generation_identity,
         grade_successor_plan,
         load_verified_reader,
-        plan_arms,
         require_aggregate_mechanic_prelabel,
         stem_for,
     )
 
     require_v3_actor_contract()
-    require_aggregate_mechanic_prelabel()
+    boot=args.successor_bootstrap_policy is not None
+    if not (boot and args.run):
+        require_aggregate_mechanic_prelabel()
     if (args.prepared or args.clean_manifest or args.slots is None or args.slots <= 0
             or (args.discovery, args.confirm) != (8, 24)
-            or args.successor_checkpoint is None or args.successor_receipt is None):
-        raise ValueError("successor route requires explicit plan/checkpoint/receipt, slots and exact 8/24 panels")
-    from own_terminal_teacher import SuccessorNative
-
+            or boot == (args.successor_checkpoint is not None) or args.successor_receipt is None):
+        raise ValueError("successor route requires explicit plan/one policy/receipt, slots and exact 8/24 panels")
     raw = args.successor_plan.read_bytes()
+    plan=json.loads(raw)
     receipt = json.loads(args.successor_receipt.read_bytes())
     native_hash = sha(next(Path(sim.__file__).parent.glob("*.so")))
-    identity = generation_identity(raw, receipt, native_sha=native_hash,
-                                   model_sha=sha(args.successor_checkpoint), device=args.device, slots=args.slots)
+    if boot:
+        from successor_bootstrap_receipt import generation_identity as bootstrap_identity
+        from successor_bootstrap_teacher import Config
+        if args.device!="cpu":
+            raise ValueError("bootstrap labels require CPU exact policy")
+        policy=json.loads(args.successor_bootstrap_policy.read_bytes())
+        identity=bootstrap_identity(raw,receipt,native_sha=native_hash,policy_receipt=policy,slots=args.slots)
+    else:
+        identity = generation_identity(raw, receipt, native_sha=native_hash,
+                                       model_sha=sha(args.successor_checkpoint), device=args.device, slots=args.slots)
     stem = stem_for(identity)
     plan_path = BASE / f"{stem}.plan.json"
     if args.successor_plan.resolve() != plan_path.resolve():
         raise ValueError("successor terminal plan has noncanonical path")
-    rows, _ = plan_arms(json.loads(raw))
-    native = SuccessorNative(rows, args.slots, receipt=receipt, model_path=args.successor_checkpoint,
-                             threads=2 if args.device == "cpu" else 6)
+    rows, _ = _identity_arms(plan,identity)
+    if boot:
+        manifest,src,journal=_bootstrap_source(plan,identity)
+        wanted={r["seed"] for r in rows}
+        episodes={ep["seed"]:ep for ep in clean_episodes(manifest,src,journal) if ep["seed"] in wanted}
+        if set(episodes)!=wanted:
+            raise ValueError("bootstrap selected source episodes missing")
+        native=BootstrapNative(rows,args.slots,receipt=receipt,policy_receipt=policy,
+                               episodes=[episodes[r["seed"]] for r in rows],config=Config(**policy["configuration"]))
+    else:
+        native = SuccessorNative(rows, args.slots, receipt=receipt, model_path=args.successor_checkpoint,
+                                 threads=2 if args.device == "cpu" else 6)
     try:
         route = grade_successor_plan if args.run else load_verified_reader
         result = route(native, plan_path, BASE / f"{stem}.json", BASE / f"{stem}.sqlite3", device=args.device)
@@ -1476,15 +1741,28 @@ def main():
     )
     p.add_argument("--successor-plan", type=Path, help="exact successor grade (--run) or verified reader")
     p.add_argument("--successor-checkpoint", type=Path)
+    p.add_argument("--successor-bootstrap-policy", type=Path)
+    p.add_argument("--bootstrap-pilot-manifest",type=Path)
+    p.add_argument("--bootstrap-smoke",action="store_true")
     p.add_argument("--successor-receipt", type=Path)
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     args = p.parse_args()
+    if args.bootstrap_smoke:
+        if args.run or args.prepared or args.clean_manifest or args.successor_plan or args.successor_checkpoint or args.bootstrap_pilot_manifest or args.successor_receipt is None or args.successor_bootstrap_policy is None or args.device!="cpu" or not args.slots or args.slots>16:
+            raise ValueError("bootstrap smoke requires explicit CPU actor/policy receipts and ≤16 slots")
+        bootstrap_qualification_smoke(args.successor_receipt,args.successor_bootstrap_policy,args.slots)
+        return
+    if args.bootstrap_pilot_manifest is not None:
+        if args.run or args.prepared or args.clean_manifest or args.successor_plan or args.successor_checkpoint or args.successor_receipt is None or args.successor_bootstrap_policy is None or args.device!="cpu" or not args.slots:
+            raise ValueError("bootstrap pilot plan requires exact source/actor/policy, CPU and slots only")
+        build_bootstrap_pilot(args.bootstrap_pilot_manifest,args.successor_receipt,args.successor_bootstrap_policy,args.slots)
+        return
     if args.successor_plan is not None:
         successor_cli(args)
         return
-    if args.successor_checkpoint is not None or args.successor_receipt is not None:
+    if args.successor_checkpoint is not None or args.successor_receipt is not None or args.successor_bootstrap_policy is not None:
         raise ValueError("successor checkpoint/receipt requires explicit successor plan")
     if args.device == "cpu" and not args.prepared:
         raise ValueError("CPU FP32 is supported only for explicit prepared curriculums")

@@ -250,7 +250,11 @@ def derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms, *, ep
                 add(effect,boss,reroll,select)
     from mechanic_deck_evidence import deck_nominations
 
-    deck_nominations(root,obs,context,arms,add)
+    if packet is None:
+        deck_nominations(root,obs,context,arms,add)
+    else:
+        from successor_actor import public_fool_center
+        deck_nominations(root,obs,context,arms,add,fool_prior=public_fool_center(packet,packet_row))
     return tuple(result[k] for k in sorted(result))
 
 
@@ -276,9 +280,69 @@ class VerifiedMechanics:
     comparisons: tuple[Comparison, ...]
     structural: tuple[str, ...]
     events: object
+    suffix: object | None = None
 
 
-def _join_verified(root, arms, structural, events):
+def _economy_suffix_choice(root,obs,arms):
+    """One predeclared visible eligible pair, never choose by sampled results."""
+    from mechanic_economy_evidence import _interest
+    from mechanic_economy_suffix import INCOME, PLAIN, SKIP
+
+    base=arms[0]
+    if root["family"] not in ("hand","blind"):
+        return None
+    def sell(a):
+        name=NAMES[a[0]]
+        if a[1] or not name.startswith("SELL_JOKER_"):
+            return False
+        item=root["public_items"].get(str(a[0]))
+        if root["family"]=="blind":
+            return item=="j_diet_cola"
+        if item in INCOME:
+            return True
+        slot=int(name.rsplit("_",1)[1])
+        row=group(obs,"jokers")[slot]
+        return item in PLAIN and (row[13] or (_interest(obs,obs[12])!=_interest(obs,obs[12]+row[10])))
+    def hold(a):
+        return a==SKIP if root["family"]=="blind" else bool(a[1] and family(NAMES[a[0]])=="PLAY")
+    return next(((base,a) for a in arms[1:] if hold(base) and sell(a) or sell(base) and hold(a)),None)
+
+
+def _suffix_comparison(root,arms,events,suffix):
+    """Authenticate the actual checked suffix structure before semantic promotion."""
+    from mechanic_economy_suffix import INCOME, paths
+
+    if suffix is None:
+        return ()
+    if (suffix.root_key!=events.root_key or suffix.world!=events.world or suffix.actor_receipt_sha!=events.actor_receipt_sha
+            or len(suffix.arms)!=2 or suffix.arms[0]!=arms[0] or not set(suffix.arms)<=set(arms)):
+        raise ValueError("mechanic suffix root/actor/world/ordered pair differs")
+    expected=paths(root,suffix.arms)
+    if len(suffix.attempted_bindings)>2 or any(path!=expected[i] or len(bindings)>len(path) or any(len(b)!=64 or set(b)-set("0123456789abcdef") for b in bindings)
+           for i,(path,bindings) in enumerate(suffix.attempted_bindings)):
+        raise ValueError("mechanic suffix action/binding chain differs")
+    w=suffix.witness
+    if w is None:
+        if not suffix.unavailable:
+            raise ValueError("mechanic suffix missing disposition")
+        return ()
+    if suffix.unavailable or len(suffix.attempted_bindings)!=2 or (w.root_key,w.world,w.actor_receipt_sha)!=(suffix.root_key,suffix.world,suffix.actor_receipt_sha):
+        raise ValueError("mechanic suffix witness identity differs")
+    for path,steps,(_,bindings) in zip(expected,(w.hold,w.sold),suffix.attempted_bindings,strict=True):
+        if tuple(s.event.arm for s in steps)!=path or tuple(s.event.binding.hex() for s in steps)!=bindings or any(s.event.world!=suffix.world for s in steps):
+            raise ValueError("mechanic suffix completed chain differs")
+    if w.comparison is not None:
+        return (w.comparison,)
+    if root["family"]=="hand" and w.kind=="income" and w.item in INCOME and w.isolated_effect>0:
+        row=Evidence(root["script"],root["ante"],"hand","income",w.item,RULES["income"].contrast,Stage.NOMINATED)
+        admit(row)
+        return (Comparison(events.root_key,expected[0][0],expected[1][0],row),)
+    # Rental/interest suffix results remain separate measured diagnostics,
+    # never forged shop-acquisition modifier evidence.
+    return ()
+
+
+def _join_verified(root, arms, structural, events,suffix=None):
     """Validate complete identities; only the native wrapper may call this join."""
     from mechanic_event_evidence import event_world
 
@@ -300,7 +364,7 @@ def _join_verified(root, arms, structural, events):
         if len(binding) != 64 or set(binding) - set("0123456789abcdef"):
             raise ValueError("mechanic event step binding malformed")
     pairs = {}
-    for evidence, allowed, semantic in ((structural, set(arms), False), (events.comparisons, step_arms, True)):
+    for evidence, allowed, semantic in ((structural, set(arms), False), (events.comparisons, step_arms, True),(_suffix_comparison(root,arms,events,suffix),set(arms),True)):
         if len({p.identity for p in evidence})!=len(evidence):
             raise ValueError("mechanic duplicate comparison identity")
         for p in evidence:
@@ -315,7 +379,7 @@ def _join_verified(root, arms, structural, events):
             # Only actual native event attribution supersedes the structural
             # nomination; both retain the same exact terminal edge identity.
             pairs[p.identity] = replace(p,evidence=replace(p.evidence,edge_id=p.identity,stage=Stage.NATIVE_QUALIFIED if semantic else Stage.NOMINATED))
-    return VerifiedMechanics(tuple(pairs[k] for k in sorted(pairs)),tuple(sorted(p.identity for p in structural)),events)
+    return VerifiedMechanics(tuple(pairs[k] for k in sorted(pairs)),tuple(sorted(p.identity for p in structural)),events,suffix)
 
 
 def verified_comparisons(native, root_index, arms, episode):
@@ -329,5 +393,11 @@ def verified_comparisons(native, root_index, arms, episode):
     represented=derive_comparisons(root,b[0][0],b[2][0],b[3][0],b[4][0],packet.zone_counts[0],packet.history[0],arms,episode=episode,packet=packet)
     # The checked common-world steps cover every exact arm; no duplicate
     # native preflight is required here after source/packet verification.
+    pair=_economy_suffix_choice(root,b[0][0],arms)
     events=_checked_native_events(native,root_index,arms,root,episode)
-    return _join_verified(root,arms,represented,events)
+    suffix=None
+    if pair is not None:
+        from mechanic_economy_suffix import checked_economy_suffix
+
+        suffix=checked_economy_suffix(native,root_index,pair,episode)
+    return _join_verified(root,arms,represented,events,suffix)

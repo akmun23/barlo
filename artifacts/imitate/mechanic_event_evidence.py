@@ -166,7 +166,7 @@ def _hiker(before, after, slot, gain):
     return Counter(old) == Counter(new)
 
 
-def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right, *, episode=None):
+def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right, *, episode=None, fool_prior=None, known_fool=False):
     """Return registry Comparison tuples, at most NOMINATED, for one matched pair."""
     from mechanic_deck_evidence import deck_events
     from mechanic_economy_evidence import economy_events
@@ -309,7 +309,8 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right,
         if phase == "blind" and name in ("REROLL_BOSS", "SKIP_BLIND") and other == "SELECT_BLIND" and y[1]:
             _blind_events(obs, x, y, name, add)
         economy_events(obs,x,y,name,other,item,context,add)
-        deck_events(root,obs,x,y,name,other,item,context,add,p=p,q=q)
+        kwargs={"fool_prior":fool_prior} if known_fool else {}
+        deck_events(root,obs,x,y,name,other,item,context,add,p=p,q=q,**kwargs)
     return tuple(result.values())
 
 
@@ -677,11 +678,14 @@ def _checked_native_events(native, root_index, arms, root,episode):
     seed, world = event_world(root)
     steps, shortage = [], []
     first = None
+    fool_prior=None
     for start in range(0, len(arms), native.n):
         batch = arms[start : start + native.n]
         active = native.reset([(root_index, seed)] * len(batch), True)
         on, b, packet = native.verify_packet(active, [root_index] * len(batch))
         if first is None:
+            from successor_actor import public_fool_center
+            fool_prior=public_fool_center(packet,0)
             first = (b[0][0].copy(), b[2][0].copy(), b[3][0].copy(), b[4][0].copy(), packet.zone_counts[0].copy(), packet.history[0].copy())
         done = dict(native.checked_step(active, *native.forced_arms(active, [(root_index, a) for a in batch]), packet))
         for lane, arm in zip(on, batch, strict=True):
@@ -695,7 +699,7 @@ def _checked_native_events(native, root_index, arms, root,episode):
     pairs = {}
     for left, right in combinations(steps, 2):
         try:
-            found = event_comparisons(root, *first, left, right,episode=episode)
+            found = event_comparisons(root, *first, left, right,episode=episode,fool_prior=fool_prior,known_fool=True)
             for pair in found:
                 pairs[pair.identity] = pair
             if not found:
@@ -706,4 +710,4 @@ def _checked_native_events(native, root_index, arms, root,episode):
     from mechanic_deck_evidence import deck_evidence_shortages
 
     return NativeEvents(tuple(pairs.values()), tuple(dict.fromkeys(shortage)), world, _root_key(root), receipt_sha,
-                        tuple((step.arm, step.binding.hex()) for step in steps),deck_evidence_shortages(root,first[0],first[5]))
+                        tuple((step.arm, step.binding.hex()) for step in steps),deck_evidence_shortages(root,first[0],first[5],fool_prior=fool_prior))

@@ -176,10 +176,16 @@ class Journal:
         saved = dict(self.db.execute("SELECT task,value FROM results WHERE name=?", (self.name,)))
         return {t: json.loads(saved[encode(t)]) for t in tasks if encode(t) in saved}
 
-    def write(self, batch, results):
-        if any(t not in results for t in batch):
-            raise RuntimeError("native batch did not account for every task")
+    def write(self, batch, results, *, decisions=None):
+        if any(t not in results for t in batch) or (decisions is not None and set(decisions)!=set(batch)):
+            raise RuntimeError("native batch did not account for every task/decision")
         with self.db:
+            if decisions is not None:
+                if any(type(decisions[t].get("approximate_rng_order")) is not bool for t in batch):
+                    raise ValueError("missing exact approximation provenance")
+                self.db.execute("CREATE TABLE IF NOT EXISTS decision_receipts(name TEXT, task TEXT, value TEXT, approximate INTEGER NOT NULL CHECK(approximate IN (0,1)), PRIMARY KEY(name, task))")
+                self.db.executemany("INSERT OR REPLACE INTO decision_receipts VALUES (?,?,?,?)",
+                                    [(self.name,encode(t),encode(decisions[t]),int(decisions[t]["approximate_rng_order"])) for t in batch])
             self.db.executemany(
                 "INSERT OR REPLACE INTO results VALUES (?,?,?)",
                 [(self.name, encode(t), encode(results[t])) for t in batch],

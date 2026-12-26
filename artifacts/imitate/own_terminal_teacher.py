@@ -397,7 +397,7 @@ class SuccessorReplayNative(Native):
             self.checked_step(active,*self.forced_arms(active,batch),packet)
         return set(tasks)
 
-    def _grade_tasks(self, tasks, choose, trace=None):
+    def _grade_tasks(self, tasks, choose, trace=None, *, terminal_trace=None):
         from successor_actor import WIDTH
         if len(set(tasks)) != len(tasks) or not tasks:
             raise ValueError("successor terminal invalid task batch")
@@ -414,6 +414,8 @@ class SuccessorReplayNative(Native):
                 done=self.checked_step(active,act,picks,packet)
                 for lane,outcome in done:
                     results[batch[lane]]=outcome
+                    if terminal_trace is not None:
+                        terminal_trace(batch[lane],lane)
                     active[lane]=0
                 if not active.any():
                     break
@@ -482,14 +484,32 @@ class BootstrapNative(SuccessorReplayNative):
         info,_=self.checked_info(active,act,picks,packet)
         done=successor_terminal_status(info,active)
         require_no_dead_end(info,active)
+        lanes=np.flatnonzero(active).tolist()
+        flags=np.asarray(info.get("approximate_rng_order"))
+        exact=np.asarray(self.core.hypothetical_rng_order_approximations(lanes))
+        if flags.shape!=active.shape or flags.dtype!=np.bool_ or exact.shape!=(len(lanes),) or exact.dtype!=np.bool_ or not np.array_equal(flags[lanes],exact):
+            raise ValueError("bootstrap approximate RNG-order provenance differs")
+        self._approximate_rng_order=flags.copy()
         return done
 
-    def grade(self,tasks,trace=None,*,evidence_trace):
+    def grade(self,tasks,trace=None,*,evidence_trace,approximation_trace,generation):
+        from harvest_coverage import require_v3_actor_contract
         from successor_bootstrap_teacher import choose, record_selection, validate_identity
-        from successor_journal import require_aggregate_mechanic_prelabel
-        require_aggregate_mechanic_prelabel()
+        from successor_journal import (
+            _bootstrap,
+            _require_bootstrap_cohort,
+            digest,
+            require_bootstrap_approximation,
+            require_bootstrap_purpose,
+        )
+        require_v3_actor_contract()
+        _require_bootstrap_cohort(generation)
+        require_bootstrap_purpose(generation["purpose"])
+        require_bootstrap_approximation(generation)
+        if not _bootstrap(generation) or generation["policy_receipt_sha"]!=digest(self.policy_receipt) or generation["actor_receipt_sha"]!=digest(self.receipt):
+            raise ValueError("bootstrap label-quality generation differs")
         validate_identity(self.receipt["native"],self.config,self.policy_receipt)
-        if not callable(evidence_trace):
+        if not callable(evidence_trace) or not callable(approximation_trace):
             raise ValueError("bootstrap continuation evidence sink required")
 
         def select(b,packet,live_tasks):
@@ -499,7 +519,7 @@ class BootstrapNative(SuccessorReplayNative):
             record_selection(live_tasks,a,p,decisions,evidence_trace)
             return a,p
 
-        return self._grade_tasks(tasks,select,trace)
+        return self._grade_tasks(tasks,select,trace,terminal_trace=lambda task,lane:approximation_trace(task,bool(self._approximate_rng_order[lane])))
 
 
 def worlds(i, stage, n):

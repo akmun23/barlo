@@ -89,7 +89,7 @@ def _registry():
     }.items():
         phases="blind shop pack hand" if effect in ("joker_destruction","deck_addition","deck_size_scaling","blind_hand_trade","joker_generation","consumable_generation") else "shop pack hand"
         jokers(effect, phases, "enable pass", names)
-    jokers("income", "shop pack cashout", "hold liquidate", """
+    jokers("income", "hand shop pack cashout", "hold liquidate", """
         egg cloud_9 rocket gift to_the_moon golden bull satellite bootstraps""")
     jokers("debt", "shop", "borrow stay_solvent", "credit_card")
     jokers("reroll", "shop", "reroll exit", "chaos flash")

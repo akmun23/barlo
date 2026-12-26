@@ -30,14 +30,10 @@ def actor_canary(expected_sha):
     model.computed.history = nn.Linear(s.CONTEXT_SIZE, model.d, bias=False)
     nn.init.zeros_(model.computed.history.weight)
     model.computed.successor_order = s.OrderAdapter()
-    receipt = dict(version=s.VERSION, native=sha, limits=[5,20,24], actions=list(s.CANONICAL_ACTIONS),
-                   selectors=list(s.CANONICAL_SELECTORS), action_table_sha=s.ACTION_TABLE_SHA, picks=24, flags=6,
-                   context=s.context_schema(), context_columns=658, order_proposals=s.PROPOSALS, precision='fp32',
-                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
-                   relation_encoding=s.RELATION_ENCODING)
+    receipt = s.native_receipt_fields(sha)
     s.validate_native(native,model.actions,model.sel_verbs,receipt,sha)
     s.validate_model_mapping(model)
-    model = s.initialize_model(model,model.state_dict()).eval()
+    model = s.initialize_model(model).eval()
     pool = native.StartPool()
     sid = pool.add('seed CANARY1 deck b_red stake 8\nselect\n',[1])[0]
     core = native.BalatroCoreVecEnv(1,1,record=True,**s.exact_options({}))
@@ -48,6 +44,9 @@ def actor_canary(expected_sha):
     core.reset_active(np.array([1],np.uint64),live,*data)
     buf = s.Buffers(core,1)
     packet = buf.rows(live,[0])
+    resource=s.context_view(packet.history,"resource_context")[0].copy()
+    assert packet.history.shape==(1,673) and tuple(resource[:5])==(4.,3.,52.,1.,0.)
+    assert core.hypothetical_rng_order_approximations([0])==[False]
     obs,sel,mask,spec,hctx = data
     size = int(packet.zone_counts[0,0])
     assert size > 5 and mask[0,s.HAND_ACTION] == 1
@@ -80,8 +79,11 @@ def actor_canary(expected_sha):
     assert torch.isfinite(lp2).all()
     s.step_active(core,a2.numpy().astype(np.int32),p2.numpy().astype(np.int32),live,data,flags)
     assert not flags.any()
+    assert core.hypothetical_rng_order_approximations([0])==[False]
     return dict(status='PRELIMINARY-NOT-QUALIFIED',native=sha,full_held_order=size,
-                exact_sample_greedy_forced=True,physical_order=True,play=True)
+                exact_sample_greedy_forced=True,physical_order=True,play=True,context_columns=packet.history.shape[1],
+                resource_context=resource.tolist(),fool_center_map=len(s.fool_center_map()),approximate_rng_order=False,
+                actor_receipt_sha=hashlib.sha256(json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()).hexdigest())
 
 
 def capture_canary(expected_sha, *, episode_only=False):
@@ -316,7 +318,11 @@ def continuation_canary(expected_sha):
     import successor_journal as j
     from mechanic_terminal_teacher import v3_complete_graph, v3_nominate
     from own_terminal_teacher import Native, SuccessorNative
-    from own_unified_preferences import SuccessorRows, successor_logps, successor_root_evidence
+    from own_unified_preferences import (
+        SuccessorRows,
+        successor_logps,
+        successor_root_evidence,
+    )
 
     ep=capture_canary(expected_sha,episode_only=True)
     if ep['outcome']['won'] or ep['split']!='train':
@@ -375,14 +381,10 @@ def continuation_canary(expected_sha):
         model.computed.history=nn.Linear(s.CONTEXT_SIZE,model.d,bias=False)
         nn.init.zeros_(model.computed.history.weight)
         model.computed.successor_order=s.OrderAdapter()
-        receipt=dict(version=s.VERSION,native=expected_sha,limits=[5,20,24],actions=list(s.CANONICAL_ACTIONS),
-                     selectors=list(s.CANONICAL_SELECTORS),action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=6,
-                     context=s.context_schema(),context_columns=658,order_proposals=s.PROPOSALS,precision='fp32',
-                     actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
-                     relation_encoding=s.RELATION_ENCODING)
+        receipt=s.native_receipt_fields(expected_sha)
         s.validate_native(native,model.actions,model.sel_verbs,receipt,expected_sha)
         s.validate_model_mapping(model)
-        model=s.initialize_model(model,model.state_dict()).eval()
+        model=s.initialize_model(model).eval()
         def model_identity():
             d=hashlib.sha256()
             for k,v in sorted(model.state_dict().items()):

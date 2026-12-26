@@ -284,7 +284,7 @@ def test_successor_journal_exact_panels_and_reader_weight_specification():
     plan=dict(coverage_version=3,continuation="exact-successor-actor",ranker_sha=None,source_role="build",stages=list(V3_ROLE_STAGES["build"]),
               model_sha="a"*64,wheel_sha="b"*64,source_sha="c"*64,source_manifest_sha="d"*64,
               roots=[dict(root=r,actions=[aaa,bbb,ccc] if i==0 else [aaa,bbb]) for i,r in enumerate(roots)])
-    receipt=dict(native="b"*64,version=exact.VERSION,action_table_sha=exact.ACTION_TABLE_SHA,picks=24,flags=6)
+    receipt=exact.native_receipt_fields("b"*64)
     identity=j.generation_identity(encode(plan).encode(),receipt,native_sha="b"*64,model_sha="a"*64,device="cpu",slots=2)
     with pytest.raises(ValueError,match="actor/native/model"):
         j.generation_identity(encode(plan).encode(),dict(receipt,flags=5),native_sha="b"*64,model_sha="a"*64,device="cpu",slots=2)
@@ -351,7 +351,7 @@ def test_successor_cli_fails_before_reads_and_legacy_refuses_v3(monkeypatch, tmp
     import harvest_coverage as harvest
     import mechanic_terminal_teacher as teacher
 
-    args = SimpleNamespace(successor_plan=tmp_path / 'not-read.plan.json')
+    args = SimpleNamespace(successor_plan=tmp_path / 'not-read.plan.json',successor_bootstrap_policy=None,run=False)
     with pytest.raises(ValueError, match='not qualified'):
         teacher.successor_cli(args)
     monkeypatch.setattr(harvest, 'require_v3_actor_contract', lambda: None)
@@ -438,3 +438,79 @@ def test_exact_distinct_no_target_mechanic_edges_count_one_source_group():
     with pytest.raises(ValueError,match='edge identity'):
         m.admit(replace(row,edge_id='not-a-hash'))
     assert m.check([row]).unbound_edges==1
+
+
+def test_exact_income_suffix_semantic_bridge_not_shop_modifier_or_forged_chain():
+    from dataclasses import replace
+
+    from mechanic_economy_suffix import NativeEconomyEvidence, paths
+    from mechanic_event_evidence import NativeEvents, event_world
+    from mechanic_evidence import _join_verified, _root_key
+    from successor_journal import _suffix_receipt
+    from test_mechanic_economy_suffix import PLAY, RECEIPT, SELL, evidence, round_pair
+
+    arms=(PLAY,SELL)
+    for key,kw,expected in (("j_golden",{},True),("j_to_the_moon",{"green":True},False),
+                            ("j_joker",{"rented":True,"changed_score":True},False)):
+        root,h,s,_,_=round_pair(key,**kw)
+        world=event_world(root)[1]
+        observed=evidence(root,arms,h,s)
+        chains=tuple((path,tuple(step.event.binding.hex() for step in steps)) for path,steps in zip(paths(root,arms),(h,s),strict=True))
+        suffix=NativeEconomyEvidence(_root_key(root),world,RECEIPT,arms,observed,attempted_bindings=chains)
+        event=NativeEvents((),(),world,_root_key(root),RECEIPT,((PLAY,'b'*64),(SELL,'c'*64)))
+        # Pure composition only; independent actual native wrapper is required
+        # before this receipt can enter production, which remains disabled.
+        merged=_join_verified(root,arms,(),event,suffix)
+        assert bool(merged.comparisons)==expected
+        assert _suffix_receipt(suffix)['measured']['kind']==observed.kind
+        if expected:
+            row=merged.comparisons[0].evidence
+            assert row.mechanic=='income' and row.phase=='hand' and row.stage==m.Stage.NATIVE_QUALIFIED
+        bad=replace(suffix,attempted_bindings=(chains[0],(chains[1][0],chains[1][1][:-1])))
+        with pytest.raises(ValueError,match='completed chain'):
+            _join_verified(root,arms,(),event,bad)
+
+
+def test_bootstrap_exact_atomic_receipts_and_approximation_graph(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from label_journal import Journal
+    from successor_bootstrap_receipt import KIND, SCHEMA, decision_receipt, require_production_identity, stages_for
+    from successor_journal import _resume_prefix, _write_batch, digest, panel_identity, reconstruct_report
+
+    a=(0,(0,))
+    b=(0,(1,))
+    root=dict(script="seed 1 deck b_red stake 8\n",deck="b_red",seed=1,fingerprint=[1,2],action=a[0],picks=list(a[1]),outcome=dict(won=False))
+    stages=list(stages_for("qualification-smoke")["fatal"])
+    plan=dict(coverage_version=3,purpose="qualification-smoke",continuation=KIND,policy_sha="b"*64,stages=stages,roots=[dict(root=root,actions=[a,b])])
+    identity=dict(schema=SCHEMA,purpose="qualification-smoke",policy_kind=KIND,native="a"*64,policy_sha="b"*64,source_policy_sha="b"*64,source_base=80400000000,role="fatal",stages=stages,roots_sha=digest([root]))
+    path=tmp_path/"exact-smoke.sqlite3"
+    for phase in ("discovery","confirm"):
+        prefix,meta,tasks=panel_identity(plan,identity,phase)
+        journal=Journal(path,prefix,meta)
+        try:
+            vals={t:[t[1]==a,9 if t[1]==a else 0] for t in tasks}
+            flags={t:t[1]==b for t in tasks}
+            receipts=dict(zip(tasks,decision_receipt(tasks,[(t,*t[1]) for t in tasks],[],vals,approximate=flags),strict=True))
+            with pytest.raises(RuntimeError,match="account"):
+                _write_batch(journal,tasks,vals,decisions={})
+            assert _resume_prefix(journal,tasks,2,bootstrap=True)==0
+            _write_batch(journal,tasks,vals,decisions=receipts)
+            assert _resume_prefix(journal,tasks,2,bootstrap=True)==len(tasks)
+        finally:
+            journal.close()
+    with closing(sqlite3.connect(path)) as db:
+        report=reconstruct_report(db,plan,identity)
+        assert report["roots"][0]["confirmation_approximate_rng_order"]==[[False]*24,[True]*24]
+        key=db.execute("SELECT name,task FROM decision_receipts LIMIT 1").fetchone()
+        db.execute("UPDATE decision_receipts SET approximate=1-approximate WHERE name=? AND task=?",key)
+        with pytest.raises(ValueError,match="approximation status"):
+            reconstruct_report(db,plan,identity)
+        db.rollback()
+        assert reconstruct_report(db,plan,identity)==report
+        db.execute("DELETE FROM decision_receipts WHERE name=? AND task=?",key)
+        with pytest.raises(ValueError,match="generation mismatch"):
+            reconstruct_report(db,plan,identity)
+    with pytest.raises(ValueError,match="never learner"):
+        require_production_identity(identity)

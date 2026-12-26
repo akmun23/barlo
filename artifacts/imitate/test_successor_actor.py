@@ -1,17 +1,19 @@
 """Small synthetic CPU tests; no native successor wheel or real model loaded."""
 from types import SimpleNamespace
 
-import computed
 import numpy as np
 import pytest
 import successor_actor as s
 import torch
-from antezero_agent.env import ACTIONS, SEL_VERBS
 from torch import nn
 
 
 def zones(counts):
     return np.array([(*r, *([0]*7)) for r in counts], np.int32)
+
+
+def resources(n):
+    return np.tile(np.array([4,3,52,1,0,0,0,.7,.15,.15,0,0,1,0,2],np.float32),(n,1))
 
 
 def packet(counts, orders=()):
@@ -30,6 +32,7 @@ def packet(counts, orders=()):
     s.context_view(history,"source_availability")[:] = 1
     s.context_view(history,"joker_memory")[:,0] = 1
     s.context_view(history,"hidden_slot_marks")[:,0] = 1
+    s.context_view(history,"resource_context")[:]=resources(n)
     return s.Packet(np.zeros((n, s.GLOB), np.float32), np.zeros((n, s.ROWS, s.COLS), np.float32),
                     plays, np.zeros((n, s.PLAYS, 2), np.float32),
                     history, q, f, v, sel, masks, zones(counts)).validate()
@@ -37,7 +40,7 @@ def packet(counts, orders=()):
 
 def fixture(n):
     torch.manual_seed(9)
-    actions, sels = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
+    actions, sels = list(s.CANONICAL_ACTIONS), list(s.CANONICAL_SELECTORS)
     vmap = torch.full((len(actions),), -1, dtype=torch.long)
     for i, a in enumerate(sels):
         vmap[actions.index(a)] = i
@@ -51,7 +54,7 @@ def fixture(n):
                         hand_emb=nn.Embedding(13, d), sel_stop=torch.zeros(d),
                         _prep_hand_info=lambda _: None, _eval_hand=lambda p, _: torch.full((len(p),), 12, dtype=torch.long),
                         computed=SimpleNamespace(step=lambda c, r, *args: torch.zeros(len(r), 1, 25),
-                                                 successor_order=s.OrderAdapter()))
+                                                 successor_order=s.OrderAdapter(),ordered_prefix=s.OrderedPrefix(d,s.WIDTH)))
     out = (torch.randn(n, len(actions)), None, torch.randn(n, 24, d), torch.randn(n, d),
            (torch.zeros(n, 1), torch.zeros(n, 1)), torch.randn(n, 20, d))
     return m, out
@@ -67,29 +70,16 @@ def root_inputs(n, action, selector, sizes):
     return mask, spec, ctx
 
 
-def test_width_exact_routes_and_legacy_zero_parity():
-    n = 2
-    m, out = fixture(n)
-    mask, spec, ctx = root_inputs(n, s.JOKER_ACTION, s.JOKER_SELECTOR, [(5, 5, 31)]*n)
-    c = packet([(8, 5)]*n).device("cpu", ctx)
-    row = torch.arange(n)
-    a = torch.full((n,), s.JOKER_ACTION)
-    vi = torch.full((n,), s.JOKER_SELECTOR)
-    args = ([m], [1.], [out], c, row, a, vi, spec[:, 20, 0], spec[:, 20, 1],
-            spec[:, 20, 2], torch.from_numpy(ctx), ctx)
-    old = computed.choose(*args)
-    _, new, _, _ = s.macros(m, out, c, mask, spec, ctx)
-    assert torch.equal(old, new[:, :5]) and (new[:, 5:] == -1).all()
-    # Direct shared picker preserves the old sample RNG order and likelihood.
-    torch.manual_seed(12)
-    old, old_lp = computed.choose(*args, sample=True)
-    torch.manual_seed(12)
-    pk, lp, _ = s.choose(m, out, c, row, a, vi, spec[:, 20, 0], spec[:, 20, 1], spec[:, 20, 2],
-                         ctx, sample=True, max_steps=5)
-    assert torch.equal(pk[:, :5], old) and torch.equal(lp, old_lp)
-    _, _, forced_lp, _ = s.macros(m, out, c, mask, spec, ctx, forced=(a, pk))
-    assert torch.equal(forced_lp, lp)
-
+def test_width_exact_routes_fresh_actor():
+    n=2
+    m,out=fixture(n)
+    mask,spec,ctx=root_inputs(n,s.JOKER_ACTION,s.JOKER_SELECTOR,[(5,5,31)]*n)
+    c=packet([(8,5)]*n).device("cpu",ctx)
+    for sample in (False,True):
+        a,pk,lp,_=s.macros(m,out,c,mask,spec,ctx,sample=sample)
+        assert (pk[:,5:]==-1).all()
+        assert all(sorted(row[:5].tolist())==list(range(5)) for row in pk)
+        assert torch.equal(s.macros(m,out,c,mask,spec,ctx,forced=(a,pk))[2],lp)
 
 @pytest.mark.parametrize("action,selector,size", [(s.JOKER_ACTION, 20, 7), (s.HAND_ACTION, 32, 24)])
 def test_full_permutation_order_prefix_and_grad(action, selector, size):
@@ -104,6 +94,8 @@ def test_full_permutation_order_prefix_and_grad(action, selector, size):
     assert torch.equal(lp, exact_lp)
     (-exact_lp.mean()).backward()
     assert torch.isfinite(m.sel_q.weight.grad).all()
+    assert m.computed.ordered_prefix.position.grad.abs().sum()>0
+    assert m.computed.ordered_prefix.ordinal.weight.grad.abs().sum()>0
     m.computed.successor_order.pick.weight.data[0, 0] = 100
     _, preferred, _, _ = s.macros(m, out, c, mask, spec, ctx)
     assert preferred[0, :size].tolist() == target
@@ -123,7 +115,7 @@ def test_bell_explicit_play_and_death_order():
     ctx[0, 24:30] = [3, 0, 0, 0, 1, 5]
     c = packet([(3, 2)]).device("cpu", ctx)
     # Death target pair: the locked card can occur on either side, always included.
-    act = ACTIONS.index("USE_CONS_0")
+    act = s.CANONICAL_ACTIONS.index("USE_CONS_0")
     for order in ([0, 1], [1, 0]):
         legal, spec, _ = root_inputs(1, act, 2, [(2, 2, 7)])
         pk = torch.from_numpy(s.pad_macro(act, order)[None]).long()
@@ -148,14 +140,11 @@ def native_receipt_fixture():
         balatro_hands=lambda:s.NATIVE_HAND_NAMES,
         balatro_action_names=lambda:s.CANONICAL_ACTIONS,
         balatro_action_selection_map=lambda:s.NATIVE_SELECTOR_MAP,
+        balatro_fool_center_map=s.fool_center_map,
     )
-    actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
+    actions, selectors = list(s.CANONICAL_ACTIONS),list(s.CANONICAL_SELECTORS)
     sha="a"*64
-    meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,
-              action_table_sha=s.ACTION_TABLE_SHA,picks=24,flags=6,context=s.context_schema(),
-              context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
-              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
-              relation_encoding=s.RELATION_ENCODING)
+    meta=s.native_receipt_fields(sha)
     return native,actions,selectors,sha,meta
 
 
@@ -188,6 +177,7 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
         public_discard_contexts_v1=lambda lanes: np.ones((len(lanes), 53), np.float32),
         public_copy_contexts_v1=lambda lanes: np.zeros((len(lanes), 50), np.float32),
         public_joker_memories=lambda lanes: np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
+        public_resource_contexts_v1=lambda lanes:resources(len(lanes)),
         public_hidden_slot_contexts_v1=lambda lanes: np.tile(np.array([1.]+[0.]*256,np.float32),(len(lanes),1)),
         public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
     )
@@ -195,7 +185,7 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
     with pytest.raises(s.UnsupportedPublicEvidence, match="run-history-unknown") as e:
         b.rows(np.ones(2,np.uint8),[1,0])
     assert e.value.details == ((1,"run-history-unknown"),)
-    assert e.value.contexts[1].shape == (658,)
+    assert e.value.contexts[1].shape == (673,)
     obs.public_history_complete=lambda lanes: [True]*len(lanes)
     p = b.rows(np.ones(2, np.uint8), [1, 0])
     assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability") == 1)
@@ -206,67 +196,74 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
         b.rows(np.ones(2, np.uint8), [0, 1])
 
 
-def test_explicit_own_model_head_extension(monkeypatch):
+def test_fresh_actor_checkpoint_contract(monkeypatch):
     import antezero_sim
     from antezero_agent.models import policy
+    groups,_=antezero_sim.balatro_obs_layout()
+    monkeypatch.setattr(policy,"ACTIONS",list(s.CANONICAL_ACTIONS))
+    monkeypatch.setattr(policy,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
+    original=policy.Policy(groups,d=8,layers=1,heads=2).state_dict()
+    new=s.initialize_model(policy.Policy(groups,d=8,layers=1,heads=2))
+    state=new.state_dict()
+    restored=s.initialize_model(policy.Policy(groups,d=8,layers=1,heads=2),state)
+    assert all(torch.equal(v,restored.state_dict()[k]) for k,v in state.items())
+    with pytest.raises(ValueError,match="shape"):
+        s.initialize_model(policy.Policy(groups,d=8,layers=1,heads=2),original)
 
-    groups, _ = antezero_sim.balatro_obs_layout()
-    base = policy.Policy(groups, d=8, layers=1, heads=2)
-    base.computed = computed.Computed(base.d)
-    original = base.state_dict()
-    monkeypatch.setattr(policy, "ACTIONS", [*ACTIONS, "REORDER_HAND"])
-    monkeypatch.setattr(policy, "SEL_VERBS", [*SEL_VERBS, "REORDER_HAND"])
-    new = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), original, migrate=True)
-    state = new.state_dict()
-    for k, v in original.items():
-        assert torch.equal(state[k][:v.shape[0]] if state[k].shape != v.shape else state[k], v)
-    assert not state["computed.history.weight"].count_nonzero()
-    assert not state["computed.successor_order.gate.weight"].count_nonzero()
-    assert not state["computed.successor_order.pick.weight"].count_nonzero()
-    assert not state["glob_head.weight"][-1].count_nonzero()
-    restored = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), state)
-    assert all(torch.equal(v, restored.state_dict()[k]) for k, v in state.items())
-    with pytest.raises(ValueError, match="shape"):
-        s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), original)
 
-def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
+def test_exact_next_condition_differs_for_same_set_order():
+    m,out=fixture(2)
+    mask,spec,ctx=root_inputs(2,s.JOKER_ACTION,s.JOKER_SELECTOR,[(4,4,15)]*2)
+    c=packet([(6,4)]*2).device("cpu",ctx)
+    # Equal selected embeddings for slots0/1; all rows otherwise identical.
+    out[5][:]=out[5][0].clone()
+    out[5][:,1]=out[5][:,0].clone()
+    out[5][:,2]=torch.tensor([1.,-1.])
+    out[5][:,3]=torch.tensor([-1.,1.])
+    out[3][:]=out[3][0].clone()
+    with torch.no_grad():
+        m.computed.ordered_prefix.ordinal.weight.zero_()
+        m.computed.ordered_prefix.ordinal.weight[0,0]=1
+        m.computed.ordered_prefix.ordinal.weight[1,1]=1
+    captured=[]
+    def capture(q):
+        captured.append(q.detach().clone())
+        return q
+    m.sel_cond=capture
+    orders=torch.from_numpy(np.stack([s.pad_macro(s.JOKER_ACTION,p) for p in ([0,1,2,3],[1,0,2,3])])).long()
+    s.macros(m,out,c,mask,spec,ctx,forced=(torch.full((2,),s.JOKER_ACTION),orders))
+    assert not torch.equal(captured[2][0],captured[2][1])
+    # q0 and candidate keys are identical across rows, so this is the
+    # actual third-pick logit contrast (common d**-0.5 omitted).
+    delta=out[5][0,2:4]@(captured[2][0]-captured[2][1])
+    assert delta[0]!=delta[1]
+
+
+def test_fresh_small_encoder_exact_action_mask_and_occupancy(monkeypatch):
     import antezero_sim
     from antezero_agent.models import policy
     from puzzle_rollout_compute import action_logp
-
-    groups, size = antezero_sim.balatro_obs_layout()
-    base = policy.Policy(groups, d=8, layers=1, heads=2).eval()
-    base.computed = computed.Computed(base.d)
-    obs, sel = np.zeros((1, size), np.float32), np.zeros((1, 44), np.float32)
-    ctx = np.zeros((1,32), np.int32)
-    p = packet([(0,0)])
-    for key in ("tags", "run_history", "seen_discard", "source_availability"):
-        s.context_view(p.history, key)[:] = 1
-    old_c = computed.on_device("cpu", p.arrays()[:4], ctx)
-    x = torch.from_numpy(np.concatenate([obs,sel],1))
+    groups,size=antezero_sim.balatro_obs_layout()
+    monkeypatch.setattr(policy,"ACTIONS",list(s.CANONICAL_ACTIONS))
+    monkeypatch.setattr(policy,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
+    m=s.initialize_model(policy.Policy(groups,d=8,layers=1,heads=2)).eval()
+    obs,sel=np.zeros((1,size),np.float32),np.zeros((1,44),np.float32)
+    ctx=np.zeros((1,32),np.int32)
+    p=packet([(0,0)])
+    x=torch.from_numpy(np.concatenate([obs,sel],1))
     with torch.no_grad():
-        old = computed.forward(base, x, obs, old_c, amp=False)
-        old_mask = torch.zeros((1, len(ACTIONS)), dtype=torch.bool)
-        old_mask[:, [ACTIONS.index("CASH_OUT"), ACTIONS.index("END_SHOP")]] = True
-        old_lp = action_logp(base, old[0], old[3], old_mask)
-    monkeypatch.setattr(policy, "ACTIONS", [*ACTIONS, "REORDER_HAND"])
-    monkeypatch.setattr(policy, "SEL_VERBS", [*SEL_VERBS, "REORDER_HAND"])
-    new = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), base.state_dict(), migrate=True).eval()
-    with torch.no_grad():
-        c = p.device("cpu", ctx)
-        out = s.successor_forward(new, x, obs, c)
-        new_mask = nn.functional.pad(old_mask, (0,1))
-        assert torch.equal(out[0][:,:-1], old[0])
-        assert torch.equal(action_logp(new,out[0],out[3],new_mask)[:,:-1], old_lp)
-        spec = np.tile(np.array([0,-1,0],np.int32),(1,s.N_SELECTORS,1))
-        a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p)
-        assert a.item() == old_lp.argmax().item()
-        assert (picks == -1).all() and lp.item() == old_lp.max().item()
+        c=p.device("cpu",ctx)
+        out=s.successor_forward(m,x,obs,c)
+        mask=torch.zeros((1,s.N_ACTIONS),dtype=torch.bool)
+        mask[:,[s.CANONICAL_ACTIONS.index("CASH_OUT"),s.CANONICAL_ACTIONS.index("END_SHOP")]]=True
+        expected=action_logp(m,out[0],out[3],mask)
+        spec=np.tile(np.array([0,-1,0],np.int32),(1,s.N_SELECTORS,1))
+        a,picks,lp,_,_=s.actor(m,"cpu",obs,sel,mask.numpy().astype(np.uint8),spec,ctx,p)
+        assert a.item()==expected.argmax().item() and (picks==-1).all() and lp.item()==expected.max().item()
         bad=obs.copy()
-        bad[0,new.g["counts"][0]]=1
+        bad[0,m.g["counts"][0]]=1
         with pytest.raises(ValueError,match="occupancy"):
-            s.actor(new,"cpu",bad,sel,new_mask.numpy().astype(np.uint8),spec,ctx,p)
-
+            s.actor(m,"cpu",bad,sel,mask.numpy().astype(np.uint8),spec,ctx,p)
 
 
 def test_masked_context_is_verified_again_at_learner_boundary():
@@ -302,14 +299,14 @@ def test_masked_context_is_verified_again_at_learner_boundary():
 
 
 def test_same_width_reordered_segment_receipt_rejected():
-    assert s.CONTEXT_SIZE == 658
+    assert s.CONTEXT_SIZE == 673
     native,actions,selectors,sha,meta = native_receipt_fixture()
     s.validate_native(native, actions, selectors, meta, sha)
     reordered = meta["context"][::-1]
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(meta, context=reordered), sha)
     with pytest.raises(ValueError, match="contract"):
-        s.validate_native(native, actions, selectors, dict(meta, context_columns=401), sha)
+        s.validate_native(native, actions, selectors, dict(meta, context_columns=658), sha)
 
 
 def test_public_pointer_hand_type_known_modifiers_debuffs_and_forced():
@@ -478,6 +475,7 @@ def test_clean_unsupported_root_preserved_before_compute_and_oracle_config_rejec
         public_discard_contexts_v1=lambda lanes:np.zeros((len(lanes),53),np.float32),
         public_copy_contexts_v1=lambda lanes:np.zeros((len(lanes),50),np.float32),
         public_joker_memories=lambda lanes:np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
+        public_resource_contexts_v1=lambda lanes:resources(len(lanes)),
         public_hidden_slot_contexts_v1=lambda lanes:np.zeros((len(lanes),257),np.float32),
         computed=lambda *a:pytest.fail("computed an unsupported hidden root"),
     )
@@ -584,8 +582,7 @@ def test_successor_reader_exact_ordered_arms_and_evidence(monkeypatch):
     import harvest_coverage as hc
     import own_unified_preferences as trainer
 
-    monkeypatch.setattr(hc,"ACTIONS",list(s.CANONICAL_ACTIONS))
-    monkeypatch.setattr(hc,"SEL_VERBS",list(s.CANONICAL_SELECTORS))
+    assert tuple(hc.V3_ACTIONS)==s.CANONICAL_ACTIONS and tuple(hc.V3_SELECTORS)==s.CANONICAL_SELECTORS
     arms=[(s.JOKER_ACTION,tuple(reversed(range(7)))),(s.HAND_ACTION,tuple(range(8)))]
     a,p=trainer.successor_arm_arrays(arms)
     assert p.shape==(2,24) and p[0,:7].tolist()==list(reversed(range(7)))
@@ -604,7 +601,8 @@ def test_successor_reader_exact_ordered_arms_and_evidence(monkeypatch):
     for i in range(2):
         root=dict(action=int(a[i]),picks=list(arms[i][1]),legal=hc.coverage_v3_legal(mask[i],spec[i]),
                   hctx=ctx[i].tolist(),zone_counts=c.zone_counts[i].tolist(),disposition="pointer-choice",
-                  public_context_sha=hashlib.sha256(c.history[i:i+1].tobytes()).hexdigest())
+                  public_context_sha=hashlib.sha256(c.history[i:i+1].tobytes()).hexdigest(),
+                  public_packet_sha=hashlib.sha256(b"".join(z[i].tobytes() for z in c.arrays())).hexdigest())
         trainer.successor_root_evidence(root,b,c,i)
         with pytest.raises(ValueError):
             trainer.successor_root_evidence(dict(root,picks=root["picks"][:-1]),b,c,i)
@@ -622,3 +620,29 @@ def test_successor_reader_exact_ordered_arms_and_evidence(monkeypatch):
     assert torch.equal(trainer.successor_logps(None,"cpu",data,np.arange(2),arms),expected)
     with pytest.raises(ValueError,match="not exact"):
         trainer.successor_logps(None,"cpu",trainer.SuccessorRows(b,c,dict(receipt,picks=5)),np.arange(2),arms)
+    for key in ("ordered_prefix","deck_encoding"):
+        bad={k:v for k,v in receipt.items() if k!=key}
+        with pytest.raises(ValueError,match="not exact"):
+            trainer.successor_logps(None,"cpu",trainer.SuccessorRows(b,c,bad),np.arange(2),arms)
+
+
+def test_resource_and_fool_contract_strict():
+    p=packet([(3,2)])
+    p.glob[0,s.FOOL]=31
+    assert s.public_fool_center(p,0)==dict(s.fool_center_map())[31]
+    s.context_view(p.history,"source_availability")[0,1]=0
+    assert s.public_fool_center(p,0) is None
+    with pytest.raises(s.UnsupportedPublicEvidence):
+        p.validate()
+    s.context_view(p.history,"source_availability")[0,1]=1
+    p.glob[0,s.FOOL]=23
+    with pytest.raises(ValueError,match="Fool"):
+        p.validate()
+    p.glob[0,s.FOOL]=0
+    s.context_view(p.history,"resource_context")[0,7]=0
+    with pytest.raises(ValueError,match="resource"):
+        p.validate()
+    native,a,b,sha,receipt=native_receipt_fixture()
+    native.balatro_fool_center_map=lambda:[(0,0)]
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,a,b,receipt,sha)

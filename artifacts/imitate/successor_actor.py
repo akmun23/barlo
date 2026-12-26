@@ -22,12 +22,19 @@ from computed import (
     forward,
     is_kind,
 )
-from order_proposal_features import ORDER_FEATURES, ORDER_PROPOSALS, OrderProposalResidual
+from order_proposal_features import (
+    ORDER_FEATURES,
+    ORDER_PROPOSALS,
+    OrderProposalResidual,
+)
 from puzzle_rollout_compute import action_logp
+from successor_prefix import KIND as PREFIX_KIND
+from successor_prefix import OrderedPrefix
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-public-context-v6"
+VERSION = "research-ordered-public-resource-v7"
+DECK_ENCODING = "public-modified-copy-tokens-v1"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
@@ -95,6 +102,7 @@ CONTEXT_LAYOUT = (
     ("copy_history", "public-copy-v1", 50),
     ("joker_memory", "public-acorn-memory-v1", 151),
     ("hidden_slot_marks", "public-hidden-slot-marks-v1", 1+32*8),
+    ("resource_context", "public-resource-v1", 15),
 )
 CONTEXT_SIZE = sum(width for _, _, width in CONTEXT_LAYOUT)
 HIDDEN_SLOTS, HIDDEN_FIELDS = 32, 8
@@ -139,7 +147,8 @@ def public_contexts(core, lanes):
     copy = native("public_copy_contexts_v1", lanes, "copy_history")
     memory = native("public_joker_memories", lanes, "joker_memory")
     hidden = native("public_hidden_slot_contexts_v1", lanes, "hidden_slot_marks")
-    return np.concatenate([tags, history, discard, availability, copy, memory, hidden], 1)
+    resource = native("public_resource_contexts_v1", lanes, "resource_context")
+    return np.concatenate([tags, history, discard, availability, copy, memory, hidden, resource], 1)
 
 
 def hidden_slot_view(data):
@@ -220,6 +229,41 @@ def validate_context(data, counts):
             or (memory[:, 1:].sum(1) > counts[:, 1] + 1e-4).any()):
         raise ValueError("invalid masked public context")
     validate_hidden_context(data,counts)
+    validate_resource_context(context_view(data,"resource_context"))
+
+def validate_resource_context(resource):
+    if (resource.ndim!=2 or resource.shape[1]!=15 or not np.isfinite(resource).all()
+            or (resource[:,:3]!=np.floor(resource[:,:3])).any() or (resource[:,2]<=0).any()
+            or (resource[:,3:6]<0).any() or (resource[:,7:]<0).any()
+            or not np.all(np.isclose(resource[:,7:12].sum(1),1.,atol=1e-6,rtol=0.))
+            or (resource[:,14]!=np.floor(resource[:,14])).any()):
+        raise ValueError("invalid public resource context")
+
+
+def fool_center_map():
+    from antezero_agent.env import IDS
+    tarot="fool magician high_priestess empress emperor heirophant lovers chariot justice hermit wheel_of_fortune strength hanged_man death temperance devil tower star moon sun judgement world".split()
+    planets="mercury venus earth mars jupiter saturn uranus neptune pluto planet_x ceres eris".split()
+    return [(0,0)]+[(base+i,IDS["center"]["c_"+name]+1) for base,names in ((1,tarot),(31,planets)) for i,name in enumerate(names)]
+
+
+def public_fool_center(packet,row):
+    """Existing compact Fool memory; unknown raw history is not evidence."""
+    if context_view(packet.history,"source_availability")[row,1]!=1:
+        return None
+    value=packet.glob[row,FOOL]
+    mapping=dict(fool_center_map())
+    if not np.isfinite(value) or value!=int(value) or int(value) not in mapping:
+        raise ValueError("invalid compact public Fool identity")
+    return mapping[int(value)] or None
+
+
+def actor_code_sha():
+    from antezero_agent.models import policy
+    here=Path(__file__).parent
+    paths=(Path(__file__),here/"successor_prefix.py",Path(policy.__file__))
+    return hashlib.sha256(json.dumps([hashlib.sha256(p.read_bytes()).hexdigest() for p in paths],separators=(",",":")).encode()).hexdigest()
+
 
 JOKER_ACTION, HAND_ACTION = 140, 152
 JOKER_SELECTOR, HAND_SELECTOR = 20, 32
@@ -256,6 +300,8 @@ def validate_model_mapping(model):
     """Check actual action→selector/token-head dispatch, not names only."""
     if tuple(model.actions) != CANONICAL_ACTIONS or tuple(model.sel_verbs) != CANONICAL_SELECTORS:
         raise ValueError("model action names differ from pinned native table")
+    if getattr(model,"public_deck_encoding",None)!=DECK_ENCODING:
+        raise ValueError("model public deck encoding differs")
     selectors = torch.full((N_ACTIONS,),-1,dtype=torch.long)
     selectors[list(SEL_ACTIONS)] = torch.arange(N_SELECTORS)
     actual_selectors = model.sel_vmap.detach().cpu()
@@ -332,6 +378,8 @@ class Packet:
                 raise ValueError("invalid successor packet")
         validate_context(self.history, counts)
         require_clean_context(self.history)
+        for r in range(n):
+            public_fool_center(self,r)
         for r, col in zip(*np.nonzero(self.order_valid), strict=True):
             sel = self.order_selector[r, col]
             if sel not in (JOKER_SELECTOR, HAND_SELECTOR):
@@ -362,19 +410,26 @@ class Packet:
         return c
 
 
-def validate_native(native, actions, selectors, receipt, actual_sha):
-    """Receipt is an independent qualification result, not a caller fallback."""
-    if not all(hasattr(native,name) for name in ("balatro_action_names","balatro_action_selection_map")):
-        raise ValueError("successor native selection map export missing")
-    expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
+def native_receipt_fields(actual_sha):
+    """Expected exact fields, not independent qualification or permission."""
+    return dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
                     actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=6,
                     context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
                     actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
-                    relation_encoding=RELATION_ENCODING)
+                    relation_encoding=RELATION_ENCODING, ordered_prefix=PREFIX_KIND,deck_encoding=DECK_ENCODING,
+                    fool_center_map=[list(x) for x in fool_center_map()],actor_code_sha=actor_code_sha())
+
+
+def validate_native(native, actions, selectors, receipt, actual_sha):
+    """Receipt is an independent qualification result, not a caller fallback."""
+    if not all(hasattr(native,name) for name in ("balatro_action_names","balatro_action_selection_map","balatro_fool_center_map")):
+        raise ValueError("successor native selection/Fool map export missing")
+    expected=native_receipt_fields(actual_sha)
     if (len(actual_sha) != 64 or set(actual_sha) - set("0123456789abcdef")
             or tuple(native.balatro_selection_limits()) != LIMITS
             or [tuple(x) for x in native.balatro_actor_zone_limits()] != list(ZONE_LIMITS)
             or [tuple(x) for x in native.balatro_public_context_schema()] != [x for x in CONTEXT_LAYOUT if x[0] != "source_availability"]
+            or list(map(tuple,native.balatro_fool_center_map())) != fool_center_map()
             or tuple(native.balatro_hands()) != NATIVE_HAND_NAMES
             or tuple(native.balatro_action_names()) != CANONICAL_ACTIONS
             or tuple(map(tuple,native.balatro_action_selection_map())) != NATIVE_SELECTOR_MAP
@@ -502,42 +557,21 @@ class OrderAdapter(OrderProposalResidual):
         return self.pick_delta(picks, features, valid & (sel == selector[:, None]), prefix)
 
 
-def initialize_model(model, base_state, *, migrate=False):
-    """Explicit one-time initialization from own actor, never implicit legacy load.
-
-    The native successor agent must first instantiate the extended action/verb
-    heads. The only old tensors that change shape are the appended action
-    readout and selector embeddings. No legacy inference path is retained.
-    """
+def initialize_model(model, base_state=None):
+    """Fresh successor architecture or an exact same-schema checkpoint only."""
     validate_model_mapping(model)
-    if not hasattr(model, "computed"):
-        model.computed = Computed(model.d)
-    model.computed.history = nn.Linear(CONTEXT_SIZE, model.d, bias=False)
+    if not hasattr(model,"computed"):
+        model.computed=Computed(model.d)
+    model.computed.history=nn.Linear(CONTEXT_SIZE,model.d,bias=False)
     nn.init.zeros_(model.computed.history.weight)
-    model.computed.successor_order = OrderAdapter()
-    state = model.state_dict()
-    if not migrate:
-        if set(state) != set(base_state) or any(v.shape != state[k].shape for k, v in base_state.items()):
+    model.computed.successor_order=OrderAdapter()
+    model.computed.ordered_prefix=OrderedPrefix(model.d,WIDTH)
+    if base_state is not None:
+        state=model.state_dict()
+        if set(state)!=set(base_state) or any(v.shape!=state[k].shape for k,v in base_state.items()):
             raise ValueError("successor checkpoint shape mismatch")
-        model.load_state_dict(base_state, strict=True)
-        return model
-    new = ("computed.history.", "computed.successor_order.")
-    expanded = {"glob_head.weight", "glob_head.bias", "sel_verb.weight"}
-    if set(state) - set(base_state) != {k for k in state if k.startswith(new)} or set(base_state) - set(state):
-        raise ValueError("incorrect own predecessor tensor names")
-    for k, v in base_state.items():
-        target = state[k]
-        if k in expanded:
-            if target.shape[0] != v.shape[0] + 1 or target.shape[1:] != v.shape[1:]:
-                raise ValueError("unexpected expanded action head")
-            state[k] = F.pad(v, (0, 0, 0, 1) if v.ndim == 2 else (0, 1))
-        elif target.shape != v.shape:
-            raise ValueError("unexpected predecessor tensor shape")
-        else:
-            state[k] = v
-    model.load_state_dict(state, strict=True)
+        model.load_state_dict(base_state,strict=True)
     return model
-
 
 def load_successor(path, groups, native, receipt, dev="cpu"):
     """Read only exact independently qualified native+model contract, no guessing."""
@@ -559,7 +593,8 @@ def load_successor(path, groups, native, receipt, dev="cpu"):
 def successor_forward(model, x, obs, c):
     if len(model.actions) != N_ACTIONS or len(model.sel_verbs) != N_SELECTORS:
         raise ValueError("not a successor actor")
-    if not hasattr(model.computed, "history") or not hasattr(model.computed, "successor_order"):
+    if (not hasattr(model.computed,"history") or not hasattr(model.computed,"successor_order")
+            or not isinstance(getattr(model.computed,"ordered_prefix",None),OrderedPrefix)):
         raise ValueError("combined public history/order adapter required")
     out = forward(model, x, obs, c, amp=False)
     adapter = model.computed.successor_order
@@ -714,6 +749,8 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
     he_rows = torch.where(model.sel_he[vi])[0]
     prep = public_hand_info(hc[he_rows]) if len(he_rows) else None
     cond = torch.zeros_like(q0)
+    ordered_prefix=model.computed.ordered_prefix
+    prefix_state=ordered_prefix.start(q0)
     chosen = torch.zeros(n, WIDTH, dtype=torch.bool, device=dev)
     done = torch.zeros(n, dtype=torch.bool, device=dev)
     logp, ent = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
@@ -721,7 +758,7 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
     for k in range(max_steps):
         mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
         errors |= ~mask.any(1)
-        q = q0 + model.sel_cond(cond)
+        q = q0 + model.sel_cond(cond+ordered_prefix.summary(prefix_state))
         if len(he_rows):
             q = q.index_add(0, he_rows, model.hand_emb(public_hand_type(chosen[he_rows], prep)))
         lg = torch.cat([(keys * q[:, None]).sum(-1), (q * model.sel_stop).sum(-1, keepdim=True)], 1).float() * model.d**-0.5
@@ -748,8 +785,11 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         card = ~done & (p < WIDTH)
         picks.append(torch.where(card, p, -1))
         cc = p.clamp(max=WIDTH - 1)
-        chosen = chosen | (F.one_hot(cc, WIDTH).bool() & card[:, None])
-        cond = cond + items.gather(1, cc[:, None, None].expand(-1, 1, items.shape[2])).squeeze(1) * card[:, None]
+        selected_slot=F.one_hot(cc,WIDTH).bool() & card[:,None]
+        chosen=chosen | selected_slot
+        token=items.gather(1,cc[:,None,None].expand(-1,1,items.shape[2])).squeeze(1)
+        cond=cond+token*card[:,None]
+        prefix_state=ordered_prefix.add(prefix_state,token,selected_slot,k)
         done = done | (p == WIDTH)
     final_mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
     errors |= ~final_mask[:, WIDTH]

@@ -16,6 +16,7 @@ import json
 import sqlite3
 import time
 import zlib
+from dataclasses import asdict
 from pathlib import Path
 
 import antezero_sim
@@ -102,10 +103,21 @@ def require_coverage_v3(native, base, games):
     require_v3_actor_contract()
 
 
+# Independently verified exact native binary and actor receipt digest;
+# remains None until the combined actual native/actor canary qualifies.
+V3_ACTOR_QUALIFICATION=("f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef","9d35b92fe96ae2757bb4bcbdcfadc137d26aec8f50e5c1d82f1b9bd251b116b0")
+
+
 def require_v3_actor_contract():
-    # V19 did not report exact public occupancy or the complete ordered width.
-    # Successor integration must implement both before any new source is admitted.
-    raise ValueError("coverage-v3 successor ordered-width and overflow contract not qualified")
+    if V3_ACTOR_QUALIFICATION is None:
+        raise ValueError("coverage-v3 successor ordered-width and overflow contract not qualified")
+    from successor_actor import native_receipt_fields, validate_native
+    native=sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+    receipt=native_receipt_fields(native)
+    actual=(native,hashlib.sha256(json.dumps(receipt,sort_keys=True,separators=(",",":")).encode()).hexdigest())
+    if actual!=V3_ACTOR_QUALIFICATION:
+        raise ValueError("coverage-v3 exact independently qualified actor/native receipt differs")
+    validate_native(antezero_sim,V3_ACTIONS,V3_SELECTORS,receipt,native)
 
 
 def v3_public_items(obs, legal):
@@ -119,8 +131,8 @@ def v3_public_items(obs, legal):
 
 
 def coverage_v3_schema():
-    limits = getattr(antezero_sim, "balatro_selection_limits", lambda: None)()
-    return hashlib.sha256(json.dumps(["complete-native-trace-ledger-v3", V3_ACTIONS, V3_SELECTORS, WIDTH, limits], separators=(",", ":")).encode()).hexdigest()
+    from successor_actor import LIMITS, VERSION, actor_code_sha, context_schema
+    return hashlib.sha256(json.dumps(["complete-native-trace-ledger-v3", V3_ACTIONS, V3_SELECTORS, WIDTH, LIMITS, VERSION, context_schema(), actor_code_sha()], separators=(",", ":")).encode()).hexdigest()
 
 
 def coverage_v3_legal(mask, spec):
@@ -162,16 +174,18 @@ def v3_capture_evidence(root, hctx, counts, pack_remaining):
         root["pack_current"] = [int(counts[6]), int(pack_remaining)]
 
 
-def v3_capture_native(root, core, buf, lane):
-    if not hasattr(core, "actor_zone_counts"):
-        raise ValueError("coverage-v3 native occupancy contract absent")
-    from successor_actor import public_contexts, require_clean_context, require_public_core
+def v3_capture_native(root, core, buf, lane, *, packet=None, row=0):
+    from successor_actor import Buffers, require_public_core
 
     require_public_core(core)
-    context = public_contexts(core, [lane])
-    require_clean_context(context, [lane])
-    root["public_context_sha"] = hashlib.sha256(context.tobytes()).hexdigest()
-    v3_capture_evidence(root, buf[4][lane], core.actor_zone_counts([lane])[0], buf[0][lane, 30])
+    if packet is None:
+        live=np.zeros(len(buf[0]),np.uint8)
+        live[lane]=1
+        packet=Buffers(core,len(live)).rows(live,[lane])
+    packet.validate()
+    root["public_context_sha"] = hashlib.sha256(packet.history[row].tobytes()).hexdigest()
+    root["public_packet_sha"] = hashlib.sha256(b"".join(z[row].tobytes() for z in packet.arrays())).hexdigest()
+    v3_capture_evidence(root, buf[4][lane], packet.zone_counts[row], buf[0][lane, 30])
 
 
 def validate_v3_evidence(root):
@@ -216,6 +230,7 @@ class CoverageV3:
         self.first_discard = {}
         self.pack_start = None
         self.trace = []
+        self.policy_decisions=[]
         self.legacy = []
         self.tags = set()
         self.shop_active = False
@@ -258,7 +273,7 @@ class CoverageV3:
         else:
             self.material.append(root)
 
-    def capture(self, core, buf, lane, deck, seed, action, picks):
+    def capture(self, core, buf, lane, deck, seed, action, picks, *, packet=None, row=0):
         """Record actual macro sequence, derive required roots from native state."""
         phase = int(np.argmax(buf[0][lane, :10]))
         if phase >= len(PHASES):
@@ -296,7 +311,7 @@ class CoverageV3:
                 self.shop_ordinals[key] = self.shops_by_ante[ante]
             root["shop_in_ante"] = self.shop_ordinals[key]
         root["public_items"] = v3_public_items(buf[0][lane], root["legal"])
-        v3_capture_native(root, core, buf, lane)
+        v3_capture_native(root, core, buf, lane,packet=packet,row=row)
         if new:
             self.legacy.append(root)
         self.add(root)
@@ -318,20 +333,28 @@ class CoverageV3:
 
 
 def v3_transition_check(info, active):
-    for flag in ("capacity_overflow", "unsupported_public_evidence"):
+    for flag in ("capacity_overflow", "unsupported_public_evidence", "dead_end"):
         if flag not in info or np.asarray(info[flag]).shape != active.shape:
             raise ValueError(f"coverage-v3 native {flag} contract absent")
         if np.asarray(info[flag])[active.astype(bool)].any():
             raise ValueError(f"coverage-v3 {flag}; generation invalid, not a loss")
 
 
-def v3_replay_episode(env, episode):
+def verify_fresh_rng_order(core,info,active):
+    lanes=np.flatnonzero(active).tolist()
+    observed=np.asarray(info.get("approximate_rng_order"))
+    exact=np.asarray(core.hypothetical_rng_order_approximations(lanes))
+    if observed.shape!=active.shape or observed.dtype!=np.bool_ or exact.shape!=(len(lanes),) or exact.dtype!=np.bool_ or observed[lanes].any() or exact.any():
+        raise ValueError("fresh source must preserve actual RNG order, never hypothetical approximation")
+
+
+def v3_replay_episode(env, episode, *, bootstrap_config=None):
     """Independently replay every actual macro, reconstruct all required roots.
 
     No policy/model execution and no inference from raw script internal moves.
     Exact native transition logging includes automatic phase advances.
     """
-    from successor_actor import pad_macro, require_public_core
+    from successor_actor import Buffers, pad_macro, require_public_core
 
     trace = episode.get("decision_trace", [])
     if not trace or not episode.get("roots"):
@@ -345,13 +368,27 @@ def v3_replay_episode(env, episode):
     env.set_deck(0, episode["deck"], 8)
     core.reset_active(np.asarray([episode["seed"]], np.uint64), active, *buf)
     capture = CoverageV3()
+    seen=Buffers(core,1)
+    if bootstrap_config is not None:
+        from successor_bootstrap_teacher import choose
+        if len(episode.get("policy_decisions",()))!=len(trace):
+            raise ValueError("bootstrap source decision receipt count differs")
     for i, (action, ordered) in enumerate(trace):
         if type(action) is not int or not isinstance(ordered, list) or any(type(p) is not int for p in ordered) or not 0 <= action < len(V3_ACTIONS) or not buf[2][0, action] or len(ordered) > env._cards.shape[1]:
             raise ValueError("coverage-v3 invalid actor trace macro")
         picks = pad_macro(action,ordered)[None]
-        capture.capture(core, buf, 0, episode["deck"], episode["seed"], action, ordered)
+        packet=seen.rows(active,[0])
+        if bootstrap_config is not None:
+            a,p,decision=choose(*buf,packet,bootstrap_config)
+            if int(a[0])!=action or not np.array_equal(p,picks) or json.dumps(asdict(decision[0]),sort_keys=True)!=json.dumps(episode["policy_decisions"][i],sort_keys=True):
+                raise ValueError("bootstrap source policy replay differs")
+        capture.capture(core, buf, 0, episode["deck"], episode["seed"], action, ordered,packet=packet)
         info = core.step_active(np.asarray([action], np.int32), picks, active, *buf)
         v3_transition_check(info, active)
+        if "approximate_rng_order" in episode:
+            if episode["approximate_rng_order"] is not False:
+                raise ValueError("fresh source episode cannot use approximate RNG order")
+            verify_fresh_rng_order(core,info,active)
         if int(info["steps"][0]) != i + 1:
             raise ValueError("coverage-v3 native actor step count differs")
         terminal = bool(info["terminated"][0])
@@ -584,11 +621,13 @@ def recover_episode(episode, requests, *, source_sha, source_manifest_sha, probe
     return recovered, dict(rejected)
 
 
-def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
+def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_receipt=None):
     n = min(slots, len(todo))
     generation = json.loads(group)
     v3 = generation.get("coverage_version") == 3
-    clean = generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3")
+    from successor_bootstrap_receipt import SOURCE_SCHEMA
+    boot=generation.get("schema")==SOURCE_SCHEMA
+    clean = generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3", SOURCE_SCHEMA)
     dev = torch.device(device)
     opts = {**mh.options(), "record": True}
     if v3:
@@ -599,15 +638,31 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
         if ranker is not None or generation.get("ranker") is not None or not clean or generation.get("actor_schema") != coverage_v3_schema():
             raise ValueError("coverage-v3 requires exact successor actor, no historical ranker")
         native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
-        require_coverage_v3(native_sha,generation["base"],generation["games"])
+        if boot:
+            from successor_bootstrap_teacher import Config, validate_identity
+            from successor_journal import _require_bootstrap_cohort, require_bootstrap_purpose
+            require_bootstrap_purpose(generation.get("purpose","source-harvest"))
+            if generation.get("purpose")=="qualification-smoke" and (len(todo)>2 or any(not generation["base"]<=seed<generation["base"]+generation["games"] for _,seed in todo)):
+                raise ValueError("bootstrap smoke exceeds predeclared two-seed scope")
+            _require_bootstrap_cohort(dict(native=native_sha,source_policy_sha=generation["policy_receipt"]["policy_sha"],source_base=generation["base"],source_games=generation["games"]))
+            if model is not None or device!="cpu" or actor_receipt is None:
+                raise ValueError("bootstrap source requires exact CPU public actor receipt, no model")
+            config=Config(**generation["policy_receipt"]["configuration"])
+            validate_identity(native_sha,config,generation["policy_receipt"])
+        else:
+            require_coverage_v3(native_sha,generation["base"],generation["games"])
         if generation.get("native")!=native_sha:
             raise ValueError("coverage-v3 capture native receipt differs")
-        validate_model_mapping(model)
+        if not boot:
+            validate_model_mapping(model)
         opts = exact_options(opts)
     env = BalatroVecEnv(n, threads=2 if dev.type == "cpu" else 6, **opts)
     if v3 and (env._cards.shape != (n,WIDTH) or tuple(env.actions)!=V3_ACTIONS or tuple(env.sel_verbs)!=V3_SELECTORS):
         env.close()
         raise ValueError("coverage-v3 capture requires exact successor actor")
+    if boot:
+        from successor_actor import validate_native
+        validate_native(antezero_sim,env.actions,env.sel_verbs,actor_receipt,native_sha)
     core, seen = env._core, (ExactBuffers(env._core,n) if v3 else Buffers(env._core,n))
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     roots = [[] for _ in range(n)]
@@ -635,14 +690,19 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
 
     try:
         with gpu() if dev.type == "cuda" else contextlib.nullcontext(), torch.no_grad():
-            model.to(dev).eval()
+            if not boot:
+                model.to(dev).eval()
             start(np.arange(n))
             try:
                 while live.any():
                     on = np.flatnonzero(live)
                     b = [z[on] for z in buf]
                     comp = seen.rows(live, on)
-                    if v3:
+                    if boot:
+                        from successor_bootstrap_teacher import choose, record_selection
+                        a,p,decisions=choose(*b,comp,config)
+                        record_selection(on,a,p,decisions,lambda lane,decision:extra_roots[lane].policy_decisions.append(asdict(decision)))
+                    elif v3:
                         a,p,*_ = actor(model,dev,*b,comp)
                         a,p = a.cpu().numpy().astype(np.int32),p.cpu().numpy().astype(np.int32)
                     else:
@@ -658,7 +718,7 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                     for j, i in enumerate(on):
                         if v3:
                             deck, seed = todo[game[i]]
-                            extra_roots[i].capture(core, buf, i, deck, seed, act[i], picks[i][picks[i] >= 0])
+                            extra_roots[i].capture(core, buf, i, deck, seed, act[i], picks[i][picks[i] >= 0],packet=comp,row=j)
                             continue
                         phase = int(np.argmax(b[0][j, :10]))
                         if phase >= len(PHASES):
@@ -699,6 +759,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                     info = core.step_active(act, picks, live, *buf)
                     if v3:
                         v3_transition_check(info, live)
+                        if boot:
+                            verify_fresh_rng_order(core,info,live)
                         if any(int(info["steps"][i]) != len(extra_roots[i].trace) for i in on):
                             raise ValueError("coverage-v3 native actor step count differs")
                     if info["illegal"][on].any():
@@ -724,6 +786,9 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             payload = dict(deck=deck, seed=seed, outcome=outcome, final_script=s, roots=roots[i])
                             if v3:
                                 payload.update(coverage_v3_partition(s), decision_trace=extra_roots[i].trace, native_steps=int(info["steps"][i]))
+                            if boot:
+                                payload["approximate_rng_order"]=False
+                                payload["policy_decisions"]=extra_roots[i].policy_decisions
                             batch.append((group, deck, seed, zlib.compress(json.dumps(payload).encode(), 3)))
                             completed += 1
                         # One transaction over completed games; never replay completed games after interrupt.
@@ -731,7 +796,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             db.executemany("INSERT OR REPLACE INTO games VALUES (?,?,?,?)", batch)
                         start(over)
             finally:
-                model.to("cpu")
+                if not boot:
+                    model.to("cpu")
                 if dev.type == "cuda":
                     torch.cuda.empty_cache()
     finally:
@@ -749,6 +815,8 @@ def main():
     q.add_argument("--clean-native-sha", help="exact qualified public wheel; new isolated FP32 harvest")
     q.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     q.add_argument("--coverage-version", type=int, choices=(2, 3), default=2)
+    q.add_argument("--bootstrap-receipt", type=Path, help="exact fresh no-model bootstrap teacher receipt")
+    q.add_argument("--actor-receipt", type=Path, help="independently qualified exact public successor actor receipt")
     args = q.parse_args()
     if args.games % 15 or args.shard < 15:
         raise ValueError("use deck-balanced games and shards")
@@ -757,21 +825,36 @@ def main():
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     native = sha(wheel)
     v3 = args.coverage_version == 3
-    if v3:
+    boot=args.bootstrap_receipt is not None
+    if boot:
+        from successor_bootstrap_receipt import SOURCE_SCHEMA, source_stem
+        from successor_bootstrap_teacher import Config, validate_identity
+        from successor_journal import _require_bootstrap_cohort, require_bootstrap_purpose
+        require_v3_actor_contract()
+        require_bootstrap_purpose("source-harvest")
+        if not v3 or not clean or args.clean_native_sha!=native or args.device!="cpu" or args.actor_receipt is None:
+            raise ValueError("bootstrap source requires exact clean V3 CPU native and actor receipt")
+        policy_receipt=json.loads(args.bootstrap_receipt.read_bytes())
+        validate_identity(native,Config(**policy_receipt["configuration"]),policy_receipt)
+        actor_receipt=json.loads(args.actor_receipt.read_bytes())
+        _require_bootstrap_cohort(dict(native=native,source_policy_sha=policy_receipt["policy_sha"],source_base=args.seed_base,source_games=args.games))
+        from successor_actor import validate_native
+        validate_native(antezero_sim,V3_ACTIONS,V3_SELECTORS,actor_receipt,native)
+    elif args.actor_receipt is not None:
+        raise ValueError("bootstrap actor receipt requires explicit bootstrap policy receipt")
+    elif v3:
         require_coverage_v3(native, args.seed_base, args.games)
-        if not clean:
-            raise ValueError("coverage-v3 requires clean FP32 harvest")
         raise ValueError("coverage-v3 successor checkpoint loader/receipt not yet registered; historical ranker prohibited")
-    if clean or (known_clean_native(native) and not args.export_only):
+    if not boot and (clean or (known_clean_native(native) and not args.export_only)):
         require_clean_native(native)
-    if clean and (native != args.clean_native_sha or (not v3 and CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games)):
+    if not boot and clean and (native != args.clean_native_sha or (not v3 and CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games)):
         raise ValueError("clean harvest requires exact qualified wheel and predeclared seed/game cohort")
     if not clean and args.device != "cuda":
         raise ValueError("CPU FP32 harvest is available only in clean mode")
     if not args.export_only and args.device == "cuda":
         cool()
     torch.set_num_threads(2)
-    meta = dict(base=args.seed_base, model=sha(MODEL), ranker=sha(args.ranker), native=native, coverage_version=1)
+    meta = dict(base=args.seed_base, ranker=None, native=native, coverage_version=3) if boot else dict(base=args.seed_base, model=sha(MODEL), ranker=sha(args.ranker), native=native, coverage_version=1)
     stem = "overnight_coverage"
     if clean:
         # Keep the first cohort's already durable identity and filenames.
@@ -792,6 +875,9 @@ def main():
             native_threads=2 if args.device == "cpu" else 6,
             terminal_labels="none; only newly harvested public own roots",
         )
+        if boot:
+            stem=source_stem(native,policy_receipt["policy_sha"],args.seed_base)
+            meta.update(schema=SOURCE_SCHEMA,policy_kind=policy_receipt["policy_kind"],policy_receipt=policy_receipt,actor_receipt=actor_receipt,rng_order="actual-fresh-no-reseed")
         if v3:
             meta["source_partition"] = V3_PARTITION
             meta["actor_schema"] = coverage_v3_schema()
@@ -843,18 +929,20 @@ def main():
     missing = [t for t in todo if t not in done]
     print(json.dumps(dict(resumed=len(done), total=len(todo))), flush=True)
     if not args.export_only:
-        probe = BalatroVecEnv(1, threads=1, **mh.options())
-        model, _ = load_policy(str(MODEL), probe.groups, "cpu")
-        probe.close()
-        if clean:
-            model.eval_fp32 = True
-        ranker = BlindRanker(args.ranker)
+        model=ranker=None
+        if not boot:
+            probe = BalatroVecEnv(1, threads=1, **mh.options())
+            model, _ = load_policy(str(MODEL), probe.groups, "cpu")
+            probe.close()
+            if clean:
+                model.eval_fp32 = True
+            ranker = BlindRanker(args.ranker)
         for start in range(0, len(missing), args.shard):
             pause = BASE / "pause_clean_harvest" if clean else PAUSE
             while pause.exists():
                 time.sleep(2)
             shard = missing[start : start + args.shard]
-            record_shard(shard, db, group, model, ranker, len(shard), args.device)
+            record_shard(shard, db, group, model, ranker, len(shard), args.device,actor_receipt=actor_receipt if boot else None)
             done.update(shard)
             print(json.dumps(dict(games=len(done), total=len(todo), seconds=time.monotonic() - t0)), flush=True)
             time.sleep(0.5)

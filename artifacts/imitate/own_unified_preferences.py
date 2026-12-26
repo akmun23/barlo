@@ -715,27 +715,37 @@ def successor_root_evidence(root, native_inputs, packet, row):
     actual = decision_disposition(mask[row:row+1],spec[row:row+1],hctx[row:row+1],counts,a,p)[0]
     if (coverage_v3_legal(mask[row],spec[row]) != root["legal"] or hctx[row].tolist() != root["hctx"]
             or counts[0].tolist() != root["zone_counts"] or actual != root["disposition"]
-            or hashlib.sha256(packet.history[row:row+1].tobytes()).hexdigest() != root["public_context_sha"]):
+            or hashlib.sha256(packet.history[row:row+1].tobytes()).hexdigest() != root["public_context_sha"]
+            or hashlib.sha256(b"".join(z[row].tobytes() for z in packet.arrays())).hexdigest()!=root.get("public_packet_sha")):
         raise ValueError("successor root ordered public evidence differs")
 
 
 def validate_successor(native, model, roots, pref, ties, controls, receipt):
-    """Dormant exact reader for independently journal-qualified V3 rows only.
-
-    This is not a loader for reports. Source/terminal receipt verification must
-    precede it. No historical fallbacks, dropped invalid roots or label rewrites.
-    The generation gate remains disabled until independent full qualification.
-    """
+    """Learned reader retains exact actor model mapping in addition to row proof."""
     from harvest_coverage import require_v3_actor_contract
     from own_terminal_teacher import SuccessorNative
-    from successor_actor import Packet, validate_model_mapping, validate_native
+    from successor_actor import validate_model_mapping, validate_native
 
     require_v3_actor_contract()
-    if not isinstance(native,SuccessorNative) or native.receipt != receipt or native.rows != roots:
-        raise ValueError("successor replay reader requires exact native generation/receipt")
+    if not isinstance(native,SuccessorNative):
+        raise ValueError("successor learned reader requires exact model generation")
     wheel = next(Path(sim.__file__).parent.glob("*.so"))
     validate_native(sim,model.actions,model.sel_verbs,receipt,sha(wheel))
     validate_model_mapping(model)
+    return validate_successor_rows(native,roots,pref,ties,controls,receipt)
+
+
+def validate_successor_rows(native,roots,pref,ties,controls,receipt):
+    """Exact shared native replay rows; no model required, no fitting admitted."""
+    from harvest_coverage import require_v3_actor_contract
+    from own_terminal_teacher import SuccessorReplayNative
+    from successor_actor import Packet, validate_native
+
+    require_v3_actor_contract()
+    if not isinstance(native,SuccessorReplayNative) or native.receipt!=receipt or native.rows!=roots:
+        raise ValueError("successor replay reader requires exact native generation/receipt")
+    wheel=next(Path(sim.__file__).parent.glob("*.so"))
+    validate_native(sim,native.env.actions,native.env.sel_verbs,receipt,sha(wheel))
     arms = collections.defaultdict(set)
     for i, a, b, *_ in [*pref,*ties]:
         if a == b:
@@ -779,11 +789,12 @@ def validate_successor(native, model, roots, pref, ties, controls, receipt):
 
 def successor_logps(model,device,data,ids,arms):
     """Exact shared learner likelihood of full ordered successor macros."""
-    from successor_actor import ACTION_TABLE_SHA, VERSION, actor
+    from successor_actor import ACTION_TABLE_SHA, DECK_ENCODING, PREFIX_KIND, VERSION, actor
 
     if (not isinstance(data,SuccessorRows) or len(ids)!=len(arms)
             or data.receipt.get("version") != VERSION or data.receipt.get("action_table_sha") != ACTION_TABLE_SHA
-            or data.receipt.get("picks") != 24 or data.receipt.get("flags") != 6):
+            or data.receipt.get("picks") != 24 or data.receipt.get("flags") != 6
+            or data.receipt.get("ordered_prefix") != PREFIX_KIND or data.receipt.get("deck_encoding") != DECK_ENCODING):
         raise ValueError("not exact successor learner rows")
     a,p = successor_arm_arrays(arms)
     b = data.at(ids)
