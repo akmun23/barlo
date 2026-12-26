@@ -156,22 +156,6 @@ class Labeller(SuccessorNative):
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
         return out
 
-    def redraw(self, requests, lanes):
-        """Start each lane in a new world; returns the lanes whose hidden cards the engine cannot redraw exactly."""
-        try:
-            self.reset(requests, True, lanes=lanes)
-            return []
-        except ValueError:
-            refused = []
-            for request, lane in zip(requests, lanes, strict=True):
-                try:
-                    self.reset([request], True, lanes=[lane])
-                except ValueError as e:
-                    if not str(e).startswith("public hidden"):
-                        raise
-                    refused.append(lane)
-            return refused
-
     def rejoining(self, model, dev, i, arms, steps=12):
         """Alternatives that only reorder the model's plan: their line comes back
         to a decision of the model's own line in every world tried."""
@@ -359,7 +343,7 @@ def line(r):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--bank", type=Path, help="label the decisions of this file of puzzle_bank.py, least covered items first")
+    p.add_argument("--bank", type=Path, nargs="+", help="label puzzle banks together, least covered items first")
     p.add_argument("--roots", type=int, help="stop after this many decisions instead of going on to the last")
     p.add_argument("--part", type=int, nargs=2, default=(0, 1), metavar=("K", "N"), help="only every N-th decision, from the K-th")
     p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
@@ -380,34 +364,46 @@ def main():
     probe.close()
     head = dict(native=native_sha, model=sha(args.model), stake=8)
     if args.bank:
-        from puzzle_bank import ordered, read
+        from puzzle_bank import decisions, ordered
 
-        made, roots = read(args.bank)
-        if {k: made[k] for k in head} != head:
-            raise ValueError("the bank was made with another engine or model")
-        roots = ordered(roots)
+        roots = ordered(decisions(args.bank, head))
     else:
         roots = harvest(model, dev, args.roots or 8, args.seed_base, (1, 8))
     head |= dict(versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
-    rows = [json.loads(x) for x in args.out.read_text().splitlines()] if args.out.exists() else [head]
-    if rows[0] != head:
-        raise ValueError("the output file was started with another engine, model or settings")
-    known = lambda q: (q["seed"], tuple(q["fingerprint"]))  # noqa: E731
-    done = {known(r["root"]) for r in rows[1:]}
+    def known(q):
+        return q["seed"], tuple(q["fingerprint"])
+
+    done, confirmed = set(), collections.Counter()
+    count = judged = 0
+
+    def record(r):
+        nonlocal count, judged
+        count += 1
+        done.add(known(r["root"]))
+        if "result" in r:
+            judged += 1
+            confirmed.update(name for name in ("win", "blinds") if r["result"][name]["p"] < .05)
+
+    if args.out.exists():
+        with args.out.open() as f:
+            if json.loads(next(f)) != head:
+                raise ValueError("the output file was started with another engine, model or settings")
+            for row in f:
+                record(json.loads(row))
+
     todo = (q for q in itertools.islice(roots, args.part[0], args.roots and args.roots * args.part[1], args.part[1]) if known(q) not in done)
     with args.out.open("a") as f:
-        if len(rows) == 1 and not f.tell():
+        if not f.tell():
             f.write(json.dumps(head) + "\n")
         while batch := list(itertools.islice(todo, args.batch)):
             for r in judge(model, dev, batch, args, receipt):
-                rows.append(r)
+                record(r)
                 f.write(json.dumps(r) + "\n")
                 print(line(r), flush=True)
             f.flush()
-            judged = [r for r in rows[1:] if "result" in r]
-            print(f"-- {len(rows) - 1} decisions, {len(judged)} judged, {time.monotonic() - t0:.0f}s; confirmed at p<0.05: "
-                  + ", ".join(f"{name} {sum(r['result'][name]['p'] < .05 for r in judged)}" for name in ("win", "blinds"))
-                  + f"; luck alone gives at most {.05 * len(judged):.1f}", flush=True)
+            print(f"-- {count} decisions, {judged} judged, {time.monotonic() - t0:.0f}s; confirmed at p<0.05: "
+                  + ", ".join(f"{name} {confirmed[name]}" for name in ("win", "blinds"))
+                  + f"; luck alone gives at most {.05 * judged:.1f}", flush=True)
 
 
 if __name__ == "__main__":

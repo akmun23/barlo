@@ -56,6 +56,22 @@ class SuccessorNative:
         self.core.reset_active(seeds, active, *self.buf)
         return active
 
+    def redraw(self, requests, lanes):
+        """Start each lane in a new world; returns the lanes whose hidden cards the engine cannot redraw exactly."""
+        try:
+            self.reset(requests, True, lanes=lanes)
+            return []
+        except ValueError:
+            refused = []
+            for request, lane in zip(requests, lanes, strict=True):
+                try:
+                    self.reset([request], True, lanes=[lane])
+                except ValueError as e:
+                    if not str(e).startswith("public hidden"):
+                        raise
+                    refused.append(lane)
+            return refused
+
     def input_rows(self, active):
         on = np.flatnonzero(active)
         return on, [a[on] for a in self.buf], self.computed.rows(active, on)

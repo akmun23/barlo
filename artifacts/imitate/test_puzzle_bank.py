@@ -68,7 +68,7 @@ def test_cells_match_the_replayed_game(tmp_path, monkeypatch):
     with gzip.open(tmp_path / "bank.gz", "wt") as f:
         f.write("{}\n")
         pb.collect(model, device, 30, 94_900_000_000, lambda game: f.write(json.dumps(game) + "\n"), lanes=30)
-    roots = pb.read(tmp_path / "bank.gz")[1]
+    roots = list(pb.read(tmp_path / "bank.gz")[1])
     assert len(roots) > 1000
     roots = roots[::7]
     assert {r["kind"] for r in roots} == {"play", "shop", "pack", "blind"} and any(r["pursued"] for r in roots)

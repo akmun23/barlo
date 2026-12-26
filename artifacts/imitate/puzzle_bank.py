@@ -17,7 +17,10 @@ import argparse
 import collections
 import gzip
 import heapq
+import itertools
 import json
+import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -280,27 +283,62 @@ def collect(model, dev, games, base, write, lanes=128, roles=()):
 
 
 def read(path):
-    """(header, all decisions) of a bank, each decision ready to be replayed."""
+    """Read the header now and stream decisions one game at a time."""
     with gzip.open(path, "rt") as f:
-        head, *games = map(json.loads, f)
-    return head, [dict(d, script=g["script"][:d["length"]], kind=PHASE[d["state"]], **{k: g[k] for k in ("seed", "deck", "pursued")})
-                  for g in games for d in g["decisions"]]
+        head = json.loads(next(f))
+
+    def rows():
+        with gzip.open(path, "rt") as f:
+            next(f)
+            for game in map(json.loads, f):
+                meta = {k: game[k] for k in ("seed", "deck", "pursued")}
+                for d in game["decisions"]:
+                    yield dict(d, script=game["script"][:d["length"]], kind=PHASE[d["state"]], **meta)
+
+    return head, rows()
+
+
+def decisions(paths, expected):
+    """Validate all banks before opening an output or consuming the first row."""
+    streams = []
+    for path in paths:
+        head, rows = read(path)
+        if any(head[k] != v for k, v in expected.items()):
+            raise ValueError(f"{path}: the bank was made with another engine, model or stake")
+        streams.append(rows)
+    return itertools.chain.from_iterable(streams)
+
+
+def indexed(roots, spool):
+    """Keep long scripts and decision payloads on scratch disk for random access."""
+    for root in roots:
+        offset = spool.tell()
+        spool.write(json.dumps(root, separators=(",", ":")).encode() + b"\n")
+        yield offset, root
+
+
+def at_offset(spool, offset):
+    spool.seek(offset)
+    return json.loads(spool.readline())
 
 
 def ordered(roots):
     """All decisions, each time the one whose cells were covered least by those before it."""
-    parts, done = [r["cells"] for r in roots], collections.Counter()
-    worth = lambda i: sum(1 / (1 + done[c]) ** 2 for c in parts[i])  # noqa: E731
-    heap = [(-float(len(cs)), i) for i, cs in enumerate(parts)]
-    heapq.heapify(heap)
-    while heap:
-        _, i = heapq.heappop(heap)
-        now = worth(i)
-        if heap and now < -heap[0][0]:
-            heapq.heappush(heap, (-now, i))
-            continue
-        done.update(parts[i])
-        yield roots[i]
+    with tempfile.TemporaryFile() as spool:
+        parts, done = [], collections.Counter()
+        for offset, root in indexed(roots, spool):
+            parts.append((offset, tuple(map(sys.intern, root["cells"]))))
+        heap = [(-float(len(cs)), i) for i, (_, cs) in enumerate(parts)]
+        heapq.heapify(heap)
+        while heap:
+            _, i = heapq.heappop(heap)
+            offset, cells = parts[i]
+            now = sum(1 / (1 + done[c]) ** 2 for c in cells)
+            if heap and now < -heap[0][0]:
+                heapq.heappush(heap, (-now, i))
+                continue
+            done.update(cells)
+            yield at_offset(spool, offset)
 
 
 def report(have):

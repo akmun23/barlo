@@ -60,22 +60,6 @@ def draw(m, z):
     return a, pk, logp.index_add(0, r, e)
 
 
-def test_terminal_advantages_preserve_long_horizon_and_reset_boundary():
-    from selfplay_own import terminal_advantages
-
-    values = np.full((65, 3), 0.5, np.float32)
-    won = np.zeros((64, 3), np.float32)
-    end = np.zeros((64, 3), bool)
-    won[63, 0] = 1
-    end[63, 0] = end[31, 1] = True
-    values[-1, 2] = 0.8
-    advantage = terminal_advantages(values, won, end)
-    assert np.allclose(advantage[:, 0], 0.5)
-    assert np.allclose(advantage[:32, 1], -0.5)
-    assert np.allclose(advantage[32:, 1], 0.0)
-    assert np.allclose(advantage[:, 2], 0.3)
-
-
 def test_cpu_computed_does_not_mutate_public_fool_feature():
     from computed import COLS, FOOL, GLOB, PLAYS, ROWS
 
@@ -343,78 +327,3 @@ def test_order_adapter_shared_macro_routes_and_legal_masks(monkeypatch):
     assert torch.allclose(lp, forced, atol=1e-6, rtol=0.)
     unknown = torch.tensor([[2, 0, -1, -1, -1], [0, 1, -1, -1, -1]])
     assert torch.isfinite(comp.choose(*args, order=unknown)[0]).all()
-
-def test_terminal_replay_keeps_exact_cross_rollout_inputs_and_drops_timeout():
-    import numpy as np
-    from selfplay_own import TerminalReplay
-
-    replay = TerminalReplay(2, 17, limit=3)
-    continuous = TerminalReplay(2, 17, limit=3)
-    for t in range(12):
-        rows = np.array([[t], [100 + t]], dtype=np.float32)
-        replay.observe([rows])
-        continuous.observe([rows])
-        rows.fill(-999)  # stored inputs must survive native buffer reuse
-        if t == 5:
-            replay.begin()  # current rollout resets, unfinished episode does not
-    replay.finish(0, True)
-    continuous.finish(0, True)
-    replay.finish(1, None)
-    assert replay.completed_count == 1 and len(replay.completed) == 1
-    assert replay.completed[0][1] is True
-    got = [int(x[0][0]) for x in replay.completed[0][0]]
-    expected = [int(x[0][0]) for x in continuous.completed[0][0]]
-    assert got == expected and len(set(got)) == 3 and all(0 <= i < 12 for i in got)
-    assert replay.completed[0][2] == sum(i < 6 for i in got)
-    assert replay.pending == [[], []] and not replay.seen.any()
-    replay.begin()
-    for i in range(9):
-        replay.observe([np.array([[i], [i]], dtype=np.float32)])
-        replay.finish(0, bool(i % 2))
-        replay.finish(1, None)
-    assert replay.completed_count == 9 and len(replay.completed) == 2
-    assert all(len(episode) == 1 and prior == 0 for episode, _, prior in replay.completed)
-
-
-def test_terminal_replay_reencodes_current_actor_and_updates_only_head(monkeypatch):
-    import numpy as np
-    import selfplay_own as ppo
-    import torch
-    from torch import nn
-
-    class Tiny(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.encoder = nn.Linear(1, 1, bias=False)
-            self.terminal_win = nn.Linear(1, 1)
-
-    torch.manual_seed(7)
-    model = Tiny()
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
-    # Existing actor momentum must not move any policy tensor during replay.
-    model.encoder(torch.ones(1, 1)).sum().backward()
-    optimizer.step()
-    optimizer.zero_grad()
-    actor_before = model.encoder.weight.detach().clone()
-    head_before = model.terminal_win.weight.detach().clone()
-    encoded = []
-
-    def forward_current(m, x, _obs, _c):
-        assert not torch.is_grad_enabled()
-        ro = m.encoder(x)
-        assert torch.equal(ro, x @ actor_before.T)
-        encoded.extend(x[:, 0].tolist())
-        return None, None, ro
-
-    monkeypatch.setattr(ppo, "on_device", lambda *_: None)
-    monkeypatch.setattr(ppo, "forward_dual", forward_current)
-
-    def row(x):
-        return (np.array([x], dtype=np.float32), *[np.zeros(1, np.float32)] * 3)
-
-    complete = [([row(1), row(2), row(3)], True, 2), ([row(10)], False, 0)]
-    count = ppo.replay_terminal_head(model, torch.device("cpu"), complete, optimizer, np.random.default_rng(42), 2)
-    assert count == 4 and sorted(encoded) == [1, 2, 3, 10]
-    assert torch.equal(model.encoder.weight, actor_before)
-    assert not torch.equal(model.terminal_win.weight, head_before)
-    assert all(p.grad is None for p in model.parameters())

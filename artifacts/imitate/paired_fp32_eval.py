@@ -99,7 +99,7 @@ def panel_seeds(meta):
     return set(range(start, start + (int(meta["games"]) + count - 1) // count))
 
 
-def check_training_seeds(seeds):
+def check_training_seeds(seeds, *, bank=()):
     """Check numeric and canonical identities against existing held and own data.
 
     All other historical data remain excluded even if their native was flawed.
@@ -152,10 +152,16 @@ def check_training_seeds(seeds):
                 prior.update(range(m["base"], m["base"] + m["games"]))
     # A clean PPO receipt reserves its entire range before the first game,
     # even when its checkpoint is unfinished or later abandoned.
+    # Bank games can be practised again, but never used as new worlds or held seeds.
+    bank = set(bank)
     for path in OUT.glob("*.clean.json"):
         reservation = json.loads(path.read_text())
         prior.update(range(*reservation["seed_range"]))
+        prior.update(set(reservation.get("bank_seeds", ())) - bank)
     seeds = set(map(int, seeds))
+    if seeds & bank:
+        raise ValueError("fresh seed overlaps a bank game")
+    seeds.update(bank)
     if seeds & prior:
         raise ValueError("training seed range overlaps prior held/own data")
     headers = native_headers(seeds)

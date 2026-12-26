@@ -56,12 +56,13 @@ They use local checkpoints and the engine build in `engine/target/site`.
 
 ```bash
 python artifacts/imitate/successor_from_own.py
-python artifacts/imitate/puzzle_bank.py --out artifacts/imitate/bank.jsonl.gz
-python artifacts/imitate/label_batch.py --bank artifacts/imitate/bank.jsonl.gz \
-  --out artifacts/imitate/labels.jsonl
+lab=artifacts/imitate
+python "$lab/puzzle_bank.py" --seed-base 94200000000 --out "$lab/bank-a.jsonl.gz"
+python "$lab/puzzle_bank.py" --seed-base 94300000000 --out "$lab/bank-b.jsonl.gz"
+python "$lab/label_batch.py" --bank "$lab/bank-a.jsonl.gz" "$lab/bank-b.jsonl.gz" --out "$lab/labels.jsonl"
 ```
 
-Bank collection replaces its output. Labelling resumes from the output file
+Bank collection replaces its output. Labelling orders all supplied banks together and resumes from the output file
 when the engine, model and settings match. Without `--bank`, the labeller
 samples decisions directly from new games.
 
@@ -78,19 +79,36 @@ and engine policy source files.
 
 ## Training and evaluation
 
-All files below are in `artifacts/imitate/`.
+Use the qualified engine build and matching `own_successor.pt` and banks.
+From the repository root, with the same environment as above:
+
+```bash
+lab=artifacts/imitate
+python "$lab/selfplay_own.py" train --bank "$lab/bank-a.jsonl.gz" "$lab/bank-b.jsonl.gz" \
+  --seed-base 96000000000 --out "$lab/pilot.pt" --updates 2
+python "$lab/selfplay_own.py" train --resume --out "$lab/pilot.pt" --updates 10
+python "$lab/selfplay_own.py" eval "$lab/own_successor.pt" "$lab/pilot.pt" --seed-base 97000000000 --seeds 60
+```
+
+Each update normally plays 15 fresh Gold games across all decks and 15
+redrawn bank starts, choosing the least practised item, role and ante first.
+Only completed games contribute terminal win targets. The checkpoint is
+replaced atomically after each update. Resume uses the original banks and
+`--updates` is the total. Keep the `*.clean.json` seed reservations in
+`artifacts/imitate/` and use unused ranges for new runs and panels.
+Evaluation plays both models on every deck for each seed. It reports
+candidate minus base in percentage points with a 95% interval obtained by
+resampling whole seeds, plus deck wins and counts clearing antes 1–8.
+A pair is withheld if either game is unresolved. Compare only on the same
+engine hash and successor contract.
+
+Other scripts in `artifacts/imitate/` include the following.
 
 | Task | Scripts |
 |---|---|
 | Learn from recorded games | `convert.py` checks and converts expert scripts. `imitate.py` trains on those games using the inputs in `computed.py`. |
-| Reinforcement learning | `selfplay.py` mixes self-play with expert moves. `selfplay_own.py` trains on terminal wins using full games and verified replay starts from `own_curriculum.py`. |
+| Reinforcement learning | `selfplay.py` mixes self-play with expert moves. |
 | Measure win rates | `fresh_eval.py` runs fresh Gold games. `paired_fp32_eval.py` compares policies on identical deck and seed pairs and resumes completed batches. Both can use a saved blind ranker. |
 | Play development games | `play.py` compares policies and ensembles against the local `artifacts/upstream/duel_16m.json` panel. |
-
-The adaptive curriculum needs the local game bank, the per-deck baseline in
-`fresh_68250.json` and the separate `independent_prep.ante_mastery_curriculum`
-module. Keep training and evaluation seeds disjoint. Compare results only
-within the same observation, action and environment schemas and simulator
-revision.
 
 Data, checkpoints, logs and builds stay out of git.
