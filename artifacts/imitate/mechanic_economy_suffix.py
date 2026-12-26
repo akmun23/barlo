@@ -380,6 +380,7 @@ def checked_economy_suffix(native, root_index, arms, episode):
     from mechanic_evidence import verify_native_source
     from mechanic_terminal_teacher import v3_nominate
     from own_terminal_teacher import require_no_dead_end, successor_terminal_status
+    from successor_actor import UnsupportedPublicEvidence
 
     root = verify_native_source(native, root_index, episode)
     arms = tuple((int(a), tuple(map(int, p))) for a, p in arms)
@@ -387,7 +388,7 @@ def checked_economy_suffix(native, root_index, arms, episode):
     receipt = sha256(json.dumps(native.receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     key = _root_key(root)
     branches, attempted = [], []
-    root_packet = None
+    root_packet = common_play = None
     try:
         for path in paths(root, arms):
             active = native.reset([(root_index, seed)], True)
@@ -407,32 +408,39 @@ def checked_economy_suffix(native, root_index, arms, episode):
                 if i:
                     try:
                         on, b, packet = native.input_rows(active)
-                    except ValueError as exc:
+                    except UnsupportedPublicEvidence as exc:
                         raise UnavailableEvent(f"public suffix packet unavailable at {i}: {exc}") from exc
                 lane = int(on[0])
                 before, context = b[0][0].copy(), packet.history[0].copy()
                 packet_sha = _digest((*b, *packet.arrays())) if i else initial
-                try:
-                    info, disp = native.checked_info(active, *native.forced_arms(active, [(root_index, arm)]), packet)
-                    if successor_terminal_status(info, active):
-                        raise UnavailableEvent("terminal step; no same-game suffix")
-                    require_no_dead_end(info, active)
-                    s = bind_step(
-                        root,
-                        path[0],
-                        i,
-                        previous,
-                        before,
-                        context,
-                        packet_sha,
-                        arm,
-                        native.buf[0][lane],
-                        score=float(info["hand_score"][lane]),
-                        disposition=disp[0],
-                        world=world,
-                    )
-                except ValueError as exc:
-                    raise UnavailableEvent(f"checked suffix unavailable at {i}: {exc}") from exc
+                if i and not b[2][0, arm[0]]:
+                    raise UnavailableEvent(f"common suffix action no longer legal at {i}")
+                if family(NAMES[arm[0]]) == "PLAY":
+                    # No continuations with changed public hand or pointer
+                    # semantics are falsely compared as the same play.
+                    play = (group(before, "hand").tobytes(), b[4][0].tobytes())
+                    if common_play is None:
+                        common_play = play
+                    elif play != common_play:
+                        raise UnavailableEvent("common PLAY hand or public selection semantics changed")
+                info, disp = native.checked_info(active, *native.forced_arms(active, [(root_index, arm)]), packet)
+                if successor_terminal_status(info, active):
+                    raise UnavailableEvent("terminal step; no same-game suffix")
+                require_no_dead_end(info, active)
+                s = bind_step(
+                    root,
+                    path[0],
+                    i,
+                    previous,
+                    before,
+                    context,
+                    packet_sha,
+                    arm,
+                    native.buf[0][lane],
+                    score=float(info["hand_score"][lane]),
+                    disposition=disp[0],
+                    world=world,
+                )
                 steps.append(s)
                 previous = s.event.binding.hex()
                 bindings.append(previous)

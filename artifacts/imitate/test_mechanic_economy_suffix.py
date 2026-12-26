@@ -191,3 +191,111 @@ def test_diet_cola_exact_common_skip_suffix_and_registry_role():
     assert w.kind == "double-skip" and w.isolated_effect == 5 and w.final_cash == (15, 23)
     assert w.comparison.first == SELL and w.comparison.second == m.SKIP
     assert w.comparison.evidence.stage == Stage.NOMINATED
+
+
+@pytest.mark.parametrize(
+    "fault,expected",
+    [
+        (None, "success"),
+        ("unsupported", "public suffix packet unavailable"),
+        ("mask", "common suffix action no longer legal"),
+        ("hctx", "common PLAY hand or public selection semantics changed"),
+        ("terminal", "terminal step"),
+        ("packet", ValueError),
+        ("checked", ValueError),
+        ("illegal", ValueError),
+        ("overflow", ValueError),
+        ("dead_end", ValueError),
+        ("binding", ValueError),
+    ],
+)
+def test_wrapper_only_expected_unavailability_is_caught(monkeypatch, fault, expected):
+    # Pure control-flow fixture, not a simulator or trusted source receipt.
+    from types import SimpleNamespace
+
+    import mechanic_evidence
+    import mechanic_terminal_teacher
+    from successor_actor import UnsupportedPublicEvidence
+
+    r, hold, sold, _, ctx = round_pair("j_to_the_moon")
+    monkeypatch.setattr(mechanic_evidence, "verify_native_source", lambda *a: r)
+    monkeypatch.setattr(mechanic_terminal_teacher, "v3_nominate", lambda *a: {"actions": (PLAY, SELL)})
+
+    class Packet(SimpleNamespace):
+        def arrays(self):
+            return (self.history,)
+
+    class Probe:
+        receipt = {"test": "pure fixture, no native provenance"}
+        branch = -1
+
+        def reset(self, requests, reseed):
+            self.branch += 1
+            self.chain = (hold, sold)[self.branch]
+            self.i = 0
+            self.buf = [
+                np.frombuffer(self.chain[0].before, np.float32).copy()[None],
+                np.zeros((1, 44), np.float32),
+                np.ones((1, exact.N_ACTIONS), np.uint8),
+                np.zeros((1, exact.N_SELECTORS, 3), np.int32),
+                np.zeros((1, 32), np.int32),
+            ]
+            return np.ones(1, np.uint8)
+
+        def verify_packet(self, active, indexes):
+            return np.array([0]), self.buf, Packet(history=ctx[None])
+
+        def input_rows(self, active):
+            if self.branch == 0:
+                if fault == "unsupported":
+                    raise UnsupportedPublicEvidence([(0, "unknown-posterior")], {})
+                if fault == "packet":
+                    raise ValueError("bad packet shape")
+                if fault == "mask":
+                    self.buf[2][0, m.CASH[0]] = 0
+            if self.branch == 1 and fault == "hctx":
+                self.buf[4][0, 0] = 1
+            return self.verify_packet(active, [0])
+
+        def forced_arms(self, active, tasks):
+            return tasks[0][1], None
+
+        def checked_info(self, active, arm, picks, packet):
+            s = self.chain[self.i]
+            assert s.event.arm == arm
+            self.buf[0][0] = np.frombuffer(s.event.after, np.float32)
+            self.i += 1
+            info = {
+                k: np.array([0], np.uint8)
+                for k in (
+                    "illegal",
+                    "capacity_overflow",
+                    "unsupported_public_evidence",
+                    "truncated",
+                    "terminated",
+                    "won",
+                    "dead_end",
+                )
+            }
+            info.update(ante=np.array([2]), hand_score=np.array([s.score]))
+            if self.i == 2 and self.branch == 0:
+                if fault == "checked":
+                    raise ValueError("malformed checked action")
+                if fault == "terminal":
+                    info["terminated"][0] = 1
+                if fault in ("illegal", "overflow", "dead_end"):
+                    info["capacity_overflow" if fault == "overflow" else fault][0] = 1
+                if fault == "binding":
+                    info["hand_score"][0] = 1  # non-PLAY score violates bind_step
+            return info, [s.disposition]
+
+    if expected is ValueError:
+        with pytest.raises(ValueError) as err:
+            m.checked_economy_suffix(Probe(), 0, (PLAY, SELL), {})
+        assert not isinstance(err.value, m.UnavailableEvent)
+    else:
+        result = m.checked_economy_suffix(Probe(), 0, (PLAY, SELL), {})
+        if expected == "success":
+            assert result.witness.isolated_effect == 5 and not result.unavailable
+        else:
+            assert result.witness is None and expected in result.unavailable and result.attempted_bindings
