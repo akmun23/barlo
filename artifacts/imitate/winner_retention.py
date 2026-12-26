@@ -5,17 +5,31 @@ from __future__ import annotations
 import collections
 import gzip
 import json
+import sqlite3
 from pathlib import Path
 
 import antezero_sim as sim
+import experiment_multihorizon as mh
 import numpy as np
-from antezero_agent.env import ACTIONS
+from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv
 from label_journal import sha
 from mechanic_terminal_teacher import atomic
 from own_terminal_teacher import BASE, MODEL, Native
 from train_blind_preferences import macro
 
 PLAN = BASE / "winner_retention.plan.json"
+V8 = "9f66efff043f38844f8f8c009b3bce8c9e888c8df2abdd65be89510eeaa3ebfe"
+V4 = "117bb53cfcaa180d434290ca0d2ba0898b8f92a781282cae3001e347e1d31ff5"
+
+
+def manifest_for(native_sha):
+    if native_sha == V8:
+        return PLAN
+    if native_sha == V4:
+        return BASE / f"winner_retention.{native_sha}.plan.json"
+    return None
+
+
 SOURCES = (
     "overnight_coverage.jsonl.gz",
     "own_risk_harvest_extended.jsonl.gz",
@@ -54,12 +68,48 @@ def family(action):
     return None
 
 
-def excluded_groups():
+def held_groups():
+    """Only panel identities, never evaluated wins/losses or policy results."""
+    meta = []
+    for path in [*BASE.glob("fresh_*.json"), *BASE.glob("paired_fp32_*.json")]:
+        d = json.loads(path.read_text()).get("meta")
+        if d and "seed_base" in d and "games" in d:
+            meta.append(d)
+    db = BASE / "paired_fp32_eval.sqlite3"
+    if db.is_file():
+        with sqlite3.connect(f"file:{db}?mode=ro", uri=True) as conn:
+            meta.extend(json.loads(row[0]) for row in conn.execute("select metadata from panels"))
+    seeds = set()
+    for d in meta:
+        decks = len(d.get("decks", DECKS)) if not d.get("deck") else 1
+        seeds.update(range(d["seed_base"], d["seed_base"] + (d["games"] + decks - 1) // decks))
+    # Ask the frozen native actor for the public seed header, not a guessed
+    # mapping or hidden state. This catches canonical aliases across indices.
+    groups = {str(seed) for seed in seeds}
+    env = BalatroVecEnv(64, threads=2, **{**mh.options(), "record": True})
+    try:
+        values = sorted(seeds)
+        buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+        for start in range(0, len(values), 64):
+            batch = values[start : start + 64]
+            ns = len(batch)
+            active = np.zeros(64, np.uint8)
+            ix = np.zeros(64, np.uint64)
+            active[:ns] = 1
+            ix[:ns] = batch
+            env._core.reset_active(ix, active, *buf)
+            groups.update(x.splitlines()[0].split()[1] for x in env._core.recorded_scripts(list(range(ns))))
+    finally:
+        env.close()
+    return groups
+
+
+def excluded_groups(manifest=PLAN):
     from own_unified_preferences import STEMS
 
-    groups = set()
+    groups = held_groups()
     for path in [*BASE.glob("*.plan.json"), *(BASE / f"{stem}.json" for stem in STEMS)]:
-        if path == PLAN or not path.is_file():
+        if path == manifest or not path.is_file():
             continue
         data = json.loads(path.read_text())
         for entry in data.get("roots", []) if isinstance(data, dict) else data:
@@ -187,9 +237,11 @@ def materialize(entries):
 def native_valid(entries):
     native = Native([e["root"] for e in entries], 64)
     good = []
+    rejected = collections.Counter()
     try:
         for start in range(0, len(entries), native.n):
             inds = [i for i in range(start, min(start + native.n, len(entries))) if native.ids[i] >= 0]
+            rejected["unreplayable"] += min(native.n, len(entries) - start) - len(inds)
             if not inds:
                 continue
             active = native.reset([(i, 0) for i in inds], False)
@@ -203,21 +255,30 @@ def native_valid(entries):
             for k, i in enumerate(inds):
                 r = entries[i]["root"]
                 a, p = macro(r["action"], r["picks"])
-                if (
-                    not checked[k]
-                    or not checked2[k]
-                    or not b[2][k, a]
-                    or not all(np.array_equal(x[k], y[k]) for x, y in zip(c, cc, strict=True))
-                ):
+                reason = (
+                    "fingerprint_mismatch"
+                    if not checked[k]
+                    else "reseed_fingerprint_mismatch"
+                    if not checked2[k]
+                    else "masked_actor"
+                    if not b[2][k, a]
+                    else "reseed_feature_mismatch"
+                    if not all(np.array_equal(x[k], y[k]) for x, y in zip(c, cc, strict=True))
+                    else None
+                )
+                if reason is not None:
+                    rejected[reason] += 1
                     active[k] = 0
                     continue
                 act[k] = a
                 picks[k, : len(p)] = p
             info = native.core.step_active(act, picks, active, *native.buf)
+            rejected["illegal_actor"] += int(np.sum(active & info["illegal"]))
             good.extend(entries[inds[k]] for k in np.flatnonzero(active & ~info["illegal"]))
     finally:
         native.close()
-    return good
+    assert len(good) + sum(rejected.values()) == len(entries)
+    return good, dict(rejected)
 
 
 def summary(entries):
@@ -240,9 +301,12 @@ def summary(entries):
 def load_verified_controls(model_sha, native_sha, excluded=frozenset()):
     from own_unified_preferences import seed_group, split
 
-    if not PLAN.is_file():
+    manifest = manifest_for(native_sha)
+    if manifest is None or sha(next(Path(sim.__file__).parent.glob("*.so"))) != native_sha:
+        return [], {"status": "different_model_or_native"}
+    if not manifest.is_file():
         return [], {"status": "missing"}
-    plan = json.loads(PLAN.read_text())
+    plan = json.loads(manifest.read_text())
     if plan["model_sha"] != model_sha or plan["wheel_sha"] != native_sha:
         return [], {"status": "different_model_or_native"}
     for source, digest in plan["source_sha"].items():
@@ -250,7 +314,7 @@ def load_verified_controls(model_sha, native_sha, excluded=frozenset()):
             raise RuntimeError("retention source changed")
     used = set()
     entries = []
-    excluded = set(excluded) | excluded_groups()
+    excluded = set(excluded) | excluded_groups(manifest)
     for e in plan["roots"]:
         r = e["root"]
         keys = game_keys(r)
@@ -260,30 +324,47 @@ def load_verified_controls(model_sha, native_sha, excluded=frozenset()):
         if not keys & excluded:
             entries.append(e)
     materialize(entries)
-    return [e["root"] for e in entries], summary(entries) | {"status": "verified", "manifest_sha": sha(PLAN)}
+    return [e["root"] for e in entries], summary(entries) | {"status": "verified", "manifest_sha": sha(manifest)}
 
 
 def plan():
-    if PLAN.exists():
+    wheel_sha = sha(next(Path(sim.__file__).parent.glob("*.so")))
+    manifest = manifest_for(wheel_sha)
+    if manifest is None:
+        raise ValueError("unqualified retention native wheel")
+    if manifest.exists():
         raise FileExistsError("immutable retention control plan already exists")
-    catalogue = list(catalog(excluded_groups()))
+    catalogue = list(catalog(excluded_groups(manifest)))
     candidates = balanced(catalogue, {"train": 378, "val": 81, "test": 81})
     materialize(candidates)
-    verified = native_valid(candidates)
-    prior = excluded_groups()
-    verified = [e for e in verified if not game_keys(e["root"]) & prior]
-    selected = balanced(verified, {"train": 315, "val": 68, "test": 67})
+    verified, rejected = native_valid(candidates)
+    prior = excluded_groups(manifest)
+    still_valid = [e for e in verified if not game_keys(e["root"]) & prior]
+    selected = balanced(still_valid, {"train": 315, "val": 68, "test": 67})
     report = dict(
         roots=selected,
         source_sha={s: sha(BASE / s) for s in sorted({e["source"] for e in selected})},
         model_sha=sha(MODEL),
-        wheel_sha=sha(next(Path(sim.__file__).parent.glob("*.so"))),
+        wheel_sha=wheel_sha,
         catalogue=len(catalogue),
         attempted=len(candidates),
         native_verified=len(verified),
+        native_rejections=rejected,
+        new_overlap=len(verified) - len(still_valid),
     )
-    atomic(PLAN, report)
-    print(json.dumps({k: v for k, v in report.items() if k != "roots"} | summary(selected)), flush=True)
+    coverage = summary(selected)
+    print(json.dumps({k: v for k, v in report.items() if k != "roots"} | coverage), flush=True)
+    # A sparse exact-native bank is not a substitute for balanced retention.
+    if (
+        len(coverage["decks"]) < 15
+        or len(coverage["antes"]) < 8
+        or any(
+            min(coverage["by_split"][part].get(f, 0) for f in ("shop", "pack", "order", "use", "hand", "blind")) < 5
+            for part in ("train", "val", "test")
+        )
+    ):
+        raise RuntimeError("insufficient independent exact-native retention coverage")
+    atomic(manifest, report)
 
 
 if __name__ == "__main__":
