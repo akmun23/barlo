@@ -22,7 +22,7 @@ import antezero_sim
 import experiment_multihorizon as mh
 import numpy as np
 import torch
-from antezero_agent.env import ACTIONS, DECKS, N_HAND, SEL_VERBS, BalatroVecEnv
+from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import Buffers, load_policy
 from imitate import cool, gpu
@@ -37,6 +37,9 @@ from paired_fp32_eval import (
     all_clean_reserved_seeds,
     clean_seed_guard,
 )
+from successor_actor import CANONICAL_ACTIONS as V3_ACTIONS
+from successor_actor import CANONICAL_SELECTORS as V3_SELECTORS
+from successor_actor import WIDTH
 
 PHASES = (
     "blind",
@@ -69,13 +72,28 @@ ACTION_FAMILY = np.asarray([next((i for i, f in enumerate(FAMILIES) if a.startsw
 FAMILY_MASK = np.asarray([ACTION_FAMILY == i for i in range(len(FAMILIES))], np.uint8)
 
 
+V3_ACTION_FAMILY = tuple(next((i for i, f in enumerate(FAMILIES) if a.startswith(f)), -1) for a in V3_ACTIONS)
+V3_PARTITION = "coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20;coverage-v3-horizon:blake2b64%4"
+
+
+def v3_horizon(ante):
+    from mechanic_requirements import HORIZONS
+
+    if type(ante) is not int or not 0 <= ante <= 8:
+        raise ValueError("coverage-v3 ante outside strategic horizons")
+    return next(name for name, end in zip(HORIZONS, (2, 4, 7, 8), strict=True) if ante <= end)
+
+
 def coverage_v3_partition(script):
+    from mechanic_requirements import HORIZONS
     from own_unified_preferences import seed_group, split
 
     root = {"script": script}
     group = seed_group(root)
     role = int.from_bytes(hashlib.blake2b(("coverage-v3-role:" + group).encode(), digest_size=8).digest(), "little") % 2
-    return {"source_group": group, "role": "fatal" if role == 0 else "build", "split": split(root)}
+    horizon = hashlib.blake2b(("coverage-v3-horizon:" + group).encode(), digest_size=8).digest()
+    return dict(source_group=group, role="fatal" if role == 0 else "build", split=split(root),
+                horizon=HORIZONS[int.from_bytes(horizon, "little") % 4])
 
 
 def require_coverage_v3(native, base, games):
@@ -90,24 +108,34 @@ def require_v3_actor_contract():
     raise ValueError("coverage-v3 successor ordered-width and overflow contract not qualified")
 
 
+def v3_public_items(obs, legal):
+    from mechanic_coverage_audit import family
+    from nebula_loss_shop_teacher import ACTIONS as slots
+    from nebula_loss_shop_teacher import BUILD_ZONES, public_build_item
+
+    if tuple(slots) != V3_ACTIONS[:len(slots)]:
+        raise ValueError("coverage-v3 public slot table differs")
+    return {str(a): public_build_item(obs, a)[0] for a, *_ in legal if family(V3_ACTIONS[a]) in BUILD_ZONES}
+
+
 def coverage_v3_schema():
     limits = getattr(antezero_sim, "balatro_selection_limits", lambda: None)()
-    return hashlib.sha256(json.dumps(["complete-native-trace-ledger-v3", ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["complete-native-trace-ledger-v3", V3_ACTIONS, V3_SELECTORS, WIDTH, limits], separators=(",", ":")).encode()).hexdigest()
 
 
 def coverage_v3_legal(mask, spec):
-    if len(mask) != len(ACTIONS) or tuple(spec.shape) != (len(SEL_VERBS), 3):
+    if len(mask) != len(V3_ACTIONS) or tuple(spec.shape) != (len(V3_SELECTORS), 3):
         raise ValueError("coverage-v3 actor schema differs")
     return [
-        [int(a), *map(int, spec[SEL_VERBS.index(ACTIONS[a])])]
-        if ACTIONS[a] in SEL_VERBS else [int(a), 0, -1, 0]
+        [int(a), *map(int, spec[V3_SELECTORS.index(V3_ACTIONS[a])])]
+        if V3_ACTIONS[a] in V3_SELECTORS else [int(a), 0, -1, 0]
         for a in np.flatnonzero(mask)
     ]
 
 
 def v3_disposition(root):
     """Recompute disposition from exact captured public native pointer inputs."""
-    from successor_actor import N_ACTIONS, N_SELECTORS, SEL_ACTIONS, WIDTH, decision_disposition
+    from successor_actor import N_ACTIONS, N_SELECTORS, SEL_ACTIONS, decision_disposition, pad_macro
 
     hctx, counts = root["hctx"], root["zone_counts"]
     if len(hctx) != 32 or len(counts) != 9 or any(type(v) is not int or not -(1 << 31) <= v < (1 << 31) for v in [*hctx, *counts]):
@@ -119,8 +147,9 @@ def v3_disposition(root):
         mask[0, a] = 1
         if a in SEL_ACTIONS:
             spec[0, SEL_ACTIONS.index(a)] = (lo, hi, bits)
-    picks = np.full((1, WIDTH), -1, np.int32)
-    picks[0, :len(root["picks"])] = root["picks"]
+    if type(root["action"]) is not int or any(type(p) is not int for p in root["picks"]):
+        raise ValueError("coverage-v3 noninteger macro identity")
+    picks = pad_macro(root["action"],root["picks"])[None]
     return decision_disposition(mask, spec, np.asarray([hctx], np.int32), np.asarray([counts], np.int32), np.asarray([root["action"]], np.int32), picks)[0]
 
 
@@ -164,16 +193,16 @@ def validate_v3_root(root, script):
     if not legal or any(len(row) != 4 or any(type(v) is not int for v in row) for row in legal):
         raise ValueError("coverage-v3 missing native legal schema")
     ids = [row[0] for row in legal]
-    if ids != sorted(set(ids)) or not all(0 <= a < len(ACTIONS) for a in ids) or root["action"] not in ids:
+    if ids != sorted(set(ids)) or not all(0 <= a < len(V3_ACTIONS) for a in ids) or root["action"] not in ids:
         raise ValueError("coverage-v3 invalid native action mask")
     for a, lo, hi, bits in legal:
-        if ACTIONS[a] not in SEL_VERBS and [lo, hi, bits] != [0, -1, 0]:
+        if V3_ACTIONS[a] not in V3_SELECTORS and [lo, hi, bits] != [0, -1, 0]:
             raise ValueError("non-selection action has a target spec")
-        if hi >= 0 and not (0 <= lo <= hi <= (24 if ACTIONS[a] in ("REORDER_JOKERS", "REORDER_HAND") else 5) and 0 <= bits < (1 << max(N_HAND, 20))):
+        if hi >= 0 and not (0 <= lo <= hi <= (24 if V3_ACTIONS[a] in ("REORDER_JOKERS", "REORDER_HAND") else 5) and 0 <= bits < (1 << WIDTH)):
             raise ValueError("coverage-v3 invalid selection spec")
     _, lo, hi, bits = next(x for x in legal if x[0] == root["action"])
     picks = root["picks"]
-    if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < N_HAND and bits & (1 << p) for p in picks))):
+    if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < WIDTH and bits & (1 << p) for p in picks))):
         raise ValueError("coverage-v3 incumbent outside native mask/spec")
     validate_v3_evidence(root)
 
@@ -184,6 +213,7 @@ class CoverageV3:
     def __init__(self):
         self.first_last = {}
         self.material = []
+        self.first_discard = {}
         self.pack_start = None
         self.trace = []
         self.legacy = []
@@ -213,15 +243,17 @@ class CoverageV3:
             if self.pack_start is None or self.pack_start[0] != key or choices > self.pack_start[1][1]:
                 self.pack_start = key, (count, choices)
             root["pack_shape"] = [*self.pack_start[1], choices]
-            if ACTIONS[root["action"]] == "SKIP_PACK" or (ACTIONS[root["action"]].startswith("PICK_") and choices == 1):
+            if V3_ACTIONS[root["action"]] == "SKIP_PACK" or (V3_ACTIONS[root["action"]].startswith("PICK_") and choices == 1):
                 self.pack_start = None
         else:
             self.pack_start = None
     def add(self, root):
         self.annotate(root)
         self.pack_visit(root)
-        if root["family"] == "hand" and (ACTIONS[root["action"]].startswith("PLAY") or ACTIONS[root["action"]] == "DISCARD"):
+        if root["family"] == "hand" and (V3_ACTIONS[root["action"]].startswith("PLAY") or V3_ACTIONS[root["action"]] == "DISCARD"):
             key = root["blind_ordinal"]
+            if any(a == V3_ACTIONS.index("DISCARD") for a, *_ in root.get("legal", ())):
+                self.first_discard.setdefault(key, root)
             self.first_last.setdefault(key, [root, root])[1] = root
         else:
             self.material.append(root)
@@ -232,20 +264,24 @@ class CoverageV3:
         if phase >= len(PHASES):
             raise ValueError("coverage-v3 unknown actor phase")
         family = PHASES[phase]
-        ante = min(8, max(1, int(buf[0][lane, 10])))
+        raw_ante = buf[0][lane, 10]
+        ante = int(raw_ante)
+        if raw_ante != ante:
+            raise ValueError("coverage-v3 noninteger native ante")
+        v3_horizon(ante)
         picks = list(map(int, picks))
         self.trace.append([int(action), picks])
-        potential = {(ante, family, int(q)) for q in np.flatnonzero((buf[2][lane] @ FAMILY_MASK.T) > 0)}
-        new = potential - self.tags
-        self.tags.update(new)
         fingerprint = core.policy_fingerprints(np.asarray([lane], np.int64), *buf)[0]
         root = dict(deck=deck, seed=seed, ante=ante, family=family,
-                    opportunities=[FAMILIES[q] for _, _, q in sorted(new or potential)],
                     script=core.recorded_scripts([lane])[0], fingerprint=list(map(int, fingerprint)),
                     action=int(action), picks=picks, decision_index=len(self.trace)-1,
                     legal=coverage_v3_legal(buf[2][lane], buf[3][lane]))
-        from nebula_loss_shop_teacher import public_build_item
 
+        potential = {(ante, family, q) for a, *_ in root["legal"]
+                     if (q := V3_ACTION_FAMILY[a]) >= 0}
+        new = potential - self.tags
+        self.tags.update(new)
+        root["opportunities"] = [FAMILIES[q] for _, _, q in sorted(new or potential)]
         # Native phase transitions, including auto CashOut, determine visits;
         # returning from a pack does not start a new shop.
         if family in ("blind", "hand", "cashout"):
@@ -259,19 +295,23 @@ class CoverageV3:
                 self.shops_by_ante[ante] += 1
                 self.shop_ordinals[key] = self.shops_by_ante[ante]
             root["shop_in_ante"] = self.shop_ordinals[key]
-        root["public_items"] = {str(a): item for a, *_ in root["legal"] if (item := public_build_item(buf[0][lane], a)[0]) is not None}
+        root["public_items"] = v3_public_items(buf[0][lane], root["legal"])
         v3_capture_native(root, core, buf, lane)
         if new:
             self.legacy.append(root)
         self.add(root)
 
     def finish(self, legacy):
-        # One first/last hand decision per actual blind, all distinct material
+        # First/last hand and first discard opportunity per blind, all material
         # shop/pack decisions, and the original first-opportunity coverage.
         unique = {}
-        for r in [*legacy, *(r for pair in self.first_last.values() for r in pair), *self.material]:
+        last_blind = max(self.first_last, default=None)
+        for r in [*legacy, *(r for pair in self.first_last.values() for r in pair), *self.first_discard.values(), *self.material]:
             if "blind_ordinal" not in r:
                 self.annotate(r)
+            # Descriptive only. Never use the eventual last blind to select roots.
+            if r["family"] == "hand":
+                r["final_blind"] = r["blind_ordinal"] == last_blind
             key = (r["script"], tuple(r["fingerprint"]), r["action"], tuple(r["picks"]), r.get("decision_index"))
             unique[key] = r
         return sorted(unique.values(), key=lambda r: r.get("decision_index", len(r["script"])))
@@ -291,20 +331,24 @@ def v3_replay_episode(env, episode):
     No policy/model execution and no inference from raw script internal moves.
     Exact native transition logging includes automatic phase advances.
     """
+    from successor_actor import pad_macro, require_public_core
+
     trace = episode.get("decision_trace", [])
     if not trace or not episode.get("roots"):
         raise ValueError("coverage-v3 empty episode or missing complete actor trace")
     core = env._core
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+    if env._cards.shape != (1, WIDTH) or tuple(env.actions) != V3_ACTIONS or tuple(env.sel_verbs) != V3_SELECTORS:
+        raise ValueError("coverage-v3 replay requires exact successor actor")
+    require_public_core(core)
     active = np.ones(1, np.uint8)
     env.set_deck(0, episode["deck"], 8)
     core.reset_active(np.asarray([episode["seed"]], np.uint64), active, *buf)
     capture = CoverageV3()
     for i, (action, ordered) in enumerate(trace):
-        if type(action) is not int or not isinstance(ordered, list) or any(type(p) is not int for p in ordered) or not 0 <= action < len(ACTIONS) or not buf[2][0, action] or len(ordered) > env._cards.shape[1]:
+        if type(action) is not int or not isinstance(ordered, list) or any(type(p) is not int for p in ordered) or not 0 <= action < len(V3_ACTIONS) or not buf[2][0, action] or len(ordered) > env._cards.shape[1]:
             raise ValueError("coverage-v3 invalid actor trace macro")
-        picks = np.full_like(env._cards, -1)
-        picks[0, :len(ordered)] = ordered
+        picks = pad_macro(action,ordered)[None]
         capture.capture(core, buf, 0, episode["deck"], episode["seed"], action, ordered)
         info = core.step_active(np.asarray([action], np.int32), picks, active, *buf)
         v3_transition_check(info, active)
@@ -546,8 +590,25 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
     v3 = generation.get("coverage_version") == 3
     clean = generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3")
     dev = torch.device(device)
-    env = BalatroVecEnv(n, threads=2 if dev.type == "cpu" else 6, **{**mh.options(), "record": True})
-    core, seen = env._core, Buffers(env._core, n)
+    opts = {**mh.options(), "record": True}
+    if v3:
+        from successor_actor import Buffers as ExactBuffers
+        from successor_actor import actor, exact_options, validate_model_mapping
+
+        require_v3_actor_contract()
+        if ranker is not None or generation.get("ranker") is not None or not clean or generation.get("actor_schema") != coverage_v3_schema():
+            raise ValueError("coverage-v3 requires exact successor actor, no historical ranker")
+        native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+        require_coverage_v3(native_sha,generation["base"],generation["games"])
+        if generation.get("native")!=native_sha:
+            raise ValueError("coverage-v3 capture native receipt differs")
+        validate_model_mapping(model)
+        opts = exact_options(opts)
+    env = BalatroVecEnv(n, threads=2 if dev.type == "cpu" else 6, **opts)
+    if v3 and (env._cards.shape != (n,WIDTH) or tuple(env.actions)!=V3_ACTIONS or tuple(env.sel_verbs)!=V3_SELECTORS):
+        env.close()
+        raise ValueError("coverage-v3 capture requires exact successor actor")
+    core, seen = env._core, (ExactBuffers(env._core,n) if v3 else Buffers(env._core,n))
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     roots = [[] for _ in range(n)]
     tags = [set() for _ in range(n)]
@@ -581,13 +642,18 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                     on = np.flatnonzero(live)
                     b = [z[on] for z in buf]
                     comp = seen.rows(live, on)
-                    decks = [DECKS.index(todo[game[i]][0]) for i in on]
-                    a, p = ranker.act(model, dev, *b, comp, decks)
+                    if v3:
+                        a,p,*_ = actor(model,dev,*b,comp)
+                        a,p = a.cpu().numpy().astype(np.int32),p.cpu().numpy().astype(np.int32)
+                    else:
+                        decks = [DECKS.index(todo[game[i]][0]) for i in on]
+                        a, p = ranker.act(model, dev, *b, comp, decks)
                     act = np.full(n, -1, np.int32)
                     picks = np.full_like(env._cards, -1)
                     act[on] = a
                     picks[on] = p
-                    avail = (b[2] @ FAMILY_MASK.T) > 0
+                    if not v3:
+                        avail = (b[2] @ FAMILY_MASK.T) > 0
                     selected = {}
                     for j, i in enumerate(on):
                         if v3:
@@ -697,6 +763,7 @@ def main():
         require_coverage_v3(native, args.seed_base, args.games)
         if not clean:
             raise ValueError("coverage-v3 requires clean FP32 harvest")
+        raise ValueError("coverage-v3 successor checkpoint loader/receipt not yet registered; historical ranker prohibited")
     if clean and (native != args.clean_native_sha or (not v3 and CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games)):
         raise ValueError("clean harvest requires exact qualified wheel and predeclared seed/game cohort")
     if not clean and args.device != "cuda":
@@ -726,7 +793,7 @@ def main():
             terminal_labels="none; only newly harvested public own roots",
         )
         if v3:
-            meta["source_partition"] = "coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20"
+            meta["source_partition"] = V3_PARTITION
             meta["actor_schema"] = coverage_v3_schema()
         torch.set_float32_matmul_precision("highest")
         torch.backends.cuda.matmul.allow_tf32 = False
@@ -826,7 +893,7 @@ def main():
                     partition = coverage_v3_partition(ep["final_script"])
                     if any(ep.get(k) != v for k, v in partition.items()):
                         raise ValueError("coverage-v3 source partition mismatch")
-                    role_groups[f"{deck}|{partition['role']}|{partition['split']}"] += 1
+                    role_groups[f"{deck}|{partition['role']}|{partition['split']}|{partition['horizon']}"] += 1
             for root in ep["roots"]:
                 if clean:
                     if (
