@@ -787,6 +787,11 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
     with pytest.raises(ValueError, match="exact reserved cohort"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED + 1, V3_HARVEST_GAMES)
 
+    with pytest.raises(ValueError, match="occupancy contract absent"):
+        harvest.v3_capture_native({}, object(), (), 0)
+    # This fixture tests legacy capture chronology only, not successor eligibility.
+    monkeypatch.setattr(harvest, "v3_capture_native", lambda *args: None)
+
     class Ranker:
         def act(self, model, dev, obs, sel, mask, spec, hctx, comp, decks):
             acts = np.zeros(len(obs), np.int32)
@@ -847,7 +852,7 @@ def test_coverage_v3_catalog_and_missing_mechanic_gate():
         if coverage_v3_partition(script)["role"] == "build":
             break
     root = dict(script=script, seed=i, deck="b_red", ante=1, family="tarot_pack", fingerprint=[1, 2],
-                action=action, picks=[0, 1], legal=sorted([[action, 2, 2, 3], [skip, 0, -1, 0]]))
+                action=action, picks=[0, 1], pack_shape=[3, 1, 1], disposition="action-choice", legal=sorted([[action, 2, 2, 3], [skip, 0, -1, 0]]))
     arm, reverse, exit_ = [action, [0, 1]], [action, [1, 0]], [skip, []]
     entry = dict(root=root, actions=[arm, reverse, exit_], native_qualified=True,
                  evidence=dict(alternatives=[dict(action=arm, item="c_death"), dict(action=reverse, item="c_death"), dict(action=exit_, item=None)]))
@@ -857,7 +862,7 @@ def test_coverage_v3_catalog_and_missing_mechanic_gate():
     with pytest.raises(ValueError, match="offered pack slot"):
         v3_catalog(dict(entry, actions=[arm, reverse]))
     schema = coverage_v3_schema()
-    plan = dict(coverage_version=3, actor_schema=schema, source_role="build", stages=[9990, 9991], screening={"qualified": 1}, roots=[entry])
+    plan = dict(coverage_version=3, actor_schema=schema, source_role="build", stages=[9990, 9991], screening={teacher.v3_root_key(root): "qualified"}, pack_requirements=[], roots=[entry])
     manifest = {"meta": {"actor_schema": schema}}
     m = validate_v3_plan(plan, manifest, raise_on_failure=False)
     assert not m["complete"] and any("buffoon_pack" in x for x in m["missing"])
@@ -949,6 +954,17 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
                 source_partition="coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20", actor_schema=schema)
     generation = json.dumps(meta, sort_keys=True)
 
+    # Old native fixture is intentionally not a qualified successor packet.
+    # Its controlled capture proves source/label identity only. Exact successor
+    # disposition is tested separately below with full native-shaped arrays.
+    def fixture_evidence(root, core, buf, lane):
+        root["disposition"] = "action-choice" if len(root["legal"]) > 1 else "deterministic-action"
+        if root["family"].endswith("_pack"):
+            count = sum(ACTIONS[a].startswith("PICK_") for a, *_ in root["legal"])
+            root["pack_current"] = [count, int(buf[0][lane, 30])]
+    monkeypatch.setattr(harvest, "v3_capture_native", fixture_evidence)
+    monkeypatch.setattr(harvest, "validate_v3_evidence", lambda root: None)
+
     class Ranker:
         opened = False
 
@@ -1008,10 +1024,13 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
     entry = entries[0]
     entry["native_qualified"] = True  # actual actor_check just succeeded
     assert len(entry["actions"]) == 3 and {ACTIONS[a] for a, _ in entry["actions"]} == {"PICK_0", "PICK_1", "SKIP_PACK"}
+    selected = {teacher.v3_root_key(r)}
+    screening = {teacher.v3_root_key(q): ("outside-role" if not teacher.v3_role_root(ep,q) else q["disposition"] if q["disposition"].startswith("deterministic-") else "qualified" if teacher.v3_root_key(q) in selected else "quota-not-selected") for q in ep["roots"]}
+    requirements = sorted(map(list, teacher.v3_screening([ep], "build", screening, selected)))
     plan = dict(coverage_version=3, actor_schema=schema, source_role="build", source_manifest=manifest_path.name,
                 source_manifest_sha=journal.sha(manifest_path), source_path=source.name, source_sha=manifest["source_sha"],
                 wheel_sha=native, model_sha=model_sha, ranker_sha=ranker_sha, stages=stages,
-                screening={"qualified": 1}, roots=[entry])
+                screening=screening, pack_requirements=requirements, roots=[entry])
     path = tmp_path / f"{stem}.plan.json"
     path.write_text(journal.encode(plan))
     plan = json.loads(path.read_text())
@@ -1061,3 +1080,30 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
         assert label(report) == "unverified"
     finally:
         proof.db.close()
+
+
+def test_v3_ledger_disposition_and_pack_shape():
+    import numpy as np
+    from harvest_coverage import v3_capture_evidence, validate_v3_evidence
+    from successor_actor import WIDTH
+
+    pick = teacher.ACTIONS.index("PICK_0")
+    root = dict(script="seed X deck b_red stake 8\n", deck="b_red", seed=1, ante=1, family="tarot_pack", fingerprint=[1, 2],
+                action=pick, picks=[0,1], legal=[[pick, 2, 2, 3]], pack_shape=[5,2,1])
+    # Two ordered targets with two eligible slots: sole action, but branching.
+    hctx = np.zeros(32, np.int32)
+    counts = [2,0,0,0,0,0,4,0,0]
+    assert WIDTH == 24
+    v3_capture_evidence(root, hctx, counts, 1)
+    assert root["disposition"] == "pointer-choice"
+    validate_v3_evidence(root)
+    with pytest.raises(ValueError, match="disposition"):
+        validate_v3_evidence(dict(root, disposition="deterministic-action"))
+    ep = dict(role="build", split="train", roots=[root])
+    key = teacher.v3_root_key(root)
+    required = teacher.v3_screening([ep], "build", {key:"qualified"}, {key})
+    assert required == {("train", "pack-decision", "tarot_pack:5:2:1:PICK_0:2")}
+    with pytest.raises(ValueError, match="screening differs"):
+        teacher.v3_screening([ep], "build", {}, {key})
+    with pytest.raises(ValueError, match="screening differs"):
+        teacher.v3_screening([ep], "build", {key:"deterministic-action"}, set())

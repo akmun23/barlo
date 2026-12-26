@@ -92,7 +92,7 @@ def require_v3_actor_contract():
 
 def coverage_v3_schema():
     limits = getattr(antezero_sim, "balatro_selection_limits", lambda: None)()
-    return hashlib.sha256(json.dumps([ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["source-ledger-v3", ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
 
 
 def coverage_v3_legal(mask, spec):
@@ -103,6 +103,50 @@ def coverage_v3_legal(mask, spec):
         if ACTIONS[a] in SEL_VERBS else [int(a), 0, -1, 0]
         for a in np.flatnonzero(mask)
     ]
+
+
+def v3_disposition(root):
+    """Recompute disposition from exact captured public native pointer inputs."""
+    from successor_actor import N_ACTIONS, N_SELECTORS, SEL_ACTIONS, WIDTH, decision_disposition
+
+    hctx, counts = root["hctx"], root["zone_counts"]
+    if len(hctx) != 32 or len(counts) != 9 or any(type(v) is not int or not -(1 << 31) <= v < (1 << 31) for v in [*hctx, *counts]):
+        raise ValueError("coverage-v3 invalid native HCTX/occupancy evidence")
+    mask = np.zeros((1, N_ACTIONS), np.uint8)
+    spec = np.zeros((1, N_SELECTORS, 3), np.int32)
+    spec[:, :, 1] = -1
+    for a, lo, hi, bits in root["legal"]:
+        mask[0, a] = 1
+        if a in SEL_ACTIONS:
+            spec[0, SEL_ACTIONS.index(a)] = (lo, hi, bits)
+    picks = np.full((1, WIDTH), -1, np.int32)
+    picks[0, :len(root["picks"])] = root["picks"]
+    return decision_disposition(mask, spec, np.asarray([hctx], np.int32), np.asarray([counts], np.int32), np.asarray([root["action"]], np.int32), picks)[0]
+
+
+def v3_capture_evidence(root, hctx, counts, pack_remaining):
+    """Shared successor capture hook; no legacy-width or inferred occupancy."""
+    root["hctx"] = list(map(int, hctx))
+    root["zone_counts"] = list(map(int, counts))
+    root["disposition"] = v3_disposition(root)
+    if root["family"].endswith("_pack"):
+        root["pack_current"] = [int(counts[6]), int(pack_remaining)]
+
+
+def v3_capture_native(root, core, buf, lane):
+    if not hasattr(core, "actor_zone_counts"):
+        raise ValueError("coverage-v3 native occupancy contract absent")
+    v3_capture_evidence(root, buf[4][lane], core.actor_zone_counts([lane])[0], buf[0][lane, 30])
+
+
+def validate_v3_evidence(root):
+    if root.get("disposition") != v3_disposition(root):
+        raise ValueError("coverage-v3 captured disposition differs from exact pointer proof")
+    if root["family"].endswith("_pack"):
+        size, initial, remaining = root["pack_shape"]
+        count, actual_remaining = root["pack_current"]
+        if not (root["zone_counts"][6] == count and 1 <= remaining == actual_remaining <= initial <= size <= 8 and 0 <= count <= size):
+            raise ValueError("coverage-v3 invalid public pack visit")
 
 
 def validate_v3_root(root, script):
@@ -119,12 +163,13 @@ def validate_v3_root(root, script):
     for a, lo, hi, bits in legal:
         if ACTIONS[a] not in SEL_VERBS and [lo, hi, bits] != [0, -1, 0]:
             raise ValueError("non-selection action has a target spec")
-        if hi >= 0 and not (0 <= lo <= hi <= 5 and 0 <= bits < (1 << max(N_HAND, 20))):
+        if hi >= 0 and not (0 <= lo <= hi <= (24 if ACTIONS[a] in ("REORDER_JOKERS", "REORDER_HAND") else 5) and 0 <= bits < (1 << max(N_HAND, 20))):
             raise ValueError("coverage-v3 invalid selection spec")
     _, lo, hi, bits = next(x for x in legal if x[0] == root["action"])
     picks = root["picks"]
     if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < N_HAND and bits & (1 << p) for p in picks))):
         raise ValueError("coverage-v3 incumbent outside native mask/spec")
+    validate_v3_evidence(root)
 
 
 class CoverageV3:
@@ -133,11 +178,12 @@ class CoverageV3:
     def __init__(self):
         self.first_last = {}
         self.material = []
+        self.pack_start = None
 
     @staticmethod
     def relevant(family, action):
         return (
-            family in ("shop", "blind", "hand") or family.endswith("_pack")
+            family in ("cashout", "shop", "blind", "hand") or family.endswith("_pack")
         )
 
     @staticmethod
@@ -147,8 +193,20 @@ class CoverageV3:
         root["shop_visit"] = sum(v == "cash_out" for v in lines)
         root["pack_open"] = sum(v.startswith("open ") for v in lines)
 
+    def pack_visit(self, root):
+        if root["family"].endswith("_pack") and "pack_current" in root:
+            count, choices = root["pack_current"]
+            key = (root["family"], root["pack_open"], root["blind_ordinal"], root["shop_visit"])
+            if self.pack_start is None or self.pack_start[0] != key or choices > self.pack_start[1][1]:
+                self.pack_start = key, (count, choices)
+            root["pack_shape"] = [*self.pack_start[1], choices]
+            if ACTIONS[root["action"]] == "SKIP_PACK" or (ACTIONS[root["action"]].startswith("PICK_") and choices == 1):
+                self.pack_start = None
+        else:
+            self.pack_start = None
     def add(self, root):
         self.annotate(root)
+        self.pack_visit(root)
         if root["family"] == "hand" and (ACTIONS[root["action"]].startswith("PLAY") or ACTIONS[root["action"]] == "DISCARD"):
             key = root["blind_ordinal"]
             self.first_last.setdefault(key, [root, root])[1] = root
@@ -476,6 +534,7 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             )
                             if v3:
                                 root["legal"] = coverage_v3_legal(buf[2][i], buf[3][i])
+                                v3_capture_native(root, core, buf, i)
                             if novel:
                                 roots[i].append(root)
                             if extra:

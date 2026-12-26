@@ -452,7 +452,7 @@ def check_plan_collisions(path, rows, stages):
 
 V3_ROLE_STAGES = {"fatal": (8560, 8561), "build": (8570, 8571)}
 V3_PHASES = {
-    "build": ("shop", "buffoon_pack", "tarot_pack", "planet_pack", "spectral_pack", "standard_pack"),
+    "build": ("cashout", "shop", "buffoon_pack", "tarot_pack", "planet_pack", "spectral_pack", "standard_pack"),
     "fatal": ("hand", "blind"),
 }
 
@@ -529,12 +529,53 @@ def v3_complete_graph(arms, record, discovery_worlds=8, confirm_worlds=24):
     return "complete", dvalid, cvalid
 
 
+def v3_root_key(root):
+    return hashlib.sha256(encode({k: v for k, v in root.items() if k != "focus"}).encode()).hexdigest()
+
+
+def v3_pack_cells(root, action, picks):
+    if not root["family"].endswith("_pack"):
+        return ()
+    size, initial, remaining = root["pack_shape"]
+    if not 1 <= remaining <= initial <= size <= 8:
+        raise ValueError("coverage-v3 invalid pack shape")
+    return (("pack-decision", f'{root["family"]}:{size}:{initial}:{remaining}:{ACTIONS[action]}:{len(picks)}'),)
+
+
+def v3_screening(episodes, role, ledger, selected):
+    """Every captured source root gets one exact disposition; no aggregate claims."""
+    expected, required = {}, set()
+    for ep in episodes:
+        for root in ep["roots"]:
+            key = v3_root_key(root)
+            if key in expected:
+                raise ValueError("coverage-v3 duplicate source root identity")
+            decision = root["disposition"]
+            if decision not in ("deterministic-action", "deterministic-selection", "action-choice", "pointer-choice"):
+                raise ValueError("coverage-v3 invalid captured decision disposition")
+            if ep["role"] != role or not v3_role_root(ep, root):
+                status = "outside-role"
+            elif decision.startswith("deterministic-"):
+                status = decision
+            else:
+                status = "qualified" if key in selected else "quota-not-selected"
+                # Native legal actions and target cardinalities, not just five names.
+                for a, lo, hi, bits in root["legal"]:
+                    ns = range(lo, min(hi, bits.bit_count()) + 1) if hi >= 0 else (0,)
+                    for n in ns:
+                        required.update((ep["split"], dim, value) for dim, value in v3_pack_cells(root, a, [0] * n))
+            expected[key] = status
+    if ledger != expected or set(selected) != {k for k, v in expected.items() if v == "qualified"}:
+        raise ValueError("coverage-v3 screening differs from exact source root ledger")
+    return required
+
+
 def v3_requirements(role):
     required = {
         "phase": V3_PHASES[role],
         "deck": DECKS,
         "ante": [str(a) for a in range(1, 5 if role == "build" else 9)],
-        "subtype": ("PICK", "SKIP_PACK", "targeted", "death-directed", "ordered") if role == "build" else ("PLAY", "DISCARD", "SELECT", "SKIP", "ordered"),
+        "subtype": ("CASH_OUT", "PICK", "SKIP_PACK", "targeted", "death-directed", "ordered") if role == "build" else ("PLAY", "DISCARD", "SELECT", "SKIP", "ordered"),
     }
     return [(split, dim, value) for split in ("train", "val", "test") for dim, values in required.items() for value in values]
 
@@ -550,14 +591,16 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
     role = plan.get("source_role")
     if role not in V3_PHASES or not plan.get("actor_schema") or plan.get("actor_schema") != manifest["meta"].get("actor_schema") or plan.get("coverage_version") != 3 or len(plan.get("stages", ())) != 2 or len(set(plan["stages"])) != 2:
         raise ValueError("coverage-v3 role/actor contract differs")
-    if not plan.get("screening") or any(not isinstance(k, str) or type(n) is not int or n < 0 for k, n in plan["screening"].items()):
+    if not plan.get("screening") or any(not isinstance(k, str) or len(k) != 64 or v not in ("outside-role", "deterministic-action", "deterministic-selection", "quota-not-selected", "qualified") for k, v in plan["screening"].items()):
         raise ValueError("coverage-v3 missing screening/disposition ledger")
     records = {} if report is None else {r["root_index"]: r for r in report.get("roots", [])}
     if report is not None and (len(records) != len(report.get("roots", [])) or any(not 0 <= i < len(plan["roots"]) for i in records)):
         raise ValueError("coverage-v3 report root identity differs")
     matrix = collections.defaultdict(collections.Counter)
     groups, fps, seeds = set(), set(), set()
-    reasons = collections.Counter({f"screening:{k}": n for k, n in plan["screening"].items()})
+    reasons = collections.Counter(f"screening:{v}" for v in plan["screening"].values())
+    if {v3_root_key(e["root"]) for e in plan["roots"]} != {k for k, v in plan["screening"].items() if v == "qualified"}:
+        raise ValueError("coverage-v3 selected roots differ from qualified ledger")
     for i, entry in enumerate(plan["roots"]):
         root = entry["root"]
         part = coverage_v3_partition(root["script"])
@@ -578,7 +621,7 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
             name = ACTIONS[a[0]]
             verb = family(name)
             typ = "death-directed" if d.get("item") == "c_death" and a[1] else "targeted" if a[1] and verb in ("PICK", "USE_CONS", "BUY_USE") else "ordered" if verb == "REORDER" else verb
-            return (("phase", root["family"]), ("deck", root["deck"]), ("ante", str(root["ante"])), ("action", name), ("subtype", typ), ("arity", str(len(a[1]))))
+            return (("phase", root["family"]), ("deck", root["deck"]), ("ante", str(root["ante"])), ("action", name), ("subtype", typ), ("arity", str(len(a[1]))), *v3_pack_cells(root, *a))
         for a, d in catalog.items():
             for dimension, value in cells(a, d):
                 c = matrix[split, dimension, value]
@@ -593,7 +636,8 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
         if not entry.get("native_qualified"):
             raise ValueError("coverage-v3 root lacks exact native actor preflight")
     stage = "confirmation" if report is not None else "native-qualified"
-    missing = ["|".join(k) for k in v3_requirements(role) if not matrix[k][stage]]
+    required = set(v3_requirements(role)) | {tuple(k) for k in plan["pack_requirements"]}
+    missing = ["|".join(k) for k in sorted(required) if not matrix[k][stage]]
     result = dict(
         stage=stage, roots=len(groups), complete=not missing and (report is None or reasons["complete"] == len(groups)),
         missing=missing, reasons=dict(reasons), matrix={"|".join(k): dict(v) for k, v in sorted(matrix.items())},
@@ -672,7 +716,7 @@ def clean_episodes(manifest, source, journal):
     role_groups = collections.Counter()
     v3 = manifest["meta"].get("coverage_version") == 3
     if v3:
-        from harvest_coverage import coverage_v3_partition, validate_v3_root
+        from harvest_coverage import CoverageV3, coverage_v3_partition, validate_v3_root
     with (
         contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db,
         gzip.open(source, "rb") as stream,
@@ -699,6 +743,7 @@ def clean_episodes(manifest, source, journal):
                 if any(ep.get(k) != v for k, v in partition.items()):
                     raise ValueError("coverage-v3 role/split changed")
                 role_groups[f"{deck}|{partition['role']}|{partition['split']}"] += 1
+                visits = CoverageV3()
             for r in ep["roots"]:
                 if (
                     r["seed"] != seed
@@ -710,6 +755,10 @@ def clean_episodes(manifest, source, journal):
                     raise ValueError("clean public root identity differs")
                 if v3:
                     validate_v3_root(r, ep["final_script"])
+                    copy = dict(r)
+                    visits.pack_visit(copy)
+                    if copy.get("pack_shape") != r.get("pack_shape"):
+                        raise ValueError("coverage-v3 pack visit history differs")
             yield ep
     if len(groups) != manifest["source_groups"] or (v3 and role_groups != manifest["role_groups"]):
         raise ValueError("clean export incomplete or duplicate canonical lineage/role")
@@ -740,14 +789,15 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     expected = {encode({k: v for k, v in e["root"].items() if k != "focus"}) for e in plan["roots"]}
     if len(expected) != len(plan["roots"]):
         raise ValueError("duplicate clean source roots")
-    for ep in clean_episodes(manifest, source, journal):
+    episodes = clean_episodes(manifest, source, journal)
+    if v3:
+        requirements = v3_screening(episodes, plan["source_role"], plan["screening"], {v3_root_key(e["root"]) for e in plan["roots"]})
+        if plan["pack_requirements"] != sorted(map(list, requirements)):
+            raise ValueError("coverage-v3 reachable pack quota differs from source")
+        return manifest, source, journal
+    for ep in episodes:
         for r in ep["roots"]:
             key = encode(r)
-            if key in expected and v3:
-                if ep["role"] != plan["source_role"]:
-                    raise ValueError("coverage-v3 plan selects opposite source role")
-                if not v3_role_root(ep, r):
-                    raise ValueError("coverage-v3 root outside role's predeclared envelope")
             expected.discard(key)
     if expected:
         raise ValueError("clean prepared root not found verbatim in own harvest")
@@ -1111,8 +1161,13 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
             raise RuntimeError("immutable plan fingerprint mismatch")
         for j, i in enumerate(inds):
             native.public_computed[i] = tuple(z[j].copy() for z in comp)
-            if v3 and coverage_v3_legal(b[2][j], b[3][j]) != rows[i]["legal"]:
-                raise ValueError("coverage-v3 replayed actor mask/spec differs")
+            if v3:
+                root = rows[i]
+                counts = list(map(int, native.core.actor_zone_counts([int(on[j])])[0]))
+                if (coverage_v3_legal(b[2][j], b[3][j]) != root["legal"] or list(map(int, b[4][j])) != root["hctx"]
+                        or counts != root["zone_counts"]
+                        or (root["family"].endswith("_pack") and [counts[6], int(b[0][j, 30])] != root["pack_current"])):
+                    raise ValueError("coverage-v3 replayed actor mask/spec/HCTX/occupancy differs")
     if v3 and len(actor_check(native, arms)) != sum(map(len, arms.values())):
         raise ValueError("coverage-v3 native rejected immutable candidate action")
     native.ranker = BlindRanker(str(RANKER))
