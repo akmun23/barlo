@@ -293,7 +293,7 @@ def successor_forward(model, x, obs, c, amp=False):
     return (out[0] + delta, *out[1:])
 
 
-def allowed(chosen, done, lo, hi, eligible, required, masker):
+def allowed(chosen, done, lo, hi, eligible, required, masker, declared=None):
     """Explicit forced placement; non-order other targets retain native implicit picks."""
     count = chosen.sum(1)
     missing = required & ~chosen
@@ -303,11 +303,11 @@ def allowed(chosen, done, lo, hi, eligible, required, masker):
     cards = cards & (missing.sum(1) <= remaining)[:, None]
     stop = (count >= lo) & ~missing.any(1)
     if masker is not None:
-        hand, halt = masker.card_stop(chosen)
+        hand, halt = masker.card_stop(chosen[declared])
         # Existing HandMasker treats locked cards as preselected; native successor
         # requires the actor actually to place them in the chosen sequence.
-        cards = torch.where(masker.active[:, None], (hand | missing) & ~chosen & (remaining > 0)[:, None], cards)
-        stop = torch.where(masker.active, halt & ~missing.any(1), stop)
+        cards[declared] = (hand | missing[declared]) & ~chosen[declared] & (remaining[declared] > 0)[:, None]
+        stop[declared] = halt & ~missing[declared].any(1)
     return torch.cat([cards & ~done[:, None], (stop | done)[:, None]], 1)
 
 
@@ -328,29 +328,41 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         pad = forced_order < 0
         errors |= ((forced_order < -1) | (forced_order >= WIDTH)).any(1)
         errors |= ((pad.cumsum(1) > 0) & ~pad).any(1)
-    masker = hs.HandMasker(hc, model.sel_ht[vi], boss=True, ctx_host=hctx)
+    declared = torch.where(model.sel_ht[vi] >= 0)[0]
+    masker = hs.HandMasker(hc[declared], model.sel_ht[vi[declared]], boss=True, ctx_host=hctx) if len(declared) else None
     play, toss = is_kind(model, act)
+    scored = torch.where((play + toss) > 0)[0]
+    selected_order = torch.where(reorder)[0]
     hand, ro, jok = out[2][r].float(), out[3][r].float(), out[5][r].float()
     vh = ro[torch.arange(n, device=dev), vi] if ro.dim() == 3 else ro
     q0, t = model.sel_q(torch.cat([vh, model.sel_verb(vi)], 1)), model.sel_ht[vi]
     q0 = q0 + model.hand_emb(t.clamp(0, 11)) * ((t >= 0) & (t < 12))[:, None]
     items = torch.where((vi == JOKER_SELECTOR)[:, None, None], F.pad(jok, (0, 0, 0, WIDTH - jok.shape[1])), hand)
     keys = model.sel_k(items)
-    prep = model._prep_hand_info(tuple(z[r] for z in out[4]))
+    he_rows = torch.where(model.sel_he[vi])[0]
+    prep = model._prep_hand_info(tuple(z[r[he_rows]] for z in out[4])) if len(he_rows) else None
     cond = torch.zeros_like(q0)
     chosen = torch.zeros(n, WIDTH, dtype=torch.bool, device=dev)
     done = torch.zeros(n, dtype=torch.bool, device=dev)
     logp, ent = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
     picks = []
     for k in range(max_steps):
-        mask = allowed(chosen, done, lo, hi, ok, required, masker)
+        mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
         errors |= ~mask.any(1)
-        he = model.hand_emb.weight[12] if k == 0 else model.hand_emb(model._eval_hand(chosen, prep))
-        q = q0 + model.sel_cond(cond) + he * model.sel_he[vi][:, None]
+        q = q0 + model.sel_cond(cond)
+        if k == 0:
+            q = q + model.hand_emb.weight[12] * model.sel_he[vi][:, None]
+        elif len(he_rows):
+            q = q.index_add(0, he_rows, model.hand_emb(model._eval_hand(chosen[he_rows], prep)))
         lg = torch.cat([(keys * q[:, None]).sum(-1), (q * model.sel_stop).sum(-1, keepdim=True)], 1).float() * model.d**-0.5
-        lg = lg + model.computed.step(c, r, chosen[:, None], play, toss)[:, 0]
-        prefix = torch.stack(picks, 1) if picks else torch.empty((n, 0), dtype=torch.long, device=dev)
-        lg = lg + torch.where(reorder[:, None], model.computed.successor_order.pointer_for(c, r, vi, prefix), 0.0)
+        if len(scored):
+            extra = model.computed.step(c, r[scored], chosen[scored, None], play[scored], toss[scored])[:, 0]
+            lg = lg.index_add(0, scored, extra)
+        if len(selected_order):
+            prefix = torch.stack(picks, 1)[selected_order] if picks else torch.empty(
+                (len(selected_order), 0), dtype=torch.long, device=dev)
+            extra = model.computed.successor_order.pointer_for(c, r[selected_order], vi[selected_order], prefix)
+            lg = lg.index_add(0, selected_order, extra)
         lp = torch.log_softmax(lg.masked_fill(~mask, -1e9), -1)
         if forced_order is None:
             selection = lp.masked_fill(~mask, -torch.inf)
@@ -369,7 +381,7 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         chosen = chosen | (F.one_hot(cc, WIDTH).bool() & card[:, None])
         cond = cond + items.gather(1, cc[:, None, None].expand(-1, 1, items.shape[2])).squeeze(1) * card[:, None]
         done = done | (p == WIDTH)
-    final_mask = allowed(chosen, done, lo, hi, ok, required, masker)
+    final_mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
     errors |= ~final_mask[:, WIDTH]
     if forced_order is not None:
         errors |= (forced_order[:, max_steps:] != -1).any(1)

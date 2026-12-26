@@ -195,3 +195,36 @@ def test_explicit_own_model_head_extension(monkeypatch):
     assert all(torch.equal(v, restored.state_dict()[k]) for k, v in state.items())
     with pytest.raises(ValueError, match="shape"):
         s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), original)
+
+def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
+    import antezero_sim
+    from antezero_agent.models import policy
+    from puzzle_rollout_compute import action_logp
+
+    groups, size = antezero_sim.balatro_obs_layout()
+    base = policy.Policy(groups, d=8, layers=1, heads=2).eval()
+    base.computed = computed.Computed(base.d)
+    obs, sel = np.zeros((1, size), np.float32), np.zeros((1, 44), np.float32)
+    ctx = np.zeros((1,32), np.int32)
+    p = packet([(0,0)])
+    p.history[:] = 1
+    old_c = computed.on_device("cpu", p.arrays()[:4], ctx)
+    x = torch.from_numpy(np.concatenate([obs,sel],1))
+    with torch.no_grad():
+        old = computed.forward(base, x, obs, old_c, amp=False)
+        old_mask = torch.zeros((1, len(ACTIONS)), dtype=torch.bool)
+        old_mask[:, [ACTIONS.index("CASH_OUT"), ACTIONS.index("END_SHOP")]] = True
+        old_lp = action_logp(base, old[0], old[3], old_mask)
+    monkeypatch.setattr(policy, "ACTIONS", [*ACTIONS, "REORDER_HAND"])
+    monkeypatch.setattr(policy, "SEL_VERBS", [*SEL_VERBS, "REORDER_HAND"])
+    new = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), base.state_dict(), migrate=True).eval()
+    with torch.no_grad():
+        c = p.device("cpu", ctx)
+        out = s.successor_forward(new, x, obs, c)
+        new_mask = nn.functional.pad(old_mask, (0,1))
+        assert torch.equal(out[0][:,:-1], old[0])
+        assert torch.equal(action_logp(new,out[0],out[3],new_mask)[:,:-1], old_lp)
+        spec = np.full((1,s.N_SELECTORS,3),-1,np.int32)
+        a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p,[(0,0)])
+        assert a.item() == old_lp.argmax().item()
+        assert (picks == -1).all() and lp.item() == old_lp.max().item()
