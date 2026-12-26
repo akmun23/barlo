@@ -7,7 +7,7 @@ use std::fmt;
 use sim::actions::{self, Action, ActionError};
 use sim::data::{
 	ALL_JOKERS, ALL_PLANETS, ALL_SPECTRALS, ALL_TAROTS, ALL_VOUCHERS, Edition, Enhancement,
-	P_CARDS_SORTED, Seal, Voucher, VoucherSet,
+	P_CARDS_SORTED, Seal, VoucherSet,
 };
 use sim::game::{Areas, Game, Hand, HandSort, Phase, Scratch};
 use sim::inject::{Consumable, Inject};
@@ -357,7 +357,7 @@ fn random_inject(areas: &Areas, used_vouchers: VoucherSet, rng: &mut Xorshift) -
 		Some(Inject::Dollars(num::float(5 + rng.below(30))))
 	} else {
 		let v = ALL_VOUCHERS[rng.below(ALL_VOUCHERS.len())];
-		if used_vouchers.contains(v) || matches!(v, Voucher::RerollSurplus | Voucher::RerollGlut) {
+		if used_vouchers.contains(v) {
 			return None;
 		}
 		Some(Inject::Voucher(v))

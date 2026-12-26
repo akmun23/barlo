@@ -1,6 +1,6 @@
 [workspace]
 members = ["sim", "sim/oracle", "sim/py"]
-# The Python extension needs a Python toolchain; build it with maturin
+# The Python extension needs a Python toolchain; build it with scripts/build_engine.sh
 # (`uv sync`).
 default-members = ["sim", "sim/oracle"]
 resolver = "3"

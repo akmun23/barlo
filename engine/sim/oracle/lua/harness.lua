@@ -435,7 +435,9 @@ function H.inject(t)
     G.GAME.dollars = G.GAME.dollars + t.amount
   elseif t.kind == 'voucher' then
     G.GAME.used_vouchers[t.key] = true
-    Card.apply_to_run(nil, G.P_CENTERS[t.key])
+    -- As a redeemed card does it: Reroll Surplus reads its value off the card.
+    local center = G.P_CENTERS[t.key]
+    Card.apply_to_run({ability = {name = center.name, extra = center.config.extra}})
   end
   H.settle()
   return H.state()

@@ -17,7 +17,6 @@ use crate::event::EditionTiming;
 use crate::flow::Pricing;
 use crate::game::{Area, Areas, Game};
 use crate::pools::OwnedArea;
-use crate::shop::VoucherSource;
 use crate::{event, flow, shop};
 
 /// A scenario injection applied identically to both engines.
@@ -146,7 +145,7 @@ pub(crate) fn inject(g: &mut Game, i: Inject) {
 		}
 		Inject::Voucher(voucher) => {
 			g.history.used_vouchers.insert(voucher);
-			shop::apply_voucher(&mut g.round, &mut g.events, voucher, VoucherSource::Deck);
+			shop::apply_voucher(&mut g.round, &mut g.events, voucher);
 		}
 	}
 	event::run_queue(g);

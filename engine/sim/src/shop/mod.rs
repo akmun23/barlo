@@ -15,4 +15,4 @@ pub(crate) use store::{
 	calculate_reroll_cost, do_buy, do_end_shop, do_reroll, do_sell, has_buy_space,
 	locate_shop_card, make_shop_card, open_tag_pack, run_event, update_shop, use_card,
 };
-pub(crate) use voucher::{VoucherSource, apply_voucher};
+pub(crate) use voucher::apply_voucher;

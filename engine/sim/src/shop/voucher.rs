@@ -16,22 +16,12 @@ pub(super) fn redeem(
 	events.delay(0.4);
 	events.push(Event::EaseDollars(-cost));
 	shop.voucher = None;
-	apply_voucher(round, events, v, VoucherSource::Redeemed);
+	apply_voucher(round, events, v);
 	events.delay(0.6);
 }
 
-/// What gives the run a voucher.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum VoucherSource {
-	Redeemed,
-	/// A deck's starting voucher (`from_back`).
-	Deck,
-}
-
-/// `Card:apply_to_run(center)`.
-pub(crate) fn apply_voucher(
-	round: &mut Round, events: &mut EventQueue, v: Voucher, source: VoucherSource,
-) {
+/// `Card:apply_to_run(center)`, for a redeemed voucher and a deck's starting one.
+pub(crate) fn apply_voucher(round: &mut Round, events: &mut EventQueue, v: Voucher) {
 	use Voucher as V;
 	let extra = v.def().extra;
 	match v {
@@ -55,9 +45,7 @@ pub(crate) fn apply_voucher(
 		V::CrystalBall => events.push(Event::Shop(ShopEvent::ConsumableSlot)),
 		V::ClearanceSale | V::Liquidation => events.push(Event::Shop(ShopEvent::Discount(extra))),
 		V::RerollSurplus | V::RerollGlut => {
-			if source == VoucherSource::Redeemed {
-				events.push(Event::Shop(ShopEvent::RerollDiscount(extra)));
-			}
+			events.push(Event::Shop(ShopEvent::RerollDiscount(extra)));
 		}
 		V::SeedMoney | V::MoneyTree => events.push(Event::Shop(ShopEvent::InterestCap(extra))),
 		V::Grabber | V::NachoTong => {

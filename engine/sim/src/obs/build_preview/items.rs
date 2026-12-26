@@ -17,7 +17,6 @@ use crate::data::{BlindKind, HandType, Joker, Spectral};
 use crate::game::{Areas, Game, Phase, Scratch};
 use crate::joker::LifecycleCtx;
 use crate::obs::{ItemZone, PREVIEW_TOK, Zone};
-use crate::shop::VoucherSource;
 use crate::{flow, joker, num, rng, shop};
 
 /// Recent build previews kept per env (a shop visit returns to the same
@@ -192,7 +191,7 @@ fn acquire(v: &mut Game, mut c: Card) -> Option<()> {
 		}
 		Kind::Voucher(vc) => {
 			v.history.used_vouchers.insert(vc);
-			shop::apply_voucher(&mut v.round, &mut v.events, vc, VoucherSource::Redeemed);
+			shop::apply_voucher(&mut v.round, &mut v.events, vc);
 		}
 		_ => return None,
 	}

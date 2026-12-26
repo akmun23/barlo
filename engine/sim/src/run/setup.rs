@@ -18,7 +18,6 @@ use crate::joker_belief::JokerBelief;
 use crate::pools::{NewCard, OwnedArea, VoucherRoll};
 use crate::rng::{Key, PseudoRandom};
 use crate::round::{BlindScaling, CardDebuff, JokerTargets};
-use crate::shop::VoucherSource;
 use crate::{event, flow, num, pools, round, shop};
 
 /// Longest supported seed (the game's own seeds have 8 characters; stream
@@ -483,7 +482,7 @@ fn start_run(g: &mut Game) {
 /// A voucher the deck starts with.
 fn deck_voucher(history: &mut History, round: &mut Round, events: &mut EventQueue, v: Voucher) {
 	history.used_vouchers.insert(v);
-	shop::apply_voucher(round, events, v, VoucherSource::Deck);
+	shop::apply_voucher(round, events, v);
 }
 
 /// What `Back:apply_to_run()` does to the run beyond its rules (see

@@ -18,7 +18,7 @@ use sim::actions::Action;
 use sim::card::Kind;
 use sim::data::{
 	ALL_BLINDS, ALL_BOOSTERS, ALL_JOKERS, ALL_PLANETS, ALL_SPECTRALS, ALL_TAGS, ALL_TAROTS,
-	ALL_VOUCHERS, Back, Joker,
+	ALL_VOUCHERS, Back, Joker, TagKind,
 };
 use sim::game::{Game, Phase};
 use sim::inject::{Consumable, Inject};
@@ -62,6 +62,10 @@ fn consumable(g: &Game, i: u8) -> Option<&'static str> {
 	Some(g.areas.consumables.get(usize::from(i))?.kind.key())
 }
 
+fn offered_tag(g: &Game) -> Option<TagKind> {
+	g.blind_select.skip_tags.of(g.blind_select.on_deck?)
+}
+
 /// Puts something not seen yet into play, if the run has a place for it.
 fn steer(g: &Game, left: &[&'static str], turn: usize) -> Option<Command> {
 	let lacks = |key: &str| left.contains(&key);
@@ -70,6 +74,9 @@ fn steer(g: &Game, left: &[&'static str], turn: usize) -> Option<Command> {
 	let act = |a: Action| legal.contains(&a).then_some(Command::Act(a));
 	match g.flow.phase {
 		Phase::BlindSelect => {
+			if offered_tag(g).is_some_and(|t| lacks(t.key())) {
+				return act(Action::SkipBlind);
+			}
 			let jokers: Vec<Joker> = ALL_JOKERS.into_iter().filter(|j| lacks(j.key())).collect();
 			let held = |j: Joker| g.areas.jokers.iter().any(|c| c.kind == Kind::Joker(j));
 			let next = (!jokers.is_empty())
@@ -106,6 +113,11 @@ fn steer(g: &Game, left: &[&'static str], turn: usize) -> Option<Command> {
 			})
 		}
 		Phase::Shop => {
+			// The second voucher of a pair is only sold after the first.
+			let first = ALL_VOUCHERS.into_iter().filter(|v| lacks(v.key())).find_map(|v| v.def().requires);
+			if let Some(v) = first.filter(|&v| !g.history.used_vouchers.contains(v)) {
+				return Some(Command::Inject(Inject::Voucher(v)));
+			}
 			let voucher = g.areas.shop_vouchers.iter().position(|c| lacks(c.kind.key()));
 			let pack = g.areas.shop_boosters.iter().position(|c| lacks(c.kind.key()));
 			if (voucher.is_some() || pack.is_some()) && g.run.dollars < 30.0 {
@@ -128,6 +140,7 @@ fn working(g: &Game, command: &Command) -> Vec<&'static str> {
 			keys.extend(g.areas.jokers.iter().filter(|c| !c.core.debuff).map(|c| c.kind.key()));
 			keys.extend(g.blind.kind.filter(|_| !g.blind.disabled).map(|b| b.key()));
 		}
+		Command::Act(Action::SkipBlind) => keys.extend(offered_tag(g).map(|t| t.key())),
 		Command::Act(Action::UseConsumable { index, .. }) => keys.extend(consumable(g, index)),
 		Command::Act(Action::OpenBooster(i)) => {
 			keys.extend(g.areas.shop_boosters.get(usize::from(i)).map(|c| c.kind.key()));
@@ -174,7 +187,6 @@ fn run(o: &mut Oracle, n: u64, seen: &Seen) -> usize {
 			return step;
 		}
 		let steered = if step % 2 == 0 { steer(&g, &left, usize::try_from(n).expect("a run number") * 7 + step) } else { None };
-		let held = g.tags.last_id;
 		let command = if let Some(command) = steered {
 			for key in working(&g, &command) {
 				count(seen, key);
@@ -191,11 +203,6 @@ fn run(o: &mut Oracle, n: u64, seen: &Seen) -> usize {
 			}
 			command
 		};
-		if g.tags.last_id > held {
-			for tag in g.tags.held.iter().filter(|t| t.id > held) {
-				count(seen, tag.kind.key());
-			}
-		}
 		history.push(command.to_string());
 		j = o.command_json(&command.to_lua()).unwrap_or_else(|e| {
 			panic!("{start}: {e}\nafter {:?}", &history[history.len().saturating_sub(12)..])
