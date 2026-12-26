@@ -200,6 +200,8 @@ def clean_candidate_receipt(args, current, mode):
             raise ValueError("actor-only panel requires explicit --ranker none")
     elif args.ranker == "none" or sha(args.ranker) != CLEAN_RANKER:
         raise ValueError("deployment panel requires same qualified ranker for both policies")
+    from selfplay_own import PPO_METHOD, terminal_replay_receipt
+
     ck = torch.load(candidate, map_location="cpu", weights_only=True)
     receipt_path = candidate.with_suffix(".clean.json")
     receipt = json.loads(receipt_path.read_text())
@@ -209,7 +211,8 @@ def clean_candidate_receipt(args, current, mode):
         or cfg.get("clean_provenance") != receipt
         or ck.get("update") != cfg.get("updates")
         or ck["update"] <= cfg.get("warm", 0)
-        or receipt.get("method") != "terminal-PPO-v1"
+        or receipt.get("method") != PPO_METHOD
+        or receipt.get("terminal_replay") != terminal_replay_receipt(cfg["lanes"])
         or receipt.get("version") != CLEAN_VALUE_VERSION
         or receipt.get("native") != CLEAN_NATIVE
         or receipt.get("model") != CLEAN_ACTOR

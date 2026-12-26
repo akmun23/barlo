@@ -305,7 +305,13 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
     )
     receipt = provenance | dict(
         critic=evaluate.sha(critic),
-        method="terminal-PPO-v1",
+        method="terminal-PPO-v2",
+        terminal_replay=dict(
+            rows_per_episode=8,
+            episodes_per_rollout=128,
+            sampling="uniform-reservoir",
+            target="true-terminal-current-encoder-head-only",
+        ),
         source_games=1800,
         source_games_excluded=2,
         seed_range=list(evaluate.CLEAN_PPO_RANGE),
@@ -316,6 +322,7 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
         clean_provenance=receipt,
         updates=20,
         warm=1,
+        lanes=128,
         clean_source=str(source),
         critic=str(critic),
         start=str(actor),
@@ -371,6 +378,28 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
     with pytest.raises(ValueError, match="ranker"):
         evaluate.paired_eval(a)
     a.ranker = valid_ranker
+    # Even consistently forged old/malformed replay receipts cannot qualify.
+    for wrong in (
+        receipt | {"method": "terminal-PPO-v1"},
+        receipt | {"terminal_replay": receipt["terminal_replay"] | {"rows_per_episode": 0}},
+    ):
+        torch.save(
+            dict(
+                model={"w": torch.tensor([1.0])},
+                config={},
+                update=20,
+                args=cfg | {"clean_provenance": wrong},
+                provenance=wrong,
+            ),
+            candidate,
+        )
+        candidate.with_suffix(".clean.json").write_text(json.dumps(wrong))
+        a.candidate_sha = evaluate.sha(candidate)
+        with pytest.raises(ValueError, match="completed clean own-PPO"):
+            evaluate.paired_eval(a)
+    torch.save(dict(model={"w": torch.tensor([1.0])}, config={}, update=20, args=cfg, provenance=receipt), candidate)
+    candidate.with_suffix(".clean.json").write_text(json.dumps(receipt))
+    a.candidate_sha = evaluate.sha(candidate)
     evaluate.paired_eval(a)
     report = json.loads((tmp_path / f"paired_fp32_{base}.json").read_text())
     assert len(calls) == 12 and report["gains"] == 900 and report["harms"] == 0
@@ -702,3 +731,79 @@ def test_clean_value_and_ppo_exclude_both_terminal_plans(tmp_path, monkeypatch):
         second.write_text(json.dumps(bad))
         with pytest.raises(ValueError, match="invalid stage identity or empty roots"):
             curriculum.clean_plan_exclusions(source)
+
+
+def test_terminal_replay_keeps_exact_cross_rollout_inputs_and_drops_timeout():
+    import numpy as np
+    from selfplay_own import TerminalReplay
+
+    replay = TerminalReplay(2, 17, limit=3)
+    continuous = TerminalReplay(2, 17, limit=3)
+    for t in range(12):
+        rows = np.array([[t], [100 + t]], dtype=np.float32)
+        replay.observe([rows])
+        continuous.observe([rows])
+        rows.fill(-999)  # stored inputs must survive native buffer reuse
+        if t == 5:
+            replay.begin()  # current rollout resets, unfinished episode does not
+    replay.finish(0, True)
+    continuous.finish(0, True)
+    replay.finish(1, None)
+    assert replay.completed_count == 1 and len(replay.completed) == 1
+    assert replay.completed[0][1] is True
+    got = [int(x[0][0]) for x in replay.completed[0][0]]
+    expected = [int(x[0][0]) for x in continuous.completed[0][0]]
+    assert got == expected and len(set(got)) == 3 and all(0 <= i < 12 for i in got)
+    assert replay.completed[0][2] == sum(i < 6 for i in got)
+    assert replay.pending == [[], []] and not replay.seen.any()
+    replay.begin()
+    for i in range(9):
+        replay.observe([np.array([[i], [i]], dtype=np.float32)])
+        replay.finish(0, bool(i % 2))
+        replay.finish(1, None)
+    assert replay.completed_count == 9 and len(replay.completed) == 2
+    assert all(len(episode) == 1 and prior == 0 for episode, _, prior in replay.completed)
+
+
+def test_terminal_replay_reencodes_current_actor_and_updates_only_head(monkeypatch):
+    import numpy as np
+    import selfplay_own as ppo
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = nn.Linear(1, 1, bias=False)
+            self.terminal_win = nn.Linear(1, 1)
+
+    torch.manual_seed(7)
+    model = Tiny()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    # Existing actor momentum must not move any policy tensor during replay.
+    model.encoder(torch.ones(1, 1)).sum().backward()
+    optimizer.step()
+    optimizer.zero_grad()
+    actor_before = model.encoder.weight.detach().clone()
+    head_before = model.terminal_win.weight.detach().clone()
+    encoded = []
+
+    def forward_current(m, x, _obs, _c):
+        assert not torch.is_grad_enabled()
+        ro = m.encoder(x)
+        assert torch.equal(ro, x @ actor_before.T)
+        encoded.extend(x[:, 0].tolist())
+        return None, None, ro
+
+    monkeypatch.setattr(ppo, "on_device", lambda *_: None)
+    monkeypatch.setattr(ppo, "forward_dual", forward_current)
+
+    def row(x):
+        return (np.array([x], dtype=np.float32), *[np.zeros(1, np.float32)] * 3)
+
+    complete = [([row(1), row(2), row(3)], True, 2), ([row(10)], False, 0)]
+    count = ppo.replay_terminal_head(model, torch.device("cpu"), complete, optimizer, np.random.default_rng(42), 2)
+    assert count == 4 and sorted(encoded) == [1, 2, 3, 10]
+    assert torch.equal(model.encoder.weight, actor_before)
+    assert not torch.equal(model.terminal_win.weight, head_before)
+    assert all(p.grad is None for p in model.parameters())

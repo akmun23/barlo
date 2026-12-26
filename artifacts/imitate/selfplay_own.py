@@ -67,6 +67,98 @@ def terminal_advantages(values, won_reward, end):
     return out
 
 
+PPO_METHOD = "terminal-PPO-v2"
+TERMINAL_REPLAY_ROWS = 8
+
+
+def terminal_replay_receipt(lanes):
+    return dict(
+        rows_per_episode=TERMINAL_REPLAY_ROWS,
+        episodes_per_rollout=int(lanes),
+        sampling="uniform-reservoir",
+        target="true-terminal-current-encoder-head-only",
+    )
+
+
+class TerminalReplay:
+    """Bounded uniform input rows per episode; never cache stale encoder features."""
+
+    def __init__(self, lanes, seed, limit=TERMINAL_REPLAY_ROWS):
+        if lanes < 1 or limit < 1:
+            raise ValueError("positive replay capacity required")
+        self.rng = np.random.default_rng(seed ^ 0x7E21)
+        self.limit, self.lanes = limit, lanes
+        self.pending = [[] for _ in range(lanes)]
+        self.seen = np.zeros(lanes, np.int64)
+        self.generation = 0
+        self.begin()
+
+    def begin(self):
+        self.generation += 1
+        self.completed = []
+        self.completed_count = 0
+
+    def observe(self, inputs):
+        self.seen += 1
+        for i, count in enumerate(self.seen):
+            at = int(count - 1) if count <= self.limit else int(self.rng.integers(count))
+            if at < self.limit:
+                row = (self.generation, tuple(q[i].copy() for q in inputs))
+                if at == len(self.pending[i]):
+                    self.pending[i].append(row)
+                else:
+                    self.pending[i][at] = row
+
+    def finish(self, lane, won):
+        rows = self.pending[lane]
+        self.pending[lane] = []
+        self.seen[lane] = 0
+        if won is None or not rows:  # no terminal outcome on timeout
+            return
+        self.completed_count += 1
+        # Bound completed episode storage too; usual rollouts keep them all.
+        at = (
+            self.completed_count - 1
+            if self.completed_count <= self.lanes
+            else int(self.rng.integers(self.completed_count))
+        )
+        if at < self.lanes:
+            item = ([row for _, row in rows], bool(won), sum(g < self.generation for g, _ in rows))
+            if at == len(self.completed):
+                self.completed.append(item)
+            else:
+                self.completed[at] = item
+
+
+def replay_terminal_head(m, dev, complete, opt, rng, micro):
+    """Re-encode actual public inputs, then update only terminal-head parameters."""
+    if not complete:
+        return 0
+    rows, labels, weights = [], [], []
+    for episode, won, _ in complete:
+        rows.extend(episode)
+        labels.extend([float(won)] * len(episode))
+        weights.extend([1 / len(episode)] * len(episode))
+    y, w = np.asarray(labels, np.float32), np.asarray(weights, np.float32)
+    opt.zero_grad()
+    for j in np.array_split(rng.permutation(len(rows)), max(1, (len(rows) + micro - 1) // micro)):
+        inp = [np.stack([rows[i][k] for i in j]) for k in range(len(rows[0]))]
+        with torch.no_grad():
+            c = on_device(dev, inp[4:], inp[3])
+            x = torch.from_numpy(inp[0]).to(dev)
+            _, _, ro = forward_dual(m, x, inp[0], c)
+        logit = m.terminal_win(ro.detach()).squeeze(-1)
+        yy, ww = torch.from_numpy(y[j]).to(dev), torch.from_numpy(w[j]).to(dev)
+        loss = (nn.functional.binary_cross_entropy_with_logits(logit, yy, reduction="none") * ww).sum() / len(complete)
+        (0.25 * loss).backward()
+    if any(p.grad is not None for name, p in m.named_parameters() if not name.startswith("terminal_win.")):
+        raise RuntimeError("terminal replay unexpectedly differentiated the actor")
+    nn.utils.clip_grad_norm_(m.terminal_win.parameters(), 0.5)
+    opt.step()
+    opt.zero_grad()
+    return len(rows)
+
+
 class Arena:
     def __init__(self, n, steps, seed, start_frac, threads=6, focus_deck=None, clean_source=None, seed_range=None):
         self.n, self.T = n, steps
@@ -84,7 +176,7 @@ class Arena:
         self.all = np.ones(n, np.uint8)
         self.deck = np.zeros(n, np.int32)
         self.start_ante = np.zeros(n, np.int32)
-        self.pending = [[] for _ in range(n)]
+        self.replay = TerminalReplay(n, seed)
         self.done = []
         self.start(np.arange(n))
         keep = [np.concatenate(self.buf[:2], 1), *self.buf[2:], *self.seen.all]
@@ -98,7 +190,6 @@ class Arena:
         for i in free:
             d, a = self.curriculum.choose(self.env, int(i))
             self.deck[i], self.start_ante[i] = d, a
-            self.pending[i].clear()
         if self.seed_end is not None and self.next + len(free) > self.seed_end:
             raise RuntimeError("reserved clean self-play seed range exhausted")
         seeds[free] = np.arange(self.next, self.next + len(free))
@@ -121,7 +212,7 @@ class Arena:
         known = np.zeros((T, n), bool)
         valid_adv = np.ones((T, n), bool)
         starts = np.zeros(n, int)
-        completed = []
+        self.replay.begin()
         m.eval()
         for t in range(T + 1):
             z = self.now()
@@ -130,19 +221,14 @@ class Arena:
                 return torch.from_numpy(q).to(dev)
 
             c = on_device(dev, z[4:], z[3])
-            o, w, ro = forward_dual(m, to(z[0]), z[0], c)
+            o, w, _ = forward_dual(m, to(z[0]), z[0], c)
             val[t] = m.value(o[1]).cpu().numpy()
             win_val[t] = w.sigmoid().cpu().numpy()
             if t == T:
                 break
             for s, q in zip(self.store, z):
                 s[t] = q
-            # Stored detached low-dimensional readouts allow complete-episode terminal supervision
-            # across rollout boundaries without retaining all high-dimensional observations.
-            if not self.clean:
-                host_ro = ro.to(torch.float16).cpu().numpy()
-                for i in range(n):
-                    self.pending[i].append(host_ro[i].copy())
+            self.replay.observe(z)
             la = action_logp(m, o[0], o[3].float(), to(z[1]).bool())
             a = (la - torch.empty_like(la).exponential_().log()).argmax(1)
             logp = la.gather(1, a[:, None])[:, 0]
@@ -167,12 +253,11 @@ class Arena:
                     win_target[starts[i] : t + 1, i] = won
                     known[starts[i] : t + 1, i] = True
                     won_reward[t, i] = won
-                    if not self.clean:
-                        completed.append((np.stack(self.pending[i]), won))
                 else:
                     # No value of the native final timeout observation is available.
                     # Never bootstrap a timeout from the next reset, or supervise it as a loss.
                     valid_adv[starts[i] : t + 1, i] = False
+                self.replay.finish(i, won if term[t, i] else None)
                 self.curriculum.outcome(self.deck[i], self.start_ante[i], int(info["ante"][i]), won, term[t, i])
                 self.done.append(
                     (
@@ -193,6 +278,7 @@ class Arena:
             g = rew[t] + val[t + 1] * cont - val[t] + 0.95 * cont * g
             adv[t] = g
         wa = terminal_advantages(win_val, won_reward, end)
+        true_labels = int(known.sum())
         if self.clean:
             # Terminal targets for completed segments, target-policy bootstrap only for continuing segments.
             win_target = np.clip(wa + win_val[:-1], 0, 1)
@@ -205,7 +291,12 @@ class Arena:
         return (
             [flat(s) for s in self.store],
             [flat(q) for q in (act, picks, lp, adv, adv + val[:-1], val[:-1], wa, win_target, known, valid_adv)],
-            completed,
+            self.replay.completed,
+            dict(
+                terminal_labels=true_labels,
+                bootstrap_labels=int(known.sum()) - true_labels,
+                completed_replay_available=self.replay.completed_count,
+            ),
         )
 
 
@@ -304,7 +395,8 @@ def clean_preflight(args):
         source_games_excluded=len(excluded),
         seed_range=[start, end],
         precision="FP32",
-        method="terminal-PPO-v1",
+        method=PPO_METHOD,
+        terminal_replay=terminal_replay_receipt(args.lanes),
         train_source_split=CLEAN_VALUE_SPLIT,
         source_path=source.name,
         torch=str(torch.__version__),
@@ -401,7 +493,7 @@ def main():
                 opt, _ = build_optimizer(
                     m, SimpleNamespace(embed_adam=True, fast_opt=True, optimizer="muon", muon_wd=0.05, lr=args.lr), dev
                 )
-            inp, (act, picks, old, adv, ret, val, wa, target, known, valid), complete = arena.play(m, dev)
+            inp, (act, picks, old, adv, ret, val, wa, target, known, valid), complete, replay_stats = arena.play(m, dev)
             t1 = time.perf_counter()
             # Exact FP32 behavior vs learner logp parity before any parameter update.
             ratio_error = 0.0
@@ -461,25 +553,7 @@ def main():
                 opt.step()
                 opt.zero_grad()
                 logs.append(acc)
-            # One equal-weight sample of readouts per completed episode, including prior rollouts.
-            # Detached features supervise the terminal head, without treating unresolved episodes as losses.
-            if complete:
-                rows = []
-                labels = []
-                for x, won in complete:
-                    take = rng.choice(len(x), size=min(8, len(x)), replace=False)
-                    rows.append(x[take])
-                    labels.extend([float(won)] * len(take))
-                x = np.concatenate(rows)
-                y = np.asarray(labels, np.float32)
-                for j in np.array_split(rng.permutation(len(x)), max(1, (len(x) + 511) // 512)):
-                    feat = torch.from_numpy(x[j].astype(np.float32)).to(dev)
-                    yy = torch.from_numpy(y[j]).to(dev)
-                    loss = nn.functional.binary_cross_entropy_with_logits(m.terminal_win(feat).squeeze(-1), yy)
-                    (0.25 * loss).backward()
-                    nn.utils.clip_grad_norm_(m.terminal_win.parameters(), 0.5)
-                    opt.step()
-                    opt.zero_grad()
+            replayed = replay_terminal_head(m, dev, complete, opt, rng, args.micro)
             pg, vl, wl, kl, clip = torch.stack(logs).mean(0).tolist() if logs else (0.0,) * 5
             # Adaptive small KL correction; no policy changes during warmup.
             if u > args.warm:
@@ -499,8 +573,10 @@ def main():
                     fresh_win_pct=100 * np.mean([x[0] for x in fresh]) if fresh else None,
                     all_terminal_win_pct=100 * np.mean([x[0] for x in all_term]) if all_term else None,
                     fresh_ante=float(np.mean([x[1] for x in fresh])) if fresh else None,
-                    terminal_labels=int(known.sum()),
+                    **replay_stats,
                     completed_replay=len(complete),
+                    replayed_terminal_rows=replayed,
+                    replayed_prior_rows=sum(prior for _, _, prior in complete),
                     censored_rows=int((~valid).sum()),
                     ratio_error=ratio_error,
                     kl=kl,
