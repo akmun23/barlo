@@ -8,6 +8,7 @@ import numpy as np
 import torch
 from antezero_agent.models import _make
 from antezero_agent.models import hand_select as hs
+from order_proposal_features import action_delta, pack_table
 from puzzle_extras import N_STEP, step_features
 from puzzle_gpu_backend import PackedEncoder
 from puzzle_rollout_compute import action_logp, host_token_lengths
@@ -213,6 +214,8 @@ def forward(m, x, obs, c, amp=True):
             out = m._rows(x, True, length)
         if comp is not None and hasattr(comp, "residual"):
             out = (out[0] + comp.residual.action_logits(m, x, c), *out[1:])
+        if comp is not None and hasattr(comp, "order_proposal"):
+            out = (out[0] + action_delta(m, c), *out[1:])
         return out
     finally:
         m.enc = stock
@@ -223,7 +226,20 @@ def on_device(dev, comp, hctx):
         k: torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True)
         for k, v in zip(("glob", "items", "plays", "values"), comp)
     }
-    if len(comp) == 5:
+    if len(comp) not in (4, 5, 7, 8):
+        raise ValueError("unknown computed tensor contract")
+    if len(comp) in (7, 8):
+        from order_proposal_features import ORDER_FEATURES, ORDER_PICKS, ORDER_PROPOSALS
+
+        q, f, v = map(np.ascontiguousarray, comp[-3:])
+        shape = (len(comp[0]), ORDER_PROPOSALS)
+        if (
+            q.shape != (*shape, ORDER_PICKS) or f.shape != (*shape, ORDER_FEATURES) or v.shape != shape
+            or q.dtype != np.int32 or f.dtype != np.float32 or v.dtype != np.bool_
+        ):
+            raise ValueError("order proposal tensor shape or dtype mismatch")
+        c["order"] = tuple(torch.from_numpy(a).to(dev, non_blocking=True) for a in (q, f, v))
+    if len(comp) in (5, 8):
         direct = np.ascontiguousarray(comp[4])
         if direct.shape != (len(comp[0]), DIRECT_SIZE):
             raise ValueError("direct scoring sidecar shape mismatch")
@@ -240,8 +256,9 @@ def on_device(dev, comp, hctx):
 class Buffers:
     """The computed inputs of a vector environment, refreshed for the lanes in play."""
 
-    def __init__(self, core, n, direct=False):
+    def __init__(self, core, n, direct=False, order=False):
         self.core = core
+        self.order = order
         self.all = (
             np.zeros((n, GLOB), np.float32),
             np.zeros((n, ROWS, COLS), np.float32),
@@ -252,8 +269,13 @@ class Buffers:
             self.all += (np.zeros((n, DIRECT_SIZE), np.float32),)
 
     def rows(self, live, on):
-        self.core.computed(live, *self.all)
-        return [z[on] for z in self.all]
+        if not self.order:
+            self.core.computed(live, *self.all)
+            return [z[on] for z in self.all]
+        table = self.core.computed(live, *self.all, include_order=True)
+        if table is None or len(table) != len(live):
+            raise ValueError("native order proposal table unavailable")
+        return [z[on] for z in self.all] + [z[on] for z in pack_table(table)]
 
 
 @torch.no_grad()
@@ -318,6 +340,9 @@ def choose(models, w, outs, c, r, act, vi, lo, hi, el, hc, hctx, order=None, fre
         [],
     )
     logp, ent = torch.zeros(n, device=dev), torch.zeros(n, device=dev)
+    order_data = None
+    if any(hasattr(getattr(m, "computed", None), "order_proposal") for m in models):
+        order_data = tuple(z[r] for z in c["order"])
     if order is not None:
         whole = (nn.functional.one_hot(order.clamp(min=0), hs.MAX_HAND).bool() & (order >= 0)[..., None]).any(1)
     for k in range(5):
@@ -326,6 +351,8 @@ def choose(models, w, outs, c, r, act, vi, lo, hi, el, hc, hctx, order=None, fre
         allow = torch.where(masker.active[:, None], torch.cat([card_ok, stop_ok[:, None]], 1), allow)
         allow[:, hs.MAX_HAND] |= done | ~allow[:, : hs.MAX_HAND].any(1)
         total = 0
+        if order_data is not None:
+            prefix = torch.stack(out, 1) if out else torch.empty((n, 0), dtype=torch.long, device=dev)
         for kw, s in zip(w, st):
             m, q0, items, keys, prep, cond = s
             he = m.hand_emb.weight[12] if k == 0 else m.hand_emb(m._eval_hand(chosen, prep))
@@ -336,6 +363,9 @@ def choose(models, w, outs, c, r, act, vi, lo, hi, el, hc, hctx, order=None, fre
             )
             if hasattr(m, "computed"):
                 lg = lg + m.computed.step(c, r, chosen[:, None], play, toss)[:, 0]
+                if hasattr(m.computed, "order_proposal"):
+                    delta = m.computed.order_proposal.pick_delta(*order_data, prefix)
+                    lg = lg + torch.where((vi == m.sel_verb_reorder_jokers)[:, None], delta, 0.0)
             total = total + kw * torch.log_softmax(lg.masked_fill(~allow, -1e9), -1)
         if order is None:
             p = total.masked_fill(~allow, -torch.inf)

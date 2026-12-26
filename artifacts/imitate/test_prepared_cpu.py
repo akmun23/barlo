@@ -640,3 +640,71 @@ def test_refill_journal_atomic_window_resume_and_quarantine(tmp_path, monkeypatc
         db.execute("delete from results where task=?", (journal.encode(tasks[0]),))
     with pytest.raises(ValueError, match="non-prefix"):
         journal.run_batched(*args, version=version)
+
+
+def test_order_adapter_shared_macro_routes_and_legal_masks(monkeypatch):
+    import computed as comp
+    import numpy as np
+    import order_proposal_features as op
+    from puzzle_rollout_compute import action_logp
+    from torch import nn
+
+    n = 2
+    data = op.pack_table([
+        [([1, 0, -1, -1, -1], 1, [1., 0., 0., 0., 0., 0.]),
+         ([4, 0, -1, -1, -1], 1, [2., 0., 0., 0., 0., 0.])],
+        [([1, 0, -1, -1, -1], 1, [1., 0., 0., 0., 0., 0.])],
+    ])
+    c = {"order": tuple(torch.from_numpy(a) for a in data)}
+    with pytest.raises(ValueError, match="invalid order proposal"):
+        op.pack_table([[([1, 1, -1, -1, -1], 1, [0.] * op.ORDER_FEATURES)]])
+    state = SimpleNamespace(step=lambda *a: torch.zeros(n, 1, op.MAX_HAND + 1))
+    m = SimpleNamespace(
+        actions=["REORDER_JOKERS", "PLAY_HIGH_CARD", "JOKER_FRONT_0"], computed=state,
+        jmove_mask=torch.tensor([False, False, True]), jmove_gate=lambda r: torch.zeros(n, 1),
+        d=1, sel_verb_reorder_jokers=0, sel_ht=torch.full((2,), -1),
+        sel_q=lambda q: q[:, :1] * 0, sel_verb=nn.Embedding(2, 1), hand_emb=nn.Embedding(13, 1),
+        sel_k=nn.Identity(), sel_cond=nn.Identity(), sel_he=torch.zeros(2), sel_stop=torch.zeros(1),
+        _prep_hand_info=lambda info: None, _eval_hand=lambda chosen, prep: torch.full((n,), 12),
+        enc=nn.Identity(), card_off=0, card_rows=1, cf=1,
+    )
+    ro = torch.zeros(n, 1)
+    outputs = (torch.zeros(n, 3), None, torch.zeros(n, op.MAX_HAND, 1), ro,
+               (torch.zeros(n, 1), torch.zeros(n, 1)), torch.zeros(n, 20, 1))
+    m._rows = lambda *a: outputs
+    monkeypatch.setattr(comp, "host_token_lengths", lambda *a: np.ones(n, int))
+    monkeypatch.setattr(comp, "WithTokens", lambda *a: SimpleNamespace(configure=lambda *a: None))
+    monkeypatch.setattr(comp.hs, "HandMasker", lambda *a, **k: SimpleNamespace(
+        active=torch.zeros(n, dtype=torch.bool),
+        card_stop=lambda chosen: (torch.zeros_like(chosen), torch.zeros(n, dtype=torch.bool)),
+    ))
+    legal = torch.tensor([[True, True, False], [False, True, True]])
+    def actions():
+        out = comp.forward(m, ro, ro.numpy(), c, amp=False)
+        return action_logp(m, out[0], out[3], legal)
+
+    args = ([m], [1.], [outputs], c, torch.arange(n), torch.tensor([0, 1]), torch.tensor([0, 1]),
+            torch.full((n,), 2), torch.full((n,), 2), torch.full((n,), 7), torch.zeros(n, 1), None)
+    def routes():
+        greedy = comp.choose(*args)
+        torch.manual_seed(234)
+        sample, lp = comp.choose(*args, sample=True)
+        forced, ent = comp.choose(*args, order=sample)
+        return greedy, sample, lp, forced, ent
+
+    base_actions, base = actions(), routes()
+    m.computed.order_proposal = op.OrderProposalResidual()
+    assert torch.equal(actions(), base_actions)
+    assert all(torch.equal(a, b) for a, b in zip(base, routes(), strict=True))
+    with torch.no_grad():
+        m.computed.order_proposal.gate.weight[0, 0] = 3.
+        m.computed.order_proposal.pick.weight[0, 0] = 10.
+    a = actions()
+    assert a[0, 0] > base_actions[0, 0] and torch.equal(a[1], base_actions[1])
+    assert torch.equal(a[~legal], base_actions[~legal])
+    greedy, sample, lp, forced, _ = routes()
+    assert greedy[0, :2].tolist() == [1, 0] and torch.equal(greedy[1], base[0][1])
+    assert ((greedy == -1) | (greedy < 3)).all() and ((sample == -1) | (sample < 3)).all()
+    assert torch.allclose(lp, forced, atol=1e-6, rtol=0.)
+    unknown = torch.tensor([[2, 0, -1, -1, -1], [0, 1, -1, -1, -1]])
+    assert torch.isfinite(comp.choose(*args, order=unknown)[0]).all()
