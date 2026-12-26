@@ -13,6 +13,7 @@ supported evidence is withheld, never counted as a loss.
 import argparse
 import collections
 import contextlib
+import hashlib
 import itertools
 import json
 import math
@@ -21,7 +22,6 @@ from pathlib import Path
 
 import antezero_sim
 import computed
-from barlo.eval import research_options
 import numpy as np
 import successor_actor as exact
 import torch
@@ -29,6 +29,8 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import sha
 from own_terminal_teacher import SuccessorNative
 from successor_mechanic_candidates import VMAP, CandidateTargetShortage, successor_candidate_arms
+
+from barlo.eval import research_options
 
 NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
@@ -53,10 +55,9 @@ class HalfPrecision(computed.WithTokens):
 
 
 @contextlib.contextmanager
-def faster(dev):
-    """Within it, the model runs in half precision on a graphics card."""
-    full = computed.WithTokens
-    computed.WithTokens = HalfPrecision if dev == "cuda" else full
+def faster(encoder):
+    """Within it, the model runs on this encoder."""
+    full, computed.WithTokens = computed.WithTokens, encoder
     try:
         yield
     finally:
@@ -157,6 +158,12 @@ def spread(own, every, packet, versions, rng):
 class Labeller(SuccessorNative):
     #: Stop every game after the blinds in SHORT: did the move survive those, not win the run.
     short = False
+    #: What games are played on with.
+    encoder = computed.WithTokens
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.moves = {}
 
     @torch.no_grad()
     def arms(self, model, dev, versions):
@@ -230,6 +237,22 @@ class Labeller(SuccessorNative):
             same &= {arm for arm, s in zip(arms[1:], seen[1:], strict=True) if s & seen[0]}
         return same
 
+    def decide(self, model, dev, active):
+        """The model's moves. About a third of the positions come up again, in another world or after another first
+        move: a position that is the same in every input gets the move it got before."""
+        on, inputs, packet = self.input_rows(active)
+        columns = [np.ascontiguousarray(a).reshape(len(on), -1).view(np.uint8) for a in packet.arrays()]
+        rest = [hashlib.blake2b(row, digest_size=16).digest() for row in np.concatenate(columns, 1)]
+        keys = list(zip(map(tuple, self.core.policy_fingerprints(on, *self.buf)), rest, strict=True))
+        new = list({key: j for j, key in enumerate(keys) if key not in self.moves}.values())
+        if new:
+            with faster(self.encoder):
+                result = exact._actor_from_valid_packet(
+                    model, dev, *(a[new] for a in inputs), exact.Packet(*(a[new] for a in packet.arrays())))
+            self.moves.update((keys[j], (a, p)) for j, a, p in zip(new, *numpy_moves(result), strict=True))
+        actions, picks = zip(*(self.moves[key] for key in keys), strict=True)
+        return on, np.array(actions, np.int32), np.stack(picks)
+
     @torch.no_grad()
     def play_out(self, model, dev, tasks):
         """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
@@ -264,14 +287,13 @@ class Labeller(SuccessorNative):
             going[list(fresh)] = 0
             while going.any():
                 try:
-                    with faster(dev):
-                        on, _, _, result = self.computed.decide(model, dev, self.buf, going)
+                    on, *moves = self.decide(model, dev, going)
                 except exact.UnsupportedPublicEvidence as e:
                     for lane in {i for i, _ in e.details}:
                         results[job[lane]] = None
                         live[lane] = going[lane] = 0
                     continue
-                act[on], picks[on] = numpy_moves(result)
+                act[on], picks[on] = moves
                 break
             for lane, (_, (a, p), _) in fresh.items():
                 act[lane], picks[lane] = a, exact.pad_macro(a, p)
@@ -349,8 +371,8 @@ def race(arms, rounds, play):
 
 def judge(model, dev, roots, args, receipt):
     """One line per decision: every tested move with its outcomes, and the winner's result in fresh worlds."""
-    native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=8)
-    native.short = args.short
+    native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=args.threads)
+    native.short, native.encoder = args.short, args.encoder
 
     def play(tasks):
         """Worlds are numbered per decision; the same number is the same world for every move."""
@@ -402,6 +424,13 @@ def line(r):
             f" ({'model right' if r['model_was_right'] else 'model wrong'}): wins {w['mean']:+.3f} p={w['p']:.3f}, blinds {n['mean']:+.2f} p={n['p']:.3f}")
 
 
+def saved(path):
+    """The rows of an output file, without a last line that a stopped run left unfinished."""
+    with path.open() as f:
+        next(f, None)
+        yield from (json.loads(row) for row in f if row.endswith("\n"))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bank", type=Path, nargs="+", help="label puzzle banks together, least covered items first")
@@ -413,19 +442,26 @@ def main():
     p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
     p.add_argument("--confirm", type=int, default=96)
     p.add_argument("--slots", type=int, default=192)
+    p.add_argument("--cpu", choices=("f32", "bf16", "i8"), help="use no graphics card, and OpenVINO in this precision")
+    p.add_argument("--threads", type=int, default=8, help="for the engine; with --cpu 1 is best, with a process per core")
     p.add_argument("--batch", type=int, default=12, help="decisions played at the same time, saved together")
     p.add_argument("--seed-base", type=int, default=94_000_000_000)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
     p.add_argument("--skip", type=Path, nargs="+", default=[], help="files of lines whose decisions need no labelling again")
     p.add_argument("--out", type=Path, required=True, help="a file of lines; labelling goes on where it ended")
     args = p.parse_args()
-    torch.set_num_threads(2)
-    dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
+    torch.set_num_threads(min(2, args.threads))
+    dev, t0 = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu", time.monotonic()
     native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
     receipt = exact.native_receipt_fields(native_sha)
     probe = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, receipt, dev)[0].eval()
     probe.close()
+    args.encoder = HalfPrecision if dev == "cuda" else computed.WithTokens
+    if args.cpu:
+        from cpu_encoder import encoder
+
+        args.encoder = encoder(model, args.cpu, args.threads)
     head = dict(native=native_sha, model=sha(args.model), stake=8)
     if args.bank:
         from puzzle_bank import decisions, ordered
@@ -439,7 +475,7 @@ def main():
     def known(q):
         return q["seed"], tuple(q["fingerprint"])
 
-    done, confirmed = {known(json.loads(row)["root"]) for path in args.skip for row in path.read_text().splitlines()[1:]}, collections.Counter()
+    done, confirmed = {known(row["root"]) for path in args.skip for row in saved(path)}, collections.Counter()
     count = judged = 0
 
     def record(r):
@@ -450,13 +486,16 @@ def main():
             judged += 1
             confirmed.update(name for name in ("win", "blinds") if r["result"][name]["p"] < .05)
 
-    if args.out.exists():
-        with args.out.open() as f:
-            previous = json.loads(next(f))
-            if {k: v for k, v in previous.items() if k != "native"} != {k: v for k, v in head.items() if k != "native"}:
-                raise ValueError("the output file was started with another model or settings")
-            for row in f:
-                record(json.loads(row))
+    if args.out.exists() and b"\n" in (text := args.out.read_bytes()):
+        previous = json.loads(text[: text.index(b"\n")])
+        if {k: v for k, v in previous.items() if k != "native"} != {k: v for k, v in head.items() if k != "native"}:
+            raise ValueError("the output file was started with another model or settings")
+        for row in saved(args.out):
+            record(row)
+        with args.out.open("r+b") as f:
+            f.truncate(text.rindex(b"\n") + 1)
+    elif args.out.exists():
+        args.out.unlink()
 
     todo = (q for q in itertools.islice(roots, args.part[0], args.roots and args.roots * args.part[1], args.part[1]) if known(q) not in done)
     with args.out.open("a") as f:
