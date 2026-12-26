@@ -1,0 +1,330 @@
+--- a/sim/src/obs/candidates.rs
++++ b/sim/src/obs/candidates.rs
+@@ -1,13 +1,14 @@
+ //! Play candidates: a cheap ranking of the legal plays, the shared chance
+ //! scenarios they are previewed in, and the [`top_plays`] summary.
+ 
++use std::cmp::Ordering;
+ use std::collections::HashSet;
+ use std::mem;
+ 
+ use super::layout::shown_hand;
+ use crate::actions::{Action, forced_mask};
+ use crate::card::{CardFace, CardMask, PlayingCard};
+-use crate::data::{HandType, Joker};
++use crate::data::{Back, BlindKind, HandType, Joker};
+ use crate::game::{Areas, Blind, Game, Hand, HandLevels, Phase, Scratch};
+ use crate::hand_eval::EvalFlags;
+ use crate::rng::{self, PseudoRandom, Xorshift};
+@@ -135,6 +136,21 @@
+ pub(super) fn rough_score(
+ 	areas: &Areas, blind: &Blind, hands: &HandLevels, mask: CardMask, flags: EvalFlags,
+ ) -> Rough {
++	rough_score_for::<false>(
++		areas,
++		blind,
++		hands,
++		mask,
++		flags,
++		(&mut Vec::new(), CardMask::EMPTY, 1),
++	)
++}
++
++#[inline]
++fn rough_score_for<const PLASMA: bool>(
++	areas: &Areas, blind: &Blind, hands: &HandLevels, mask: CardMask, flags: EvalFlags,
++	plasma: (&mut Vec<Rough>, CardMask, usize),
++) -> Rough {
+ 	// Stack arrays as long as the longest play: this runs for every subset.
+ 	let first = mask.lowest().expect("a play selects a card");
+ 	let (mut idx, mut cards, mut n) = (
+@@ -166,11 +182,102 @@
+ 			core.insert(idx[k]);
+ 		}
+ 	}
+-	Rough {
++	let rough = Rough {
+ 		mask,
+ 		estimate: chips * l.mult,
+ 		core: Some((top.hand, core)),
+-	}
++	};
++	// Skip kicker variants when their pure scoring core is a legal play.
++	// With the Psychic or a forced selection, the core may need those kickers.
++	let (frontier, forced, min) = plasma;
++	if PLASMA && (mask == core || core.len() < min || !core.contains_all(forced)) {
++		let balanced = ((chips + l.mult) / 2.0).floor();
++		plasma_nominate(frontier, Rough {
++			estimate: balanced * balanced,
++			..rough
++		});
++	}
++	rough
++}
++
++fn compare_rough(a: &Rough, b: &Rough) -> Ordering {
++	b.estimate
++		.total_cmp(&a.estimate)
++		.then(a.mask.len().cmp(&b.mask.len()))
++		.then(a.mask.cmp(&b.mask))
++}
++
++/// The best few distinct scoring cores by Plasma's joker-free balanced
++/// estimate, accumulated during the ordinary rough-score pass. The original
++/// shortlist remains intact; only missing masks get additional exact scoring.
++fn plasma_nominate(frontier: &mut Vec<Rough>, p: Rough) {
++	if let Some(existing) = frontier.iter_mut().find(|q| q.core == p.core) {
++		if compare_rough(&p, existing).is_lt() {
++			*existing = p;
++		}
++	} else if frontier.len() < PREVIEW_PLAYS {
++		frontier.push(p);
++	} else if let Some(worst) = frontier.iter_mut().max_by(|a, b| compare_rough(a, b))
++		&& compare_rough(&p, worst).is_lt()
++	{
++		*worst = p;
++	}
++}
++
++/// Enumerate ordinary rough scores; select the Plasma specialization once
++/// per hand and avoid its nomination logic entirely for other decks.
++pub(super) fn rough_plays(
++	areas: &Areas, blind: &Blind, hands: &HandLevels, flags: EvalFlags, nh: usize,
++	selection: (CardMask, usize), plasma: bool,
++) -> (Vec<Rough>, Vec<Rough>) {
++	let (forced, min) = selection;
++	fn collect(
++		nh: usize, forced: CardMask, min: usize, mut score: impl FnMut(CardMask) -> Rough,
++	) -> Vec<Rough> {
++		let mut out = Vec::new();
++		CardMask::for_each_subset(nh, Hand::HIGHLIGHT_LIMIT, |mask| {
++			if mask.contains_all(forced) && mask.len() >= min {
++				out.push(score(mask));
++			}
++		});
++		out
++	}
++	if plasma {
++		let core_min = if blind.active(BlindKind::Psychic) && nh >= 5 {
++			5
++		} else {
++			min
++		};
++		let mut frontier = Vec::new();
++		let plays = collect(nh, forced, min, |m| {
++			rough_score_for::<true>(
++				areas,
++				blind,
++				hands,
++				m,
++				flags,
++				(&mut frontier, forced, core_min),
++			)
++		});
++		(plays, frontier)
++	} else {
++		(
++			collect(nh, forced, min, |m| {
++				rough_score(areas, blind, hands, m, flags)
++			}),
++			Vec::new(),
++		)
++	}
++}
++
++/// Balanced nominations not already evaluated by the ordinary shortlist.
++pub(super) fn plasma_extras(mut frontier: Vec<Rough>, base: &[CardMask]) -> Vec<CardMask> {
++	frontier.sort_by(compare_rough);
++	frontier
++		.into_iter()
++		.map(|r| r.mask)
++		.filter(|m| !base.contains(m))
++		.collect()
+ }
+ 
+ /// The `n` plays worth simulating, from their [`rough_score`]s: the smallest
+@@ -179,12 +286,7 @@
+ /// alone, kicker variants of one core fill the budget and crowd out the plays
+ /// that hold cards back (Steel cards, Baron, Mime, Shoot the Moon).
+ pub(super) fn shortlist(mut plays: Vec<Rough>, n: usize) -> Vec<CardMask> {
+-	plays.sort_by(|a, b| {
+-		b.estimate
+-			.total_cmp(&a.estimate)
+-			.then(a.mask.len().cmp(&b.mask.len()))
+-			.then(a.mask.cmp(&b.mask))
+-	});
++	plays.sort_by(compare_rough);
+ 	let mut seen = HashSet::new();
+ 	let (mut out, rest): (Vec<_>, Vec<_>) = plays.into_iter().partition(|p| seen.insert(p.core));
+ 	out.extend(rest);
+@@ -370,24 +472,27 @@
+ fn plays_to_preview(
+ 	g: &Game, view_areas: &Areas, view_blind: &Blind, view_hands: &HandLevels, n: usize,
+ 	hand_limit: usize,
+-) -> Vec<CardMask> {
++) -> (Vec<CardMask>, Vec<CardMask>) {
+ 	let nh = shown_hand(&g.areas.hand.cards).len().min(hand_limit);
+ 	let flags = view_areas.eval_flags();
+ 	let Some(forced) = forced_mask(&g.areas.hand.cards) else {
+-		return Vec::new();
++		return (Vec::new(), Vec::new());
+ 	};
+ 	if !forced.fits(nh) {
+-		return Vec::new();
++		return (Vec::new(), Vec::new());
+ 	}
+ 	// Round play legality is exactly 1..=HIGHLIGHT_LIMIT and the forced
+ 	// selection. Enumerate only actor-addressable masks, not every other
+ 	// discard and consumable action or unavailable card position.
+-	let mut rough = Vec::new();
+-	CardMask::for_each_subset(nh, Hand::HIGHLIGHT_LIMIT, |mask| {
+-		if mask.contains_all(forced) {
+-			rough.push(rough_score(view_areas, view_blind, view_hands, mask, flags));
+-		}
+-	});
++	let (rough, frontier) = rough_plays(
++		view_areas,
++		view_blind,
++		view_hands,
++		flags,
++		nh,
++		(forced, 1),
++		g.setup.back == Back::Plasma && !hidden_scoring_state(&g.areas),
++	);
+ 	let mut plays = shortlist(rough, n);
+ 	// The cores come first in the shortlist; on a view, like the ranking.
+ 	for m in kicker_plays(view_areas, &plays[..plays.len().min(PREVIEW_PLAYS)], nh) {
+@@ -395,7 +500,8 @@
+ 			plays.push(m);
+ 		}
+ 	}
+-	plays
++	let extra = plasma_extras(frontier, &plays);
++	(plays, extra)
+ }
+ 
+ /// The `k` best plays (by probability of clearing the blind, then mean
+@@ -419,7 +525,7 @@
+ 	}
+ 	let scenarios = Scenarios::new(g, PREVIEW_SAMPLES);
+ 	let view = scenarios.view(0);
+-	let plays = plays_to_preview(
++	let (plays, extra) = plays_to_preview(
+ 		g,
+ 		&view.areas,
+ 		&view.blind,
+@@ -464,6 +570,15 @@
+ 			Candidate::of(mask, &scores[..sampled], need)
+ 		})
+ 		.collect();
++	// Keep the ordinary chance refinement exactly as before. Extra Plasma
++	// nominations are admitted only when their native scoring is deterministic.
++	for mask in extra {
++		if let Some(p) = preview_in(scratch.copy(view, &scenarios.alts[0]), mask)
++			&& !p.chance
++		{
++			out.push(Candidate::of(mask, &[p.score], need));
++		}
++	}
+ 	out.sort_by(|a, b| {
+ 		b.p_clear
+ 			.total_cmp(&a.p_clear)
+--- a/sim/src/obs/build_preview/capacity.rs
++++ b/sim/src/obs/build_preview/capacity.rs
+@@ -18,13 +18,14 @@
+ use super::digest::{card_hash, hand_digest};
+ use crate::actions::Action;
+ use crate::card::{Card, CardLike, CardMask, Forced, Kind, canon_key};
+-use crate::data::{BlindKind, Edition, HandSet, HandType, Joker};
++use crate::data::{Back, BlindKind, Edition, HandSet, HandType, Joker};
+ use crate::event::Event;
+ use crate::flow::FlowEvent;
+-use crate::game::{Areas, BlindSlot, BlindStatus, Game, Hand, Phase, Scratch, State};
++use crate::game::{Areas, BlindSlot, BlindStatus, Game, Phase, Scratch, State};
+ use crate::joker::{JokerEvent, LifecycleCtx};
+ use crate::obs::candidates::{
+-	PREVIEW_PLAYS, face_down_jokers, kicker_plays, rough_score, shortlist,
++	PREVIEW_PLAYS, face_down_jokers, kicker_plays, plasma_extras, rough_plays, rough_score,
++	shortlist,
+ };
+ use crate::obs::layout::shown_hand;
+ use crate::rng::{self, Key, PseudoRandom};
+@@ -395,18 +396,22 @@
+ 	} else {
+ 		1
+ 	};
+-	let mut plays = Vec::new();
+-	CardMask::for_each_subset(nh, Hand::HIGHLIGHT_LIMIT, |m| {
+-		if m.contains_all(forced) && m.fits(nh) && m.len() >= min {
+-			plays.push(rough_score(&v.areas, &v.blind, &v.hands, m, flags));
+-		}
+-	});
++	let (plays, frontier) = rough_plays(
++		&v.areas,
++		&v.blind,
++		&v.hands,
++		flags,
++		nh,
++		(forced, min),
++		v.setup.back == Back::Plasma,
++	);
+ 	let mut out = shortlist(plays, PREVIEW_PLAYS);
+ 	for m in kicker_plays(&v.areas, &out, nh) {
+ 		if !out.contains(&m) && v.check(Action::Play(m)).is_ok() {
+ 			out.push(m);
+ 		}
+ 	}
++	out.extend(plasma_extras(frontier, &out));
+ 	out
+ }
+ 
+--- a/sim/tests/obs/candidates.rs
++++ b/sim/tests/obs/candidates.rs
+@@ -289,3 +289,35 @@
+ 	equivalent.areas.jokers.swap(1, 4);
+ 	assert_eq!(top, obs::top_plays(&equivalent, 12));
+ }
++
++#[test]
++fn plasma_shortlist_balances_chips_and_mult() {
++	// An enhanced 2 with accumulated Hiker chips beats every flush in Plasma,
++	// but not in an ordinary deck. Many flush cores fill the old shortlist.
++	for (back, expected) in [(Back::Plasma, 10_816.0), (Back::Red, 320.0)] {
++		let mut g = Game::new_run("PLASMA", back, Stake::White);
++		g.step(Action::SelectBlind).unwrap();
++		g.areas.hand.cards = hand_of(&[
++			(Rank::Three, Suit::Hearts),
++			(Rank::Five, Suit::Hearts),
++			(Rank::Seven, Suit::Hearts),
++			(Rank::Nine, Suit::Hearts),
++			(Rank::Jack, Suit::Hearts),
++			(Rank::King, Suit::Hearts),
++			(Rank::Three, Suit::Hearts),
++			(Rank::Five, Suit::Hearts),
++			(Rank::Seven, Suit::Hearts),
++			(Rank::Nine, Suit::Hearts),
++			(Rank::Two, Suit::Spades),
++		]);
++		g.areas.hand.cards.last_mut().unwrap().perma_bonus = 200.0;
++		g.blind.chips = 5_000.0;
++		assert_eq!(best_legal_play(&g, Hand::HIGHLIGHT_LIMIT), expected);
++		assert_eq!(best_candidate(&g), expected, "{back:?}: scored candidates");
++		assert_eq!(obs::best_play(&g), expected, "{back:?}: build preview");
++		assert_eq!(
++			obs::top_plays(&g, 8).iter().any(|c| c.p_clear == 1.0),
++			back == Back::Plasma,
++		);
++	}
++}
+--- a/sim/oracle/tests/golden_obs.txt
++++ b/sim/oracle/tests/golden_obs.txt
+@@ -73,3 +73,3 @@
+ 72 70d09dee608d930d 400e2291fcb54a82 f821fb4d447ef334 4642efa183d07c19 25c03ca47b52a775 312d5e44bf9667d5 819e30a2e79267b0 5cfc827dd3384c70
+-73 bbc4941ef65a45ef 6dd982357d175fca db5fde2d07e1cce6 1601b0aae96812a1 dd76876ced0bd5c1 f699609be2759757 5a90b383547c1071 b8f988c13bff9869 8cd6c889b180c367 d8ff81def4cc36ad 3d42cacc540089db 1f688e0f741645e8 476839b978abd185 28b16e7b957eccbd 8d28b175a8144545 839ac22540b9f4d9 e7818d117b54aca6 d19ba69e532c396b 9379bdb1af0a293d dbf9a34825d7ffe6 331ebd5bcd31b6fa 0ea1da2c882cb9f5 b3938b79b0ff8265 9263fe410ed9c7b0 c20c6f5545109a97 cb56f5aa772efd48 e4f45d490ea5588a fc094253504f9192 194798fcc06f5f29 672e28cf86a60f2e 00f516e4b5e65dcd ba7f73407df8e308 23a825a7b0a03c2f 5f0aacaaf6c02ec6 cf38278073b76913 074723e1a5c32276 a176648b555a9016 a1c2005f5737a6e8 e2e1553d676df48e b0d15db5f882abd2 cc8d71f85952f746 94f7f9474f12dd3a 7717f5aebb452ce3 685e77baa601b7a7 917c88fa5053da3a 2c496f7d7bd23ce2 755d98305aab1452 8aa17a3edffdfe58 c0592e86b5bdb2cd 78ca107168b9dbcd dc6744bd38ab88d8 a439595c888e4806 08be347fb1242f2b f5928679d2a7ccfa e98b13e5ce390c28 ea7172ac5f84d163 577f679849631324 15570981d0de8916 f0adaa92d073a0d2 adbc50dad4da6e78 036c61625ba0f303 f1748f836d6e5f11 04340385b59b5103 f573a3f908f41e9b e01e070851f6f159 c5a4b173c21d56dc d568b4899df71ae3 70f966e16c9a78cf 0d4557674fd881a0 d57866875c05dccf 57824e80fa9926d2 c9b23bda26bb629f b990d95a8d2aa779 b78f297188fbd41d 0f213229939521b7 f3365c4a1760c230
++73 bbc4941ef65a45ef 6dd982357d175fca db5fde2d07e1cce6 1601b0aae96812a1 dd76876ced0bd5c1 f699609be2759757 5a90b383547c1071 b8f988c13bff9869 8cd6c889b180c367 d8ff81def4cc36ad 3d42cacc540089db 1f688e0f741645e8 476839b978abd185 28b16e7b957eccbd 8d28b175a8144545 839ac22540b9f4d9 e7818d117b54aca6 d19ba69e532c396b 9379bdb1af0a293d dbf9a34825d7ffe6 331ebd5bcd31b6fa 0ea1da2c882cb9f5 b3938b79b0ff8265 9263fe410ed9c7b0 c20c6f5545109a97 cb56f5aa772efd48 e4f45d490ea5588a fc094253504f9192 194798fcc06f5f29 672e28cf86a60f2e 00f516e4b5e65dcd ba7f73407df8e308 23a825a7b0a03c2f 5f0aacaaf6c02ec6 cf38278073b76913 074723e1a5c32276 a176648b555a9016 a1c2005f5737a6e8 e2e1553d676df48e b0d15db5f882abd2 cc8d71f85952f746 94f7f9474f12dd3a 7717f5aebb452ce3 685e77baa601b7a7 917c88fa5053da3a 2c496f7d7bd23ce2 755d98305aab1452 8aa17a3edffdfe58 c0592e86b5bdb2cd 78ca107168b9dbcd dc6744bd38ab88d8 a439595c888e4806 08be347fb1242f2b 87f2207a9b296b1a e98b13e5ce390c28 ea7172ac5f84d163 577f679849631324 15570981d0de8916 f0adaa92d073a0d2 adbc50dad4da6e78 036c61625ba0f303 f1748f836d6e5f11 04340385b59b5103 f573a3f908f41e9b e01e070851f6f159 c5a4b173c21d56dc d568b4899df71ae3 70f966e16c9a78cf 0d4557674fd881a0 d57866875c05dccf 57824e80fa9926d2 c9b23bda26bb629f b990d95a8d2aa779 b78f297188fbd41d 0f213229939521b7 f3365c4a1760c230
+ 74 d233d54f6c7305dc 45ee2d91f4afe270 d11ab9cd2dd7a608 58265daa386452ef ff5def7e10f13fbb df623ca6fd9cf3c3 6f444f0987e0cc83 64fd11b44fafb8c5 afe0b147b424e79c 2d837cc4b7cbfb3f 1808199606ad0e13 72cc4f1f80b4a532 a98670435e02b2b2 ce4ef73c9ee4af47 3cacc51cd0dd5eda 486d0e1ff238e213 cde43932405b03d4 212b52c9ff5e8f4c 82bc51563298eb16 fd09eaca50cd4c05 3eb414d43722e604 bddb985bd6d52ff8 4a5408bd8c86e8fd 09b6e428b5c0667d 2caa5402edfe5f7d ed35827d9fb5dad8 61fb9a2f1550223d 083553458abf1fac 4bfc5646c26ea9fc e62cf7910de5695d c2440826bf248a2c cf50634b8b5f3106 25faf3e01dfe6dd6 ba68aeb4d1362735 8ed78f539f3b9269 40551007da44e736 68daeb5a259aab46 95c51739797432f7 68f0be60cdd9dc34 205226f99307844c 46047bea20830df6 cd447b9ffcee9f41 ccd93adf046f96db 1dcce4a357de2bc2 ed091b44e883913d 0303b1859e20c482 d820c8b034cbcedb 77ea6299add53904 da23a8202a69eadc 70bafef329ee064c 026eaa1a690f865b 6bfec09e80505808 1fe788581803839d 89c7ee5a7cb3ca8f 48a27be5afbdb5e2 146888c4627490a2 5d1562a4b52f556c 1d2355b17e14ffb0 9ddbd0525d5ac45b 2c605b9ed721fe78 eed63ffb98dfc005
+@@ -163,3 +163,3 @@
+ 162 bf0df34e64006b06 2f832c70f4e81c31 7c22862895880793 9ae5281558ee8999 f7b32c3c927956d3 b1daa0a76b2df432 4819564f10789d52 96d331110e2afbb7 9ffd659896ec8164 bf085ad14643ae0e af57029a24210a66 3822ece058b18998 9f6fb287cdb0f449 5af2890ed0c69af9 d5f99cdf1e0885d7 526f2e13bcb40194 526f2e13bcb40194 7785900f225fca17 b060818b8dd11fab f259be5c1d6c08e4 f7a54ec834f13a69 f5a429f5f736ff41 5acbb275c9cd8d3f b2712f60ebe3b56c c3319f274ee18361 a1cdd57c526a2b2c 70a551b4d5b965bf 77c772992de135a7 34175bcb18679d78 baf47eb80b3dada1 10fa3b559b671e58 fc958a78e63c6fd3 e392da0a5e3517f4 0cf43e78a2c3b5ec e528a59def458c8e 46f6d9b0213ea8dc 068edb22c53e4fee 4984555c3bd7ab6e 8d1816b29394bc48 257ad6160604d61b 1d027f5cacbc45f6 6e98433222cdc347 5b811f4ffc24c928 f15ff9e923d466f4 f704a2eb1e164343 04027140b82b3dcd 2fb027745ff24ff2 cdf39f42bcce6c45 761d14e9fdfd4bdd 6d7686c14d92ee20 1403e466809a404e 5f34ee2f514a5c7b 37eb6874e45c3d8f a048893a1b71cc8a e444925d7c0a41fa ea67360bacc025fb 1a7b7a507de7aa36 e55280a32f8235f6 16f630703b2fd3f1 3cef4cc35324c275 5e681647f030f1ea ffc5e1f894ba71bd a118174bd30b892b d8d9fd9ab62d243e 352719765c5602ac b4672d10fe81f6d1 b6c72dc7d74ca250 cf893b42488bfc47 3dd1b23db32c8562 585dfd4da03127f9 36ad7a484c9d23e5 2a67ad12f1fa9829 7ce338d67f5f9877 eef07980104b29ed f52e3516ed2b8d3c 8cb13345d651d4f0 0c8f0cc289634a46 31e4d1df9de07578 63ffb0d036ad3a9c 950cb9ae9f217894 5cf8bf734bf6442c 747e882568a8f7f7 247c587a28ef8b0d 5108e41f9e728c15 17ac62f3712495ec 7dde7afabc5869b2 ea6b8b67c2f1aa1c b197c2b99e4a3bc1 dc7010831a3aeeb9 15506fcb7065f205 87cd8bd44ed67e09 fbafb1d12c9f5a46 fcde2c763534c27b 9b59514e673883bb f3617254b1ab6772 bdee037060629616 113eb8cb46a87cfa 8c8bc8f457994001 f00a68210b3988fc 74baf447c51cd460 4ee851f16edb1da9 34c02856d1e549ef b1b554fcd5ea4049 f11acb726a96abf7 da3be99c0a4841af 6d7090f34ba16373 fdb8baecc9b1600f 05d66e0caff1f31d 7c2be1f1e4742667 571996947758ead0 33cf092b1a00b248 9b8e404bcb368222 b5ff422af9aafb50 938251a3cb48d01c 6c886152cf028971 953d7ef1aa3e0eb3 12c01b93ad585aa0 d5244f0328f30c3b 832c9bef5c952fea d84dc058b90f13d2 391cb27572bda350 e383c290a6616ce2 f7d6af9970f4e979 cfb8b9d6f0608197 7c5255b5732a278c 6f04675828019263 903a6166d9d33090 910ce6406d024db1 a84f9087fa6539a7 7d3c9d2c13cc1b23 aa02334e415b7e28 3bf5bc8eaa929bf0 a1f352df3c4192cc 6886e38cb10c0098 775d954d12561ac5 656aad71582b1d97 a2fa3e17d7a7172a a0d4a41f837805de ebbbbb717a6da1dc 4e82b9f872b52fd3 5bed0de6064bf07b 1f22211f30f95c4a 8dd873ce14c0eb82 10aecab0150a9485 e44d4cc5b76b995d ba50562aa4e8ea07 9745fb16af257718 6319e0898f820a2f 665f903fa54ae6c8 75cffe441beba3e9 69c9d133e9326892 4eb9131215bb4de3 b795ed4fb7ba6898 483a273a3bc0546e 650fd5e4491a57c5 6c618b9e66423868 060b0a861c35cef5 1f4a0de233c7eee9 2ef7764e99813880
+-163 0253d2fd7763ac07 026e5f654b90288f c0e605b01222d49c af430ce44bf72481 9054188dae3b0af9 62a57b68bd020730 bf4e3cb39116dda8 03c3407185e73d5f e10b1df3dd70e2a9 bbec68686cec7ed1 1ac58e25dbb2494b 69f7d31ccd4bbbb4 d207a882475bf59c 6022cdb401f40b1e ba28c7a169758974 4ebd4da5255ba6ef 5931b7fe8f30821d 1ab015938c44b99a 32b89b07209c05e5 cfd49aabe7ab5f51 59a4e831d9cb6569 0f4e2cce4fe46b0e 872a281e94b2ec14 12958c3e50e93c33 55b06f8560d493a3 a18acff6fa79ce2f e03b600786c1aa72 6f0f0daf1604da64 cf3dd0a7f095cba5 496298ac8bfeed8a d822495fc7990243 25fefbdca21df4c8 ca567172a4534936 4aed7749ed4c7fec 026ab774eb5e5c4a 618b6e9852ac3f8d 8eb8fce6938c9fc7 5a57417025c78cf9 b817a1048d779025 b9e07f48f44114a4 27fe2b3ccd511e1b 438cdf6261629328 b2380c514bbd8122 6ff54f4e63da2609 eca327565110aeb0 23dada18a8fcbb56 0434127b8b2683dc a6edc7f556693010 6e373d94d5f0b8e9 25c9d26c8d5314da fe0362de89813a2f 17613466ce02383f 3c24978f8f2ebd5a a15b25cf4936aa3a 2a11836055151e46 2b72b4a14dd9e144 2655499151833745 c6957f95990a35e8 237bef22ccceeaec
++163 0253d2fd7763ac07 026e5f654b90288f c0e605b01222d49c af430ce44bf72481 9054188dae3b0af9 62a57b68bd020730 bf4e3cb39116dda8 03c3407185e73d5f e10b1df3dd70e2a9 bbec68686cec7ed1 1ac58e25dbb2494b 69f7d31ccd4bbbb4 d207a882475bf59c 6022cdb401f40b1e ba28c7a169758974 4ebd4da5255ba6ef 5931b7fe8f30821d 1ab015938c44b99a 32b89b07209c05e5 cfd49aabe7ab5f51 59a4e831d9cb6569 0f4e2cce4fe46b0e 872a281e94b2ec14 12958c3e50e93c33 55b06f8560d493a3 a18acff6fa79ce2f 83df05ceb9908db9 cf31e964b0727ce7 cf3dd0a7f095cba5 496298ac8bfeed8a d822495fc7990243 25fefbdca21df4c8 17af8a3ab7e2b971 2cef2ec080b386e7 e30a69ff4395af65 714c077d4c960626 089c3afd7b8e0bca f29d0984b7e9a121 256d8125dc7d1b3d b9e07f48f44114a4 27fe2b3ccd511e1b 438cdf6261629328 b2380c514bbd8122 6ff54f4e63da2609 eca327565110aeb0 23dada18a8fcbb56 0434127b8b2683dc a6edc7f556693010 6e373d94d5f0b8e9 25c9d26c8d5314da fe0362de89813a2f 17613466ce02383f 3c24978f8f2ebd5a a15b25cf4936aa3a 2a11836055151e46 2b72b4a14dd9e144 74a561567b89f461 c6957f95990a35e8 237bef22ccceeaec
+ 164 a6a7afed08009fcf 1878e9baf7da23f0 90296d8c0a48312c abd00013d88fa216 a96fc4213eeda76e cb2fbe84e272709a 99403e6d93b77e48 dec95685b7d5761b c8bb6ae33a5c824a f2e31fd11989021f f335b7417ec9fc74 15eb333784401c0f dbad0fa4c4ad36b9 99486f5772be6636 b373cbaad28bcd0c ed0ce96be20fcbfb 961b530d238c1b89
