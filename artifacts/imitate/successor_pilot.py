@@ -13,8 +13,15 @@ import numpy as np
 from label_journal import encode, sha
 from mechanic_terminal_teacher import BASE, atomic, nominate_bootstrap_pilot_root, v3_plan_entries, v3_role_root
 from own_terminal_teacher import BootstrapNative
-from successor_bootstrap_receipt import KIND, SCHEMA, source_stem, stages_for, terminal_stem
-from successor_bootstrap_teacher import Config, validate_identity
+from successor_bootstrap_receipt import (
+    KIND_V2,
+    SOURCE_SCHEMAS,
+    TERMINAL_SCHEMAS,
+    policy_module,
+    source_stem,
+    stages_for,
+    terminal_stem,
+)
 from successor_journal import (
     BOOTSTRAP_SOURCE_COHORT,
     _grade_panel,
@@ -26,9 +33,9 @@ from successor_journal import (
 )
 
 PURPOSE="qualification-pilot-incomplete"
-SOURCE_CHECK="592f836618686b00d8b1c05ef842aaa0d0f8a59870d8699737b0ddcde5e33f3c"
+SOURCE_CHECK=None  # exact independently replayed V2 partial source proof; pin only after capture
 OBSERVED=15
-APPROVED_PLAN_SHA="2528617eaf96304e748dacb50a48bbd608d2a847071c2cd069fdd5514dbfdd87"
+APPROVED_PLAN_SHA=None  # separate actual label approval
 
 
 def canonical_progress(start,events,*,moves,outcome):
@@ -121,6 +128,8 @@ def source_proof():
     """Rebind the exact previously independently replayed 15-game durable prefix."""
     from harvest_coverage import require_v3_actor_contract
     require_v3_actor_contract()
+    if BOOTSTRAP_SOURCE_COHORT is None or SOURCE_CHECK is None:
+        raise ValueError("new V2 pilot source replay proof not independently qualified")
     native,policy_sha,base,reserved=BOOTSTRAP_SOURCE_COHORT
     path=BASE/f"{source_stem(native,policy_sha,base)}.sqlite3"
     with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro",uri=True)) as db:
@@ -131,19 +140,20 @@ def source_proof():
             raise ValueError("partial pilot source generation differs")
         group=groups[0][0]
         meta=json.loads(group)
-        if (meta["purpose"]!="qualification-pilot-source" or (meta["native"],meta["policy_receipt"]["policy_sha"],meta["base"],meta["games"])!=BOOTSTRAP_SOURCE_COHORT
+        if (meta["purpose"]!="qualification-pilot-source" or meta.get("schema")!=SOURCE_SCHEMAS[KIND_V2] or meta.get("policy_kind")!=KIND_V2 or (meta["native"],meta["policy_receipt"]["policy_sha"],meta["base"],meta["games"])!=BOOTSTRAP_SOURCE_COHORT
                 or meta["rng_order"]!="actual-fresh-no-reseed" or meta.get("ranker") is not None):
             raise ValueError("partial pilot source exact provenance differs")
         from successor_actor import native_receipt_fields
         if meta["actor_receipt"]!=native_receipt_fields(native):
             raise ValueError("partial pilot source actor receipt differs")
-        validate_identity(native,Config(**meta["policy_receipt"]["configuration"]),meta["policy_receipt"])
+        module=policy_module(KIND_V2)
+        module.validate_identity(native,module.Config(**meta["policy_receipt"]["configuration"]),meta["policy_receipt"])
         stamps=[]
         episodes=[]
         for deck,seed,blob in db.execute("SELECT deck,seed,payload FROM games WHERE run=? ORDER BY seed,deck",(group,)):
             raw=zlib.decompress(blob)
             ep=json.loads(raw)
-            if ep["seed"]!=seed or ep["deck"]!=deck or not ep["outcome"]["terminated"] or ep["outcome"]["truncated"] or ep["approximate_rng_order"] is not False:
+            if ep["seed"]!=seed or ep["deck"]!=deck or ep.get("policy_kind")!=KIND_V2 or not ep["outcome"]["terminated"] or ep["outcome"]["truncated"] or ep["approximate_rng_order"] is not False:
                 raise ValueError("partial pilot source payload differs")
             stamps.append((deck,seed,hashlib.sha256(raw).hexdigest()))
             episodes.append(ep)
@@ -157,7 +167,7 @@ def source_proof():
 
 
 def plan_identity(plan,proof,slots):
-    return dict(schema=SCHEMA,purpose=PURPOSE,policy_kind=KIND,native=proof["native"],policy_sha=proof["policy_receipt"]["policy_sha"],
+    return dict(schema=TERMINAL_SCHEMAS[KIND_V2],purpose=PURPOSE,policy_kind=KIND_V2,native=proof["native"],policy_sha=proof["policy_receipt"]["policy_sha"],
                 source_policy_sha=proof["policy_receipt"]["policy_sha"],source_base=proof["base"],source_games=proof["reserved"],
                 source_observed=proof["observed"],source_subset_sha=digest(proof),actor_receipt_sha=digest(proof["actor_receipt"]),
                 policy_receipt_sha=digest(proof["policy_receipt"]),writer_sha=writer_source_digest(),plan_sha=digest(plan),
@@ -176,7 +186,7 @@ def prepare(slots):
             candidates.sort(key=lambda r:digest([r["script"],r["fingerprint"],r["action"],r["picks"]]))
             shortages=collections.Counter()
             for root in candidates:
-                entry,reason=nominate_bootstrap_pilot_root(root,proof["actor_receipt"],max_arms=4)
+                entry,reason=nominate_bootstrap_pilot_root(root,proof["actor_receipt"],max_arms=8)
                 if entry is not None:
                     selected.append(entry)
                     break
@@ -185,8 +195,8 @@ def prepare(slots):
         if not selected:
             print(json.dumps(dict(role=role,gaps=gaps,roots=0)),flush=True)
             continue
-        plan=dict(schema="successor-partial-pilot-plan-v1",purpose=PURPOSE,coverage_version=3,continuation=KIND,ranker_sha=None,
-                  policy_sha=proof["policy_receipt"]["policy_sha"],source_role=role,stages=list(stages_for(PURPOSE)[role]),
+        plan=dict(schema="successor-partial-pilot-plan-v1",purpose=PURPOSE,coverage_version=3,continuation=KIND_V2,ranker_sha=None,
+                  policy_sha=proof["policy_receipt"]["policy_sha"],source_role=role,stages=list(stages_for(PURPOSE,KIND_V2)[role]),
                   source_proof=proof,roots=selected,gaps=gaps)
         plan=json.loads(encode(plan))
         identity=plan_identity(plan,proof,slots)
@@ -215,6 +225,7 @@ def paired_progress_labels(row):
             continue
         p,q=row["confirmation_progress"][i],row["confirmation_progress"][j]
         better=worse=comparable=0
+        both_losses=sum(not a[0] and not b[0] for a,b in zip(x,y,strict=True))
         for a,b,ap,bp in zip(x,y,p,q,strict=True):
             if a[0] or b[0] or ap["bosses"] is None or bp["bosses"] is None:
                 continue
@@ -223,8 +234,10 @@ def paired_progress_labels(row):
             kb=(bp["bosses"],bp["highest_ante"])
             better+=kb>ka
             worse+=ka>kb
-        weight=_confidence(better,worse,24)
-        out.append(dict(detail,tier="progress-aux" if weight else "control",progress_aux=dict(g=better,h=worse,comparable_both_losses=comparable,weight=weight)))
+        # Missing boss attribution is not random; never promote from a selective subset.
+        complete=comparable==both_losses
+        weight=_confidence(better,worse,24) if complete else 0.
+        out.append(dict(detail,tier="progress-aux" if weight else "control",progress_aux=dict(g=better,h=worse,comparable_both_losses=comparable,both_losses=both_losses,complete=complete,weight=weight)))
     return out
 
 
@@ -232,7 +245,7 @@ def grade(path,slots):
     require_bootstrap_purpose(PURPOSE)
     proof,episodes=source_proof()
     plan=json.loads(path.read_bytes())
-    if digest(plan)!=APPROVED_PLAN_SHA or plan["source_proof"]!=proof or plan["purpose"]!=PURPOSE or not 1<=len(plan["roots"])<=2 or any(not 2<=len(e["actions"])<=4 for e in plan["roots"]):
+    if APPROVED_PLAN_SHA is None or digest(plan)!=APPROVED_PLAN_SHA or plan["source_proof"]!=proof or plan["purpose"]!=PURPOSE or not 1<=len(plan["roots"])<=2 or any(not 2<=len(e["actions"])<=8 for e in plan["roots"]) or sum(len(e["actions"]) for e in plan["roots"])>8:
         raise ValueError("partial pilot plan/source or bounded scope differs")
     identity=plan_identity(plan,proof,slots)
     require_bootstrap_approximation(identity)
@@ -246,7 +259,7 @@ def grade(path,slots):
         if ep["split"]!="train" or ep["role"]!=identity["role"] or not v3_role_root(ep,root) or root not in ep["roots"]:
             raise ValueError("partial pilot root not exact eligible TRAIN source")
     policy=proof["policy_receipt"]
-    native=PilotNative(rows,slots,receipt=proof["actor_receipt"],policy_receipt=policy,episodes=[ep_by_seed[r["seed"]] for r in rows],config=Config(**policy["configuration"]))
+    native=PilotNative(rows,slots,receipt=proof["actor_receipt"],policy_receipt=policy,episodes=[ep_by_seed[r["seed"]] for r in rows],config=policy_module(KIND_V2).Config(**policy["configuration"]))
     try:
         if encode(v3_plan_entries(native,identity["role"]))!=encode(plan["roots"]):
             raise ValueError("partial pilot immutable catalog differs")

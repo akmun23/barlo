@@ -465,9 +465,12 @@ class BootstrapNative(SuccessorReplayNative):
         # Never construct an environment on unqualified native/public ABI.
         from harvest_coverage import require_v3_actor_contract
         from mechanic_evidence import verify_native_source
-        from successor_bootstrap_teacher import validate_identity
+        from successor_bootstrap_receipt import policy_module
+        from successor_journal import require_active_bootstrap_policy
         require_v3_actor_contract()
-        validate_identity(receipt["native"],config,policy_receipt)
+        require_active_bootstrap_policy(policy_receipt["policy_kind"])
+        self.policy_module=policy_module(policy_receipt["policy_kind"])
+        self.policy_module.validate_identity(receipt["native"],config,policy_receipt)
         if not rows or len(episodes)!=len(rows):
             raise ValueError("bootstrap exact source episode set missing")
         super().__init__(rows,slots,receipt=receipt,threads=threads)
@@ -494,26 +497,30 @@ class BootstrapNative(SuccessorReplayNative):
 
     def grade(self,tasks,trace=None,*,evidence_trace,approximation_trace,generation):
         from harvest_coverage import require_v3_actor_contract
-        from successor_bootstrap_teacher import choose, record_selection, validate_identity
+        from successor_bootstrap_teacher import record_selection
         from successor_journal import (
             _bootstrap,
             _require_bootstrap_cohort,
             digest,
+            require_active_bootstrap_policy,
             require_bootstrap_approximation,
             require_bootstrap_purpose,
         )
         require_v3_actor_contract()
         _require_bootstrap_cohort(generation)
+        require_active_bootstrap_policy(generation["policy_kind"])
         require_bootstrap_purpose(generation["purpose"])
         require_bootstrap_approximation(generation)
         if not _bootstrap(generation) or generation["policy_receipt_sha"]!=digest(self.policy_receipt) or generation["actor_receipt_sha"]!=digest(self.receipt):
             raise ValueError("bootstrap label-quality generation differs")
-        validate_identity(self.receipt["native"],self.config,self.policy_receipt)
+        if generation["policy_kind"]!=self.policy_receipt["policy_kind"]:
+            raise ValueError("bootstrap continuation policy kind differs")
+        self.policy_module.validate_identity(self.receipt["native"],self.config,self.policy_receipt)
         if not callable(evidence_trace) or not callable(approximation_trace):
             raise ValueError("bootstrap continuation evidence sink required")
 
         def select(b,packet,live_tasks):
-            a,p,decisions=choose(*b,packet,self.config)
+            a,p,decisions=self.policy_module.choose(*b,packet,self.config)
             # Unresolved alternatives are not demonstrated bad. Preserve the
             # selected heuristic's actual observed terminal result only.
             record_selection(live_tasks,a,p,decisions,evidence_trace)

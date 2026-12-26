@@ -19,6 +19,24 @@ from successor_journal import digest, ordered_arm, terminal_value, writer_source
 
 SCHEMA = "successor-terminal-v3-native-bootstrap-v1"
 SOURCE_SCHEMA = "clean-public-harvest-v3-native-bootstrap-v1"
+KIND_V2="native-bootstrap-v2"
+SCHEMA_V2="successor-terminal-v3-native-bootstrap-v2"
+SOURCE_SCHEMA_V2="clean-public-harvest-v3-native-bootstrap-v2"
+TERMINAL_SCHEMAS={KIND:SCHEMA,KIND_V2:SCHEMA_V2}
+SOURCE_SCHEMAS={KIND:SOURCE_SCHEMA,KIND_V2:SOURCE_SCHEMA_V2}
+
+
+def policy_module(kind):
+    """Explicit policy implementation, never silently interpret V2 via V1."""
+    if kind==KIND:
+        import successor_bootstrap_teacher as module
+    elif kind==KIND_V2:
+        import successor_bootstrap_v2 as module
+    else:
+        raise ValueError("unsupported bootstrap policy identity")
+    if module.KIND!=kind:
+        raise ValueError("bootstrap policy descriptor differs")
+    return module
 # Proposed separate namespace; actual admission requires explicit reservation
 # of these stages and a new disjoint clean harvest cohort before execution.
 STAGES = {"fatal": (8580, 8581), "build": (8582, 8583)}
@@ -26,7 +44,13 @@ PILOT_STAGES = {"fatal": (8584, 8585), "build": (8586, 8587)}
 SMOKE_STAGES = {"fatal": (8588, 8589), "build": (8588, 8589)}
 
 
-def stages_for(purpose):
+def stages_for(purpose,kind=KIND):
+    if kind==KIND_V2:
+        if purpose=="qualification-pilot-incomplete":
+            return {"fatal":(8590,8591),"build":(8592,8593)}
+        raise ValueError("v2 only admits independently qualified incomplete pilot purpose")
+    if kind!=KIND:
+        raise ValueError("unsupported bootstrap stage policy identity")
     if purpose == "production-labels":
         return STAGES
     if purpose in ("qualification-pilot", "qualification-pilot-incomplete"):
@@ -62,13 +86,13 @@ def source_stem(native_sha, source_policy_sha, base):
 
 def terminal_stem(identity):
     if (
-        identity.get("schema") != SCHEMA
-        or identity.get("policy_kind") != KIND
+        identity.get("policy_kind") not in TERMINAL_SCHEMAS
+        or identity.get("schema") != TERMINAL_SCHEMAS.get(identity.get("policy_kind"))
         or any(k in identity for k in ("model", "model_sha"))
     ):
         raise ValueError("not a bootstrap terminal generation")
     source_stem(identity["native"], identity["source_policy_sha"], identity["source_base"])
-    stages = stages_for(identity.get("purpose"))
+    stages = stages_for(identity.get("purpose"),identity.get("policy_kind"))
     if identity.get("role") not in stages or tuple(identity.get("stages", ())) != stages[identity["role"]]:
         raise ValueError("bootstrap terminal role/stage differs")
     return (

@@ -23,11 +23,14 @@ from own_terminal_teacher import worlds
 
 SCHEMA = "successor-terminal-v3-exact"
 # No bootstrap source can be admitted before fresh disjoint reservation.
-BOOTSTRAP_SOURCE_COHORT = ('f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef', 'caed327120628d97456095880cf15665501fad220f5995d75ddb1ce19788953b', 80400000600, 600)  # pilot source, distinct from smoke
+BOOTSTRAP_SOURCE_COHORT = None  # new V2 exact pin after native proof
 # Exact independent distributional qualification must pin this native before labels.
-BOOTSTRAP_APPROXIMATION_NATIVE = "f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef"
+BOOTSTRAP_APPROXIMATION_NATIVE = None
 # Root-approved explicit work scope; actor qualification alone never starts a corpus.
-BOOTSTRAP_APPROVED_PURPOSES=frozenset({"qualification-pilot-incomplete"})
+BOOTSTRAP_APPROVED_PURPOSES=frozenset()
+ACTIVE_BOOTSTRAP_KIND=None  # independently qualified V2 policy only after native proof
+PILOT_RESERVED_BASE=80400001200
+PILOT_RESERVED_GAMES=600
 PILOT_SOURCE_LIMIT=15
 
 
@@ -69,7 +72,7 @@ def writer_source_digest():
     here=Path(__file__).parent
     names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py",
            "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_economy_evidence.py","mechanic_economy_suffix.py","mechanic_deck_evidence.py","mechanic_requirements.py",
-           "successor_bootstrap_receipt.py","successor_bootstrap_teacher.py","own_unified_preferences.py","harvest_coverage.py","successor_prefix.py","successor_pilot.py")
+           "successor_bootstrap_receipt.py","successor_bootstrap_teacher.py","own_unified_preferences.py","harvest_coverage.py","successor_prefix.py","successor_pilot.py","successor_bootstrap_v2.py")
     return digest([(name,sha(here/name)) for name in names])
 
 
@@ -92,8 +95,10 @@ def generation_identity(plan_bytes,actor_receipt,*,native_sha,model_sha,device,s
 
 
 def _bootstrap(identity):
-    from successor_bootstrap_receipt import SCHEMA as BOOTSTRAP_SCHEMA
-    if identity.get("schema")==BOOTSTRAP_SCHEMA:
+    from successor_bootstrap_receipt import TERMINAL_SCHEMAS
+    if identity.get("schema") in TERMINAL_SCHEMAS.values():
+        if identity.get("schema")!=TERMINAL_SCHEMAS.get(identity.get("policy_kind")):
+            raise ValueError("successor terminal policy/schema differs")
         return True
     if identity.get("schema")!=SCHEMA:
         raise ValueError("unknown successor terminal policy kind")
@@ -109,8 +114,7 @@ def stem_for(identity):
 
 def _identity_arms(plan,identity):
     if _bootstrap(identity):
-        from successor_bootstrap_teacher import KIND
-        if plan.get("continuation")!=KIND or plan.get("policy_sha")!=identity["policy_sha"] or "model_sha" in plan:
+        if plan.get("continuation")!=identity["policy_kind"] or plan.get("policy_sha")!=identity["policy_sha"] or "model_sha" in plan:
             raise ValueError("successor bootstrap plan/policy kind differs")
         return _ordered_plan_arms(plan)
     return plan_arms(plan)
@@ -281,6 +285,11 @@ def _require_bootstrap_cohort(identity):
     actual=(identity["native"],identity["source_policy_sha"],identity["source_base"],identity["source_games"])
     if BOOTSTRAP_SOURCE_COHORT is None or actual!=BOOTSTRAP_SOURCE_COHORT:
         raise ValueError("bootstrap fresh source cohort not qualified/reserved")
+
+
+def require_active_bootstrap_policy(kind):
+    if ACTIVE_BOOTSTRAP_KIND is None or kind!=ACTIVE_BOOTSTRAP_KIND or kind!="native-bootstrap-v2":
+        raise ValueError("bootstrap active exact V2 policy not independently qualified")
 
 
 def require_bootstrap_purpose(purpose):

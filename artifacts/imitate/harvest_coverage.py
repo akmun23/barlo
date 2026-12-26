@@ -105,7 +105,7 @@ def require_coverage_v3(native, base, games):
 
 # Independently verified exact native binary and actor receipt digest;
 # remains None until the combined actual native/actor canary qualifies.
-V3_ACTOR_QUALIFICATION=("f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef","9d35b92fe96ae2757bb4bcbdcfadc137d26aec8f50e5c1d82f1b9bd251b116b0")
+V3_ACTOR_QUALIFICATION=None
 
 
 def require_v3_actor_contract():
@@ -348,7 +348,7 @@ def verify_fresh_rng_order(core,info,active):
         raise ValueError("fresh source must preserve actual RNG order, never hypothetical approximation")
 
 
-def v3_replay_episode(env, episode, *, bootstrap_config=None):
+def v3_replay_episode(env, episode, *, bootstrap_config=None, bootstrap_kind=None):
     """Independently replay every actual macro, reconstruct all required roots.
 
     No policy/model execution and no inference from raw script internal moves.
@@ -370,8 +370,9 @@ def v3_replay_episode(env, episode, *, bootstrap_config=None):
     capture = CoverageV3()
     seen=Buffers(core,1)
     if bootstrap_config is not None:
-        from successor_bootstrap_teacher import choose
-        if len(episode.get("policy_decisions",()))!=len(trace):
+        from successor_bootstrap_receipt import policy_module
+        choose=policy_module(bootstrap_kind).choose
+        if episode.get("policy_kind")!=bootstrap_kind or len(episode.get("policy_decisions",()))!=len(trace):
             raise ValueError("bootstrap source decision receipt count differs")
     for i, (action, ordered) in enumerate(trace):
         if type(action) is not int or not isinstance(ordered, list) or any(type(p) is not int for p in ordered) or not 0 <= action < len(V3_ACTIONS) or not buf[2][0, action] or len(ordered) > env._cards.shape[1]:
@@ -625,9 +626,9 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
     n = min(slots, len(todo))
     generation = json.loads(group)
     v3 = generation.get("coverage_version") == 3
-    from successor_bootstrap_receipt import SOURCE_SCHEMA
-    boot=generation.get("schema")==SOURCE_SCHEMA
-    clean = generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3", SOURCE_SCHEMA)
+    from successor_bootstrap_receipt import SOURCE_SCHEMAS, policy_module
+    boot=generation.get("schema") in SOURCE_SCHEMAS.values()
+    clean = boot or generation.get("schema") in ("clean-public-harvest-v1", "clean-public-harvest-v3")
     dev = torch.device(device)
     opts = {**mh.options(), "record": True}
     if v3:
@@ -639,8 +640,17 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
             raise ValueError("coverage-v3 requires exact successor actor, no historical ranker")
         native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
         if boot:
-            from successor_bootstrap_teacher import Config, validate_identity
-            from successor_journal import PILOT_SOURCE_LIMIT, _require_bootstrap_cohort, require_bootstrap_purpose
+            from successor_journal import (
+                PILOT_SOURCE_LIMIT,
+                _require_bootstrap_cohort,
+                require_active_bootstrap_policy,
+                require_bootstrap_purpose,
+            )
+            kind=generation["policy_kind"]
+            require_active_bootstrap_policy(kind)
+            if SOURCE_SCHEMAS.get(kind)!=generation["schema"]:
+                raise ValueError("bootstrap source policy/schema differs")
+            policy=policy_module(kind)
             require_bootstrap_purpose(generation.get("purpose","source-harvest"))
             if generation.get("purpose")=="qualification-pilot-source" and (slots>16 or len(todo)>PILOT_SOURCE_LIMIT or any(not generation["base"]<=seed<generation["base"]+PILOT_SOURCE_LIMIT or deck!=DECKS[(seed-generation["base"])%15] for deck,seed in todo)):
                 raise ValueError("pilot source exceeds approved exact prefix or slot/deck scope")
@@ -649,8 +659,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
             _require_bootstrap_cohort(dict(native=native_sha,source_policy_sha=generation["policy_receipt"]["policy_sha"],source_base=generation["base"],source_games=generation["games"]))
             if model is not None or device!="cpu" or actor_receipt is None:
                 raise ValueError("bootstrap source requires exact CPU public actor receipt, no model")
-            config=Config(**generation["policy_receipt"]["configuration"])
-            validate_identity(native_sha,config,generation["policy_receipt"])
+            config=policy.Config(**generation["policy_receipt"]["configuration"])
+            policy.validate_identity(native_sha,config,generation["policy_receipt"])
         else:
             require_coverage_v3(native_sha,generation["base"],generation["games"])
         if generation.get("native")!=native_sha:
@@ -701,8 +711,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
                     b = [z[on] for z in buf]
                     comp = seen.rows(live, on)
                     if boot:
-                        from successor_bootstrap_teacher import choose, record_selection
-                        a,p,decisions=choose(*b,comp,config)
+                        from successor_bootstrap_teacher import record_selection
+                        a,p,decisions=policy.choose(*b,comp,config)
                         record_selection(on,a,p,decisions,lambda lane,decision:extra_roots[lane].policy_decisions.append(asdict(decision)))
                     elif v3:
                         a,p,*_ = actor(model,dev,*b,comp)
@@ -790,6 +800,7 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
                                 payload.update(coverage_v3_partition(s), decision_trace=extra_roots[i].trace, native_steps=int(info["steps"][i]))
                             if boot:
                                 payload["approximate_rng_order"]=False
+                                payload["policy_kind"]=kind
                                 payload["policy_decisions"]=extra_roots[i].policy_decisions
                             batch.append((group, deck, seed, zlib.compress(json.dumps(payload).encode(), 3)))
                             completed += 1
@@ -811,11 +822,12 @@ def verified_pilot_checkpoint(db,group,done,actor_receipt,policy_receipt,headers
     """Independent exact replay/receipt of the approved durable prefix, no export/label admission."""
     from mechanic_terminal_teacher import v3_role_root
     from successor_actor import exact_options, validate_native
-    from successor_bootstrap_teacher import Config
+    from successor_bootstrap_receipt import policy_module
 
     if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
         raise ValueError("pilot source journal integrity differs")
-    config=Config(**policy_receipt["configuration"])
+    kind=policy_receipt["policy_kind"]
+    config=policy_module(kind).Config(**policy_receipt["configuration"])
     reach=collections.Counter()
     eligible=collections.Counter()
     strata=collections.Counter()
@@ -829,7 +841,7 @@ def verified_pilot_checkpoint(db,group,done,actor_receipt,policy_receipt,headers
             ep=json.loads(raw)
             if (deck,seed) not in done or (deck,seed) in seen or ep["deck"]!=deck or ep["seed"]!=seed or ep["source_group"]!=headers[seed]:
                 raise ValueError("pilot durable source identity differs")
-            v3_replay_episode(env,ep,bootstrap_config=config)
+            v3_replay_episode(env,ep,bootstrap_config=config,bootstrap_kind=kind)
             seen.add((deck,seed))
             outcome=ep["outcome"]
             if outcome["truncated"] or not outcome["terminated"] or ep["approximate_rng_order"] is not False:
@@ -879,9 +891,15 @@ def main():
     v3 = args.coverage_version == 3
     boot=args.bootstrap_receipt is not None
     if boot:
-        from successor_bootstrap_receipt import SOURCE_SCHEMA, source_stem
-        from successor_bootstrap_teacher import Config, validate_identity
-        from successor_journal import PILOT_SOURCE_LIMIT, _require_bootstrap_cohort, require_bootstrap_purpose
+        from successor_bootstrap_receipt import SOURCE_SCHEMAS, policy_module, source_stem
+        from successor_journal import (
+            PILOT_RESERVED_BASE,
+            PILOT_RESERVED_GAMES,
+            PILOT_SOURCE_LIMIT,
+            _require_bootstrap_cohort,
+            require_active_bootstrap_policy,
+            require_bootstrap_purpose,
+        )
         require_v3_actor_contract()
         require_bootstrap_purpose("qualification-pilot-source")
         if args.pilot_source_limit!=PILOT_SOURCE_LIMIT or args.shard!=15 or not 1<=args.pilot_slots<=16 or args.export_only:
@@ -889,7 +907,12 @@ def main():
         if not v3 or not clean or args.clean_native_sha!=native or args.device!="cpu" or args.actor_receipt is None:
             raise ValueError("bootstrap source requires exact clean V3 CPU native and actor receipt")
         policy_receipt=json.loads(args.bootstrap_receipt.read_bytes())
-        validate_identity(native,Config(**policy_receipt["configuration"]),policy_receipt)
+        kind=policy_receipt["policy_kind"]
+        require_active_bootstrap_policy(kind)
+        if (args.seed_base,args.games)!=(PILOT_RESERVED_BASE,PILOT_RESERVED_GAMES):
+            raise ValueError("wrong predeclared V2 pilot source tranche")
+        policy=policy_module(kind)
+        policy.validate_identity(native,policy.Config(**policy_receipt["configuration"]),policy_receipt)
         actor_receipt=json.loads(args.actor_receipt.read_bytes())
         _require_bootstrap_cohort(dict(native=native,source_policy_sha=policy_receipt["policy_sha"],source_base=args.seed_base,source_games=args.games))
         from successor_actor import validate_native
@@ -931,7 +954,7 @@ def main():
         )
         if boot:
             stem=source_stem(native,policy_receipt["policy_sha"],args.seed_base)
-            meta.update(schema=SOURCE_SCHEMA,purpose="qualification-pilot-source",policy_kind=policy_receipt["policy_kind"],policy_receipt=policy_receipt,actor_receipt=actor_receipt,rng_order="actual-fresh-no-reseed",pilot_slots=args.pilot_slots)
+            meta.update(schema=SOURCE_SCHEMAS[kind],purpose="qualification-pilot-source",policy_kind=policy_receipt["policy_kind"],policy_receipt=policy_receipt,actor_receipt=actor_receipt,rng_order="actual-fresh-no-reseed",pilot_slots=args.pilot_slots)
         if v3:
             meta["source_partition"] = V3_PARTITION
             meta["actor_schema"] = coverage_v3_schema()
@@ -963,7 +986,7 @@ def main():
             ):
                 raise ValueError("clean harvest manifest/export identity mismatch")
         requested = set(range(args.seed_base, args.seed_base + args.games))
-        headers = clean_seed_guard(requested, own_harvest=dest, extra_reserved=(all_clean_reserved_seeds() | (set(range(80400000000,80400000600)) if boot else set())) - requested)
+        headers = clean_seed_guard(requested, own_harvest=dest, extra_reserved=(all_clean_reserved_seeds() | (set(range(80400000000,80400001200)) if boot else set())) - requested)
     db = sqlite3.connect(path, timeout=60)
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")

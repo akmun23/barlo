@@ -3,8 +3,9 @@
 Inputs are the caller's validated public root and exact ordered legal arms.
 Neither function predicts which arm is better. Context-only candidates cannot
 substitute for a verified effect or a terminal common-world receipt. Resource,
-Fool history and shop-rate fields are unavailable until the pinned deck ABI
-exists; the current actor must not guess them from a deck name or a zero fill.
+Resource and shop-rate fields require the pinned ABI. Fool history uses the
+existing independently verified compact packet mapping; neither is guessed
+from a deck name or a zero fill.
 """
 
 from collections import Counter
@@ -32,28 +33,52 @@ def _deck(root, obs):
     return deck
 
 
+_MISSING_FOOL = object()
+
+
+def _history_known(context):
+    return (
+        context.shape == (exact.CONTEXT_SIZE,) and exact.context_view(context[None], "source_availability")[0, 1] == 1
+    )
+
+
 def _fields(context):
-    segment = ("resource_context", "public-resource-v1", 16)
-    if segment not in exact.CONTEXT_LAYOUT or context.shape != (exact.CONTEXT_SIZE,):
+    segment = ("resource_context", "public-resource-v1", 15)
+    if segment not in exact.CONTEXT_LAYOUT or not _history_known(context):
         return None
-    data = context[None]
-    if exact.context_view(data, "source_availability")[0, 1] != 1:
-        return None
-    fields = exact.context_view(data, segment[0])[0]
+    fields = exact.context_view(context[None], segment[0])[0]
     return fields if np.isfinite(fields).all() else None
 
 
-def deck_evidence_shortages(root, obs, context):
+def _fool_key(context, canonical):
+    # The caller binds this canonical flat ID via public_fool_center(packet,
+    # row). None with verified history is the genuine no-prior fact; an
+    # omitted argument or unknown raw history cannot supply evidence.
+    if not _history_known(context) or canonical is _MISSING_FOOL or canonical is None:
+        return None
+    if isinstance(canonical, (bool, np.bool_)) or not isinstance(canonical, (int, np.integer)):
+        raise ValueError("invalid canonical public Fool history")
+    key = INV["center"].get(canonical)
+    if not key or not key.startswith("c_") or key in SPECTRALS or key == "c_base":
+        raise ValueError("invalid canonical public Fool history")
+    return key
+
+
+def deck_evidence_shortages(root, obs, context, *, fool_prior=_MISSING_FOOL):
     """Explicit absent public fields, not missing gameplay or negative labels."""
     deck = _deck(root, obs)
-    if deck is None or _fields(context) is not None:
+    if deck is None:
+        return ()
+    if deck == "b_magic":
+        _fool_key(context, fool_prior)
+        return ("last_tarot_planet",) if fool_prior is _MISSING_FOOL or not _history_known(context) else ()
+    if _fields(context) is not None:
         return ()
     missing = {
         "b_red": ("configured_discards",),
         "b_blue": ("configured_hands",),
         "b_black": ("configured_hands",),
         "b_green": ("unused_hand_payout", "unused_discard_payout", "effective_interest"),
-        "b_magic": ("last_tarot_planet",),
         "b_ghost": ("spectral_shop_rate",),
         "b_zodiac": ("tarot_shop_rate", "planet_shop_rate", "market_capacity"),
     }
@@ -119,7 +144,7 @@ def _item(root, arm):
     return root.get("public_items", {}).get(str(arm[0]))
 
 
-def deck_nominations(root, obs, context, arms, add):
+def deck_nominations(root, obs, context, arms, add, *, fool_prior=_MISSING_FOOL):
     """Offer at most one deck-specific comparison at an actual legal root.
 
     The enclosing structural checker validates ordered picks, STOP and root
@@ -159,10 +184,10 @@ def deck_nominations(root, obs, context, arms, add):
         # Configured resources, not just remaining counters after blind/Joker
         # penalties. Dynamic remaining counters still constrain each choice.
         changed = {
-            "b_red": fields[1] > 3 - int(obs[37] >= 2),
+            "b_red": fields[1] > 3 - int(obs[37] >= 5),
             "b_blue": fields[0] > 4,
             "b_black": fields[0] < 4,
-            "b_green": fields[4] > 1 and fields[5] > 0,
+            "b_green": fields[3] > 1 and fields[4] > 0,
         }[deck]
         if changed and obs[13] > 0 and obs[14] > 0 and compare(play, discard):
             return
@@ -171,8 +196,8 @@ def deck_nominations(root, obs, context, arms, add):
             return
     if deck == "b_yellow" and obs[3] and root["ante"] == 1 and root.get("shop_in_ante") == 1 and obs[12] >= 14:
         compare(buy + verbs("REDEEM"), end)
-    elif deck == "b_magic" and fields is not None and "v_crystal_ball" in _vouchers(obs):
-        prior = INV["center"].get(fields[3])
+    elif deck == "b_magic" and "v_crystal_ball" in _vouchers(obs):
+        prior = _fool_key(context, fool_prior)
         if prior and prior != "c_fool" and prior.startswith("c_"):
             compare(item_is(verbs("USE_CONS"), {"c_fool"}), preserve)
     elif deck == "b_ghost":
@@ -180,7 +205,7 @@ def deck_nominations(root, obs, context, arms, add):
         if len(jokers) == 1 and jokers[0][0] == 1 and not any(jokers[0][[4, 6, 7]]):
             if compare(item_is(verbs("USE_CONS"), {"c_hex"}), preserve):
                 return
-        if fields is not None and fields[12] > 0:
+        if fields is not None and fields[11] > 0:
             compare(item_is(buy + verbs("PICK"), SPECTRALS), end + by("SKIP_PACK"))
     elif deck == "b_nebula" and "v_telescope" in _vouchers(obs) and obs[5]:
         favorite = _favorite_planet(obs)
@@ -242,12 +267,11 @@ def deck_nominations(root, obs, context, arms, add):
             )
 
 
-def deck_events(root, obs, x, y, name, other, item, context, add, *, p=(), q=()):
+def deck_events(root, obs, x, y, name, other, item, context, add, *, p=(), q=(), fool_prior=_MISSING_FOOL):
     """Specific independently checkable one-step effects; no terminal labels."""
     deck = _deck(root, obs)
     if deck is None or any(t[38] != obs[38] or t[37] != obs[37] for t in (x, y)):
         return
-    fields = _fields(context)
 
     def emit():
         return add("deck_" + deck[2:], deck)
@@ -281,14 +305,8 @@ def deck_events(root, obs, x, y, name, other, item, context, add, *, p=(), q=())
             and _rows(y, "jokers")[0][4] == 0
         ):
             emit()
-    elif (
-        deck == "b_magic"
-        and fields is not None
-        and "v_crystal_ball" in _vouchers(obs)
-        and item == "c_fool"
-        and name.startswith("USE_CONS_")
-    ):
-        prior = INV["center"].get(fields[3])
+    elif deck == "b_magic" and "v_crystal_ball" in _vouchers(obs) and item == "c_fool" and name.startswith("USE_CONS_"):
+        prior = _fool_key(context, fool_prior)
         cons = _keys(obs, "consumables")
         i = int(name.rsplit("_", 1)[1])
         if (

@@ -78,12 +78,14 @@ def round_pair(key, *, green=False, boss=False, rented=False, cash=25, changed_s
         m._BACKS.index("b_green" if green else "b_red") + 1,
         2 if key == "j_to_the_moon" else 1,
     ]
+    if green:  # no interest there, so the engine shows none
+        o[[24, 41]] = 0
     if key == "j_cloud_9":
         group(o, "hand")[:2, 2] = 9
     sold = o.copy()
     put(sold, "jokers", "j_jolly")[0] = j[1]
     sold[12] += j[0, 10]
-    sold[41] -= int(key == "j_to_the_moon")
+    sold[41] -= int(key == "j_to_the_moon" and not green)
     sold[21] -= int(rented)
     hp, sp = o.copy(), sold.copy()
     for t, score in ((hp, 80 if changed_score else 15), (sp, 15)):

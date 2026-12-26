@@ -24,10 +24,10 @@ def setup(deck, phase="hand", ante=1):
     return o, dict(deck=deck, ante=ante, public_items={}, shop_in_ante=1)
 
 
-def observe(root, o, arms, context=None):
+def observe(root, o, arms, context=None, **kw):
     result = []
     d.deck_nominations(
-        root, o, np.zeros(1, np.float32) if context is None else context, arms, lambda *row: result.append(row)
+        root, o, np.zeros(1, np.float32) if context is None else context, arms, lambda *row: result.append(row), **kw
     )
     assert all(
         r[1] == root["deck"] and r[0] in RULES and r[2] != r[3] and r[2] in arms and r[3] in arms for r in result
@@ -36,7 +36,10 @@ def observe(root, o, arms, context=None):
 
 
 def resources(monkeypatch, **kw):
-    layout = (*d.exact.CONTEXT_LAYOUT, ("resource_context", "public-resource-v1", 16))
+    layout = (
+        *(r for r in d.exact.CONTEXT_LAYOUT if r[0] != "resource_context"),
+        ("resource_context", "public-resource-v1", 15),
+    )
     monkeypatch.setattr(d.exact, "CONTEXT_LAYOUT", layout)
     monkeypatch.setattr(d.exact, "CONTEXT_SIZE", sum(w for _, _, w in layout))
     context = np.zeros((1, d.exact.CONTEXT_SIZE), np.float32)
@@ -50,7 +53,7 @@ def resources(monkeypatch, **kw):
 
 @pytest.mark.parametrize(
     "deck,fields",
-    [("b_red", {"c1": 3}), ("b_blue", {"c0": 5}), ("b_black", {"c0": 3}), ("b_green", {"c4": 2, "c5": 1})],
+    [("b_red", {"c1": 3}), ("b_blue", {"c0": 5}), ("b_black", {"c0": 3}), ("b_green", {"c3": 2, "c4": 1})],
 )
 def test_configured_resource_routes_wait_for_exact_abi(monkeypatch, deck, fields):
     o, root = setup(deck)
@@ -66,6 +69,19 @@ def test_configured_resource_routes_wait_for_exact_abi(monkeypatch, deck, fields
     assert not observe(root, o, (PLAY, DISCARD), c)
 
 
+def test_red_discards_blue_stake_reduction_not_red_stake(monkeypatch):
+    o, r = setup("b_red")
+    o[13:15] = 2, 1
+    o[37] = 2
+    c = resources(monkeypatch, c1=3)
+    assert not observe(r, o, (PLAY, DISCARD), c)
+    d.exact.context_view(c[None], "resource_context")[0, 1] = 4
+    assert observe(r, o, (PLAY, DISCARD), c)
+    o[37] = 5
+    d.exact.context_view(c[None], "resource_context")[0, 1] = 3
+    assert observe(r, o, (PLAY, DISCARD), c)
+
+
 def test_magic_requires_exact_known_fool_history(monkeypatch):
     o, r = setup("b_magic", "blind")
     flags(o, "v_crystal_ball")
@@ -73,13 +89,24 @@ def test_magic_requires_exact_known_fool_history(monkeypatch):
     use = arm("USE_CONS_0")
     r["public_items"][str(use[0])] = "c_fool"
     assert not observe(r, o, (use, SELECT))
-    c = resources(monkeypatch, c3=IDS["c_mercury"])
-    assert observe(r, o, (use, SELECT), c)
+    c = resources(monkeypatch)
+    assert not observe(r, o, (use, SELECT), c)
+    assert d.deck_evidence_shortages(r, o, c) == ("last_tarot_planet",)
+    assert not observe(r, o, (use, SELECT), c, fool_prior=None)
+    assert not d.deck_evidence_shortages(r, o, c, fool_prior=None)
+    prior = IDS["c_mercury"]
+    assert observe(r, o, (use, SELECT), c, fool_prior=prior)
+    assert not d.deck_evidence_shortages(r, o, c, fool_prior=prior)
+    with pytest.raises(ValueError, match="canonical"):
+        observe(r, o, (use, SELECT), c, fool_prior=IDS["c_hex"])
     x, y = o.copy(), o.copy()
     put(x, "consumables", "c_fool", "c_mercury")
-    assert events(r, o, x, y, "USE_CONS_0", "SELECT_BLIND", "c_fool", c)
+    assert events(r, o, x, y, "USE_CONS_0", "SELECT_BLIND", "c_fool", c, fool_prior=prior)
     put(x, "consumables", "c_fool", "c_venus")
-    assert not events(r, o, x, y, "USE_CONS_0", "SELECT_BLIND", "c_fool", c)
+    assert not events(r, o, x, y, "USE_CONS_0", "SELECT_BLIND", "c_fool", c, fool_prior=prior)
+    d.exact.context_view(c[None], "source_availability")[0, 1] = 0
+    assert not observe(r, o, (use, SELECT), c, fool_prior=prior)
+    assert d.deck_evidence_shortages(r, o, c, fool_prior=prior) == ("last_tarot_planet",)
 
 
 def events(r, o, x, y, name, other, item, context=None, **kw):

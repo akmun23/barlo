@@ -336,6 +336,10 @@ def test_actual_progress_reducer_and_no_win_harm():
     row["confirmation"]=[[[False,1]]*24,[[False,3]]*24]
     result=paired_progress_labels(row)[0]
     assert result["tier"]=="progress-aux" and result["progress_aux"]["g"]==24
+    row["confirmation_progress"][1][0]=dict(q,bosses=None)
+    incomplete=paired_progress_labels(row)[0]
+    assert incomplete["tier"]=="control" and not incomplete["progress_aux"]["complete"]
+    row["confirmation_progress"][1][0]=q
     row["confirmation"][0][0]=[True,9]
     result=paired_progress_labels(row)[0]
     assert result["progress_aux"] is None and result["wins_h"]==1
@@ -344,3 +348,25 @@ def test_actual_progress_reducer_and_no_win_harm():
     assert paired_progress_labels(row)[0]["tier"]=="control"
     with pytest.raises(ValueError,match="never learner"):
         require_production_identity(dict(schema=SCHEMA,policy_kind=KIND,purpose="qualification-pilot-incomplete",role="fatal",stages=[8584,8585],native="a"*64,policy_sha="b"*64,source_policy_sha="b"*64,source_base=80400000600))
+
+
+def test_v2_policy_dispatch_and_distinct_stage_namespace():
+    from successor_bootstrap_receipt import KIND_V2, SCHEMA_V2, SOURCE_SCHEMAS, policy_module, stages_for, terminal_stem
+    from successor_journal import _bootstrap, require_active_bootstrap_policy
+
+    assert policy_module(KIND_V2).KIND==KIND_V2
+    assert SOURCE_SCHEMAS[KIND_V2]!=SOURCE_SCHEMA
+    stages=stages_for("qualification-pilot-incomplete",KIND_V2)
+    assert stages=={"fatal":(8590,8591),"build":(8592,8593)}
+    v2=dict(schema=SCHEMA_V2,policy_kind=KIND_V2,purpose="qualification-pilot-incomplete",role="fatal",stages=list(stages["fatal"]),native="a"*64,policy_sha="b"*64,source_policy_sha="b"*64,source_base=80400001200)
+    assert _bootstrap(v2) and "80400001200_qualification-pilot-incomplete_fatal" in terminal_stem(v2)
+    with pytest.raises(ValueError,match="schema"):
+        _bootstrap(dict(v2,schema=SCHEMA))
+    with pytest.raises(ValueError,match="role/stage"):
+        terminal_stem(dict(v2,stages=[8584,8585]))
+    with pytest.raises(ValueError,match="policy identity"):
+        policy_module("native-bootstrap-unknown")
+    with pytest.raises(ValueError,match="not independently qualified"):
+        require_active_bootstrap_policy(KIND_V2)
+    with pytest.raises(ValueError,match="not independently qualified"):
+        require_active_bootstrap_policy(KIND)

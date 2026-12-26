@@ -34,14 +34,17 @@ class CompleteCohort:
     it is not quietly dropped or labelled a loss.
     """
 
+    def _valid_starts(self, starts):
+        return not any(not s.lineage or not 0 <= s.deck < 15 or not 0 <= s.ante <= 8
+                       or bool(s.source_group) != bool(s.ante) for s in starts)
+
     def __init__(self, starts, policy, seed, limit):
         starts = self.starts = tuple(starts)
         n = len(starts)
         if (
             not n or limit < 1 or not policy
             or len({s.seed for s in starts}) != n or len({s.lineage for s in starts}) != n
-            or any(not s.lineage or not 0 <= s.deck < 15 or not 0 <= s.ante <= 8
-                   or bool(s.source_group) != bool(s.ante) for s in starts)
+            or not self._valid_starts(starts)
         ):
             raise ValueError("invalid independent complete-cohort starts")
         self.policy, self.limit = policy, limit
@@ -109,6 +112,116 @@ class CompleteCohort:
         )
 
 
+@dataclass(frozen=True)
+class SuccessorStart:
+    seed: int
+    lineage: str  # actual canonical continuation header, independently reserved
+    deck: int
+    raw_ante: int
+    start_kind: str  # fresh/replay, never use Ante0 as sentinel
+    source_script: str | None = None
+    source_seed: int | None = None
+
+    @property
+    def ante(self):
+        return self.raw_ante
+
+
+class SuccessorCohort(CompleteCohort):
+    """Dormant strict successor-specific complete cohort, no legacy fallback.
+
+    Future caller must independently verify actual native/source/policy receipts
+    and reserved numeric+canonical start headers before invoking this primitive.
+    No collector, optimizer or fit is activated here.
+    """
+
+    def __init__(self,starts,policy,seed,limit,*,actor_receipt,forbidden_lineages,forbidden_seeds):
+        from successor_actor import native_receipt_fields
+        self.forbidden_lineages=set(forbidden_lineages)
+        self.forbidden_seeds=set(forbidden_seeds)
+        if (type(policy) is not str or len(policy)!=64 or set(policy)-set("0123456789abcdef")
+                or type(actor_receipt) is not dict or type(actor_receipt.get("native")) is not str
+                or len(actor_receipt["native"])!=64 or set(actor_receipt["native"])-set("0123456789abcdef")
+                or actor_receipt!=native_receipt_fields(actor_receipt["native"])):
+            raise ValueError("successor cohort exact frozen policy/actor receipt differs")
+        self.actor_receipt=json.loads(json.dumps(actor_receipt))
+        super().__init__(starts,policy,seed,limit)
+        self.pending=np.zeros(len(self.starts),bool)
+
+    def _valid_starts(self,starts):
+        from mechanic_requirements import source
+        if any(not isinstance(s,SuccessorStart) for s in starts):
+            return False
+        groups=self.forbidden_lineages|{s.lineage for s in starts}
+        numeric=self.forbidden_seeds|{s.seed for s in starts}
+        if any(type(s.seed) is not int or s.seed<0 or type(s.lineage) is not str or not s.lineage
+               or s.lineage in self.forbidden_lineages or s.seed in self.forbidden_seeds
+               or type(s.deck) is not int or not 0<=s.deck<15 or type(s.raw_ante) is not int or not 0<=s.raw_ante<=8
+               for s in starts):
+            return False
+        for s in starts:
+            if s.start_kind=="fresh":
+                if s.raw_ante!=1 or s.source_script is not None or s.source_seed is not None:
+                    return False
+            elif s.start_kind=="replay":
+                if type(s.source_script) is not str or type(s.source_seed) is not int or s.source_seed<0:
+                    return False
+                group,part=source(s.source_script)
+                if part!="train" or group in groups or s.source_seed in numeric:
+                    return False
+                groups.add(group)
+                numeric.add(s.source_seed)
+            else:
+                return False
+        return True
+
+    def observe(self,policy,lanes,inputs,action,picks,old_logp,value):
+        from successor_actor import WIDTH, Packet, decision_disposition
+        lanes=np.asarray(lanes)
+        n=len(lanes)
+        if (lanes.shape!=(n,) or not np.issubdtype(lanes.dtype,np.integer) or (lanes<0).any()
+                or (lanes>=len(self.starts)).any() or self.pending[lanes].any() or len(inputs)!=16
+                or action.shape!=(n,) or action.dtype!=np.int32 or picks.shape!=(n,WIDTH) or picks.dtype!=np.int32
+                or np.asarray(old_logp).shape!=(n,) or not np.isfinite(old_logp).all() or (np.asarray(old_logp)>1e-6).any()
+                or np.asarray(value).shape!=(n,)):
+            raise ValueError("successor cohort exact ordered observation/pending transition differs")
+        obs,sel,mask,spec,hctx=inputs[:5]
+        if (obs.shape!=(n,8282) or sel.shape!=(n,44) or obs.dtype!=np.float32 or sel.dtype!=np.float32
+                or not np.isfinite(obs).all() or not np.isfinite(sel).all()):
+            raise ValueError("successor cohort exact public observation differs")
+        packet=Packet(*inputs[5:]).validate()
+        decision_disposition(mask,spec,hctx,packet.zone_counts,action,picks)
+        super().observe(policy,lanes,inputs,action,picks,old_logp,value)
+        self.pending[lanes]=True
+
+    def finish(self,*args,**kwargs):
+        raise ValueError("successor cohort requires strict actual native transition flags")
+
+    def transition(self,info,active,*,approximate):
+        from own_terminal_teacher import require_no_dead_end, successor_terminal_status
+        active=np.asarray(active)
+        if active.shape!=self.pending.shape or active.dtype!=np.uint8 or not np.array_equal(active,self.pending.astype(np.uint8)) or not active.any():
+            raise ValueError("successor cohort transition lacks exact pending observations")
+        done=successor_terminal_status(info,active)
+        require_no_dead_end(info,active)
+        flags=np.asarray(info.get("approximate_rng_order"))
+        approximate=np.asarray(approximate)
+        lanes=np.flatnonzero(active)
+        if (flags.shape!=active.shape or flags.dtype!=np.bool_ or approximate.shape!=(len(lanes),) or approximate.dtype!=np.bool_
+                or not np.array_equal(flags[lanes],approximate) or approximate.any()):
+            raise ValueError("successor cohort approximate RNG provenance unsupported for fit")
+        for lane,(won,_) in done:
+            super().finish(lane,terminated=True,truncated=False,won=won)
+        self.pending[:]=False
+
+    def pack(self):
+        if self.pending.any():
+            raise ValueError("successor cohort pending native transition")
+        result=super().pack()
+        result["start_kind"]=np.array([s.start_kind for s in self.starts])[result["episode"]]
+        return result
+
+
 def terminal_logits(model, readout):
     """Critic BCE cannot bypass an actor's clipped policy update via its encoder."""
     return model.terminal_win(readout.detach()).squeeze(-1)
@@ -171,19 +284,36 @@ def value_root_selected(root, probability, namespace="own-value-visit-v3"):
     return v < int(probability * (1 << 64))
 
 
-def value_cell_baseline(train_y, train_deck, train_ante, deck, ante, prior=16):
-    """Shrink deck×ante visit calibration from train roots ONLY; no held fitting."""
+def _value_cell_baseline(train_y,train_deck,train_ante,deck,ante,prior,min_ante):
     y, d, a, ed, ea = map(np.asarray, (train_y, train_deck, train_ante, deck, ante))
     if (y.ndim != 1 or not len(y) or d.shape != y.shape or a.shape != y.shape or ed.shape != ea.shape
         or not np.isin(y, [0, 1]).all() or prior <= 0
         or any(np.any(x < 0) or np.any(x >= 15) for x in (d, ed))
-        or any(np.any(x < 1) or np.any(x > 8) for x in (a, ea))):
+        or any(np.any(x < min_ante) or np.any(x > 8) for x in (a, ea))):
         raise ValueError("invalid train-only value calibration strata")
-    n, wins = np.zeros((15, 8)), np.zeros((15, 8))
-    np.add.at(n, (d, a - 1), 1)
-    np.add.at(wins, (d, a - 1), y)
-    pooled = (y.sum() + 0.5) / (len(y) + 1)
-    return ((wins + prior * pooled) / (n + prior))[ed, ea - 1]
+    n,wins=np.zeros((15,9-min_ante)),np.zeros((15,9-min_ante))
+    np.add.at(n,(d,a-min_ante),1)
+    np.add.at(wins,(d,a-min_ante),y)
+    pooled=(y.sum()+0.5)/(len(y)+1)
+    return ((wins+prior*pooled)/(n+prior))[ed,ea-min_ante]
+
+
+def value_cell_baseline(train_y,train_deck,train_ante,deck,ante,prior=16):
+    """Historical offline 1..8 value calibration, unchanged."""
+    return _value_cell_baseline(train_y,train_deck,train_ante,deck,ante,prior,1)
+
+
+def successor_value_cell_baseline(train_y,train_deck,train_ante,deck,ante,*,train_groups,held_groups,prior=16):
+    """Train-only canonical visit calibration, raw Ante0 distinct if observed."""
+    from mechanic_requirements import source
+    y=np.asarray(train_y)
+    d,a,ed,ea=map(np.asarray,(train_deck,train_ante,deck,ante))
+    if (len(train_groups)!=len(y) or len(held_groups)!=len(ed) or set(train_groups)&set(held_groups)
+            or any(type(g) is not str or source("seed "+g)!=(g,"train") for g in train_groups)
+            or any(type(g) is not str or source("seed "+g)[0]!=g or source("seed "+g)[1] not in ("val","test") for g in held_groups)
+            or any(not np.issubdtype(x.dtype,np.integer) for x in (d,a,ed,ea))):
+        raise ValueError("successor value canonical source split/strata differ")
+    return _value_cell_baseline(y,d,a,ed,ea,prior,0)
 
 
 def held_value_deltas(pred, baseline, target, deck, ante, groups):

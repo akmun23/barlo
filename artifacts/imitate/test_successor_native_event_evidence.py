@@ -242,7 +242,8 @@ def test_plain_conditional_event_actual_score(joker,effect,faces,left,right,repe
 def test_immediate_capacity_actual_acquisition(item,effect,dh,dd):
     from test_successor_economy_modifiers import shop
 
-    g=shop()
+    # Enough cash that the price costs no interest: capacity is the only effect.
+    g=shop(dollars=40)
     template=sim.Game('CAPACITY','b_red',8)
     inject_jokers(template,(item,))
     offer=json.loads(template.state_json())['jokers'][0]

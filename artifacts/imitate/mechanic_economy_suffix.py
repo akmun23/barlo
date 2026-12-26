@@ -292,7 +292,8 @@ def measure(root, arms, hold_steps, sold_steps, actor_receipt_sha, *, world):
             raise UnavailableEvent("income Joker changed scoring/debuff")
         kind = "income"
         if item == "j_to_the_moon":
-            if hp[41] != sp[41] + 1:
+            # Green Deck earns no interest, so there the Joker adds none.
+            if hp[41] != sp[41] + (_BACKS[int(o[38]) - 1] != "b_green"):
                 raise UnavailableEvent("interest multiplier not isolated")
         elif item == "j_rocket":
             expected = float(row[22] + 2 * o[18])

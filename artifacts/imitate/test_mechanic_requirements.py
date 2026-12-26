@@ -263,7 +263,7 @@ def test_played_and_held_order_require_public_relevant_effect():
         counts=[8,1,0,0,0,0,0,0,0],specs=[("REORDER_HAND",(8,8,255))])
     arms=[(root["action"],tuple(range(8))),(root["action"],tuple(reversed(range(8))))]
     assert not any(p.evidence.mechanic=="held_order" for p in derive_comparisons(root,obs,*arrays,arms))
-    packet=SimpleNamespace(order_valid=np.ones((1,1),bool),order_selector=np.array([[HAND_SELECTOR]]),order_masks=np.array([[3]]),
+    packet=SimpleNamespace(history=arrays[-1][None],order_valid=np.ones((1,1),bool),order_selector=np.array([[HAND_SELECTOR]]),order_masks=np.array([[3]]),
                            order_features=np.ones((1,1,6),np.float32),order_picks=np.array([[list(reversed(range(8)))+[-1]*(WIDTH-8)]]))
     assert any(p.evidence.mechanic=="held_order" and p.evidence.item=="j_raised_fist" for p in derive_comparisons(root,obs,*arrays,arms,packet=packet))
 

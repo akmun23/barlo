@@ -1001,12 +1001,13 @@ def clean_episodes(manifest, source, journal):
                         raise ValueError("coverage-v3 pack visit history differs")
             if v3:
                 config=None
-                if manifest["meta"].get("policy_kind")=="native-bootstrap-v1":
-                    from successor_bootstrap_teacher import Config
-                    if ep.get("approximate_rng_order") is not False:
-                        raise ValueError("bootstrap source lacks exact fresh RNG-order evidence")
-                    config=Config(**manifest["meta"]["policy_receipt"]["configuration"])
-                v3_replay_episode(replay, ep,bootstrap_config=config)
+                kind=manifest["meta"].get("policy_kind")
+                if kind is not None:
+                    from successor_bootstrap_receipt import SOURCE_SCHEMAS, policy_module
+                    if kind not in SOURCE_SCHEMAS or manifest["meta"]["schema"]!=SOURCE_SCHEMAS[kind] or ep.get("approximate_rng_order") is not False:
+                        raise ValueError("bootstrap source lacks exact policy/RNG-order evidence")
+                    config=policy_module(kind).Config(**manifest["meta"]["policy_receipt"]["configuration"])
+                v3_replay_episode(replay, ep,bootstrap_config=config,bootstrap_kind=kind)
             yield ep
     if len(groups) != manifest["source_groups"] or (v3 and role_groups != manifest["role_groups"]):
         raise ValueError("clean export incomplete or duplicate canonical lineage/role")
@@ -1624,7 +1625,7 @@ def bootstrap_qualification_smoke(receipt_path,policy_path,slots):
     from harvest_coverage import BalatroVecEnv, mh
     with contextlib.closing(BalatroVecEnv(1,threads=1,**exact_options({**mh.options(),"record":True}))) as env:
         for ep in episodes:
-            v3_replay_episode(env,ep,bootstrap_config=config)
+            v3_replay_episode(env,ep,bootstrap_config=config,bootstrap_kind=KIND)
     print(json.dumps(dict(smoke_sources=[dict(seed=e["seed"],deck=e["deck"],steps=e["native_steps"],roots=len(e["roots"])) for e in episodes])),flush=True)
     selected=None
     for ep in episodes:
