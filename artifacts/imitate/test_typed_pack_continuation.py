@@ -176,3 +176,25 @@ def test_retired_source_rejected_before_historical_labels(tmp_path, monkeypatch)
     monkeypatch.setattr(typed, "original_tasks", lambda: pytest.fail("must not read retired labels"))
     with pytest.raises(RuntimeError, match="Historical typed source retired"):
         typed.run_targets("corrected-wheel")
+
+
+def test_raw_common_world_covariance_and_partial_mask():
+    from typed_pack_continuation import paired_effects
+
+    ids = list(range(24))
+    a = [[1, 4, 3, *([2] * 12)]] * 24
+    b = [[1, 4, 3, *([2 + k] * 12)] for k in range(24)]
+    base = dict(world_ids=ids, source_hidden_parity=True, samples=a)
+    alternative = dict(world_ids=ids, source_hidden_parity=True, samples=b)
+    out = paired_effects(base, alternative)
+    assert out["complete"] and not out["exact_equal"] and out["common_valid"] == 24
+    np.testing.assert_allclose(out["mean_delta"][12:24], 11.5)
+    cov = np.zeros((36, 36))
+    cov[np.triu_indices(36)] = out["covariance_upper"]
+    assert cov[12, 12] == pytest.approx(np.var(np.arange(24), ddof=1))
+    assert out["conditional_counts"] == [24] * 12
+    assert paired_effects(base, base)["exact_equal"]
+    partial = dict(alternative, samples=[[0] * 15, *b[1:]])
+    assert paired_effects(base, partial) == {"complete": False, "common_valid": 23}
+    with pytest.raises(ValueError, match="world IDs"):
+        paired_effects(base, dict(alternative, world_ids=ids[::-1]))

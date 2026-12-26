@@ -21,7 +21,7 @@ import torch
 from antezero_agent.env import ACTIONS, DECKS
 from blind_ranker import BlindRanker
 from computed import load_policy
-from label_journal import PAUSE, Journal, encode, sha, task_hash
+from label_journal import Journal, encode, sha, task_hash
 from own_terminal_teacher import BASE, MODEL, Native, worlds
 from train_blind_preferences import macro
 
@@ -222,7 +222,7 @@ def continue_batch(native, model, ranker, tasks, refs, max_decisions=64):
     return result
 
 
-def panels(native, model, ranker, entries, indices, count=WORLD_COUNT):
+def panels(native, model, ranker, entries, indices, count=WORLD_COUNT, stage=STAGE):
     """Small CPU-only panel; checks identical traces and raw targets after source redeal."""
     if len(entries) != len(indices) or len(set(indices)) != len(indices) or not 1 <= count <= 99:
         raise ValueError("explicit distinct immutable plan indices and bounded world count required")
@@ -233,7 +233,7 @@ def panels(native, model, ranker, entries, indices, count=WORLD_COUNT):
         (i, macro(*a), w)
         for i, entry in enumerate(entries)
         for a in entry["actions"]
-        for w in worlds(indices[i], STAGE, count)
+        for w in worlds(indices[i], stage, count)
     ]
 
     def run():
@@ -257,7 +257,7 @@ def panels(native, model, ranker, entries, indices, count=WORLD_COUNT):
     for i, entry in enumerate(entries):
         for a in entry["actions"]:
             a = macro(*a)
-            ids = worlds(indices[i], STAGE, count)
+            ids = worlds(indices[i], stage, count)
             values = [first[i, a, w] for w in ids]
             aggregate = aggregate_current([v["sample"] for v in values])
             out.append(
@@ -366,11 +366,58 @@ def memory_available():
     )
 
 
-def validate_record(i, result, entry, old):
+def paired_effects(base, alternative):
+    """Retain common-world raw differences and compact sample covariance.
+
+    Columns: [availability12, unconditional ratio12, one-hand clear12].
+    Conditional log-score means use worlds where both types are available;
+    full 24-world validity is mandatory for a trainable paired comparison.
+    """
+    if base["world_ids"] != alternative["world_ids"]:
+        raise ValueError("paired typed world IDs differ")
+    if not base["source_hidden_parity"] or not alternative["source_hidden_parity"]:
+        return dict(complete=False, common_valid=0)
+    a, b = np.asarray(base["samples"], np.float64), np.asarray(alternative["samples"], np.float64)
+    valid = (a[:, 0] == 1) & (b[:, 0] == 1)
+    if len(valid) != WORLD_COUNT or not valid.all():
+        return dict(complete=False, common_valid=int(valid.sum()))
+
+    def terms(x):
+        return np.concatenate((x >= 0, np.maximum(x, 0), x >= 1), axis=1).astype(np.float64)
+
+    x, y = a[:, 3:], b[:, 3:]
+    delta = terms(y) - terms(x)
+    with np.errstate(over="ignore", invalid="ignore"):
+        mean = delta.mean(axis=0)
+        center = delta - mean
+        cov = center.T @ center / (WORLD_COUNT - 1)
+    if not np.isfinite(mean).all() or not np.isfinite(cov).all():
+        covariance = None
+        mean_delta = [float(v) if np.isfinite(v) else None for v in mean]
+    else:
+        covariance = cov[np.triu_indices(36)].tolist()
+        mean_delta = mean.tolist()
+    both = (x >= 0) & (y >= 0)
+    conditional = np.log1p(np.maximum(y, 0)) - np.log1p(np.maximum(x, 0))
+    conditional_counts = both.sum(axis=0).tolist()
+    conditional_means = [float(conditional[both[:, j], j].mean()) if conditional_counts[j] else None for j in range(12)]
+    return dict(
+        complete=True,
+        common_valid=WORLD_COUNT,
+        exact_equal=bool(np.array_equal(a, b)),
+        mean_delta=mean_delta,
+        covariance_upper=covariance,
+        covariance_status="exact" if covariance is not None else "overflow_raw_retained",
+        conditional_counts=conditional_counts,
+        conditional_log_mean=conditional_means,
+    )
+
+
+def validate_record(i, result, entry, old=None, stage=STAGE):
     if [macro(*r["action"]) for r in result] != [macro(*a) for a in entry["actions"]]:
         raise ValueError("V14 candidate ordering changed")
     root, evidence = entry["root"], entry["evidence"]
-    for r, prev in zip(result, old, strict=True):
+    for r, prev in zip(result, old if old is not None else [None] * len(result), strict=True):
         if (
             r["root_index"] != i
             or r["fingerprint"] != root["fingerprint"]
@@ -378,8 +425,9 @@ def validate_record(i, result, entry, old):
             or r["deck"] != root["deck"]
             or r["source_group"] != evidence["source_group"]
             or r["split"] != evidence["split"]
-            or r["world_ids"] != worlds(i, STAGE, WORLD_COUNT)
-            or r["old_valid_fraction"] != prev["values"][0]
+            or r["world_ids"] != worlds(i, stage, WORLD_COUNT)
+            or (prev is not None and r["old_valid_fraction"] != prev["values"][0])
+            or ("focus" in evidence and r.get("focus") != evidence["focus"])
         ):
             raise ValueError("V14 resume identity changed")
         if r["source_hidden_parity"]:
@@ -398,18 +446,45 @@ def validate_record(i, result, entry, old):
                 raise ValueError("V14 status differs from validity")
         elif r["status"] != "source_parity_invalid" or r["values"] is not None:
             raise ValueError("invalid source parity received a typed target")
+    if stage != STAGE:
+        for r in result[1:]:
+            if r.get("paired_reference") != result[0]["action"] or r.get("paired_summary") != paired_effects(
+                result[0], r
+            ):
+                raise ValueError("stored common-world paired summary differs from raw evidence")
 
 
 def coverage(done):
-    status, by_split, recovered = collections.Counter(), collections.defaultdict(collections.Counter), 0
+    status, by_split, by_focus = (
+        collections.Counter(),
+        collections.defaultdict(collections.Counter),
+        collections.defaultdict(collections.Counter),
+    )
+    complete, incomplete, reasons, pairs = 0, 0, collections.Counter(), collections.Counter()
     for rr in done.values():
+        if all(r["status"] == "valid" for r in rr):
+            complete += 1
+        else:
+            incomplete += 1
         for r in rr:
             s = r["status"]
             status[s] += 1
             by_split[r["split"]][s] += 1
-            if s == "valid" and r["old_valid_fraction"] == 0:
-                recovered += 1
-    return dict(completed_roots=len(done), status=status, split_coverage=by_split, recovered_zero_world_arms=recovered)
+            by_focus[r.get("focus", "unknown")][s] += 1
+            reasons.update(r.get("reasons", {}))
+            if "paired_summary" in r:
+                p = r["paired_summary"]
+                pairs["incomplete" if not p["complete"] else "exact_equal" if p["exact_equal"] else "different"] += 1
+    return dict(
+        completed_roots=len(done),
+        complete_paired_roots=complete,
+        incomplete_paired_roots=incomplete,
+        status=status,
+        split_coverage=by_split,
+        focus_coverage=by_focus,
+        world_status=reasons,
+        paired_alternatives=pairs,
+    )
 
 
 def checkpoint(path, identity):
@@ -418,40 +493,35 @@ def checkpoint(path, identity):
         with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
             if [m for (m,) in db.execute("select metadata from runs")] != [meta]:
                 raise ValueError("V14 DB manifest mismatch")
-    return Journal(path, SCHEMA, meta)
+    return Journal(path, identity.get("schema", SCHEMA), meta)
 
 
-def run_targets(qualified_wheel_sha, max_roots=None):
-    if len(os.sched_getaffinity(0)) != 1:
-        raise RuntimeError("V14 target generation needs one CPU affinity")
-    torch.set_num_threads(1)
-    torch.set_float32_matmul_precision("highest")
-    if (
-        json.loads(PLAN.read_text()).get("wheel_sha")
-        == "9f66efff043f38844f8f8c009b3bce8c9e888c8df2abdd65be89510eeaa3ebfe"
-    ):
+def run_targets(qualified_wheel_sha, max_roots=None, fresh=False):
+    if not fresh:
         raise RuntimeError(
             "Historical typed source retired after voucher visibility correction; use newly harvested public roots"
         )
-    manifest, old, tasks, identity = original_tasks()
-    # Deliberately refuse the pre-visibility-fix research wheel even if a
-    # caller passes its hash. An independently qualified corrected wheel must
-    # be selected explicitly before this creates any target journal.
-    if (
-        qualified_wheel_sha != identity["target_native"]
-        or qualified_wheel_sha == "dd83c004e18721dcc02071effac71d6d00ed45e8073070582f902f2934a5fb01"
-    ):
-        raise RuntimeError("V14 regrade requires the qualified corrected visibility wheel")
-    if TARGET_DB.resolve() == SOURCE_DB.resolve():
-        raise RuntimeError("V14 output must not overwrite V13")
-    if memory_available() < MIN_RAM_KIB or PAUSE.exists():
-        print(encode(dict(paused=True, reason="insufficient RAM or requested pause")), flush=True)
+    if len(os.sched_getaffinity(0)) != 1:
+        raise RuntimeError("Fresh typed target generation needs one CPU affinity")
+    torch.set_num_threads(1)
+    torch.set_float32_matmul_precision("highest")
+    import typed_clean_plan as clean
+
+    manifest, tasks, identity = clean.fresh_tasks()
+    identity.update(continuation_sha=sha(Path(__file__)), nomination_sha=sha(Path(clean.__file__)))
+    if qualified_wheel_sha != clean.TARGET_NATIVE or identity["target_native"] != clean.TARGET_NATIVE:
+        raise RuntimeError("Fresh paired targets require exact qualified combined wheel")
+    if clean.DB.resolve() in (SOURCE_DB.resolve(), TARGET_DB.resolve()):
+        raise RuntimeError("Fresh typed targets must not overwrite V13/V14")
+    pause = BASE / "pause_typed_clean_v15"
+    if memory_available() < MIN_RAM_KIB or pause.exists():
+        print(encode(dict(paused=True, reason="insufficient RAM or requested fresh typed pause")), flush=True)
         return
-    j = checkpoint(TARGET_DB, identity)
+    j = checkpoint(clean.DB, identity)
     try:
         done = j.load(tasks)
         for i, rr in done.items():
-            validate_record(i, rr, manifest["roots"][i], old[i])
+            validate_record(i, rr, manifest["roots"][i], stage=clean.STAGE)
         pending = [i for i in tasks if i not in done]
         if max_roots is not None:
             pending = pending[:max_roots]
@@ -468,13 +538,13 @@ def run_targets(qualified_wheel_sha, max_roots=None):
                     model.eval_fp32 = True
                     model.eval()
                     ranker = BlindRanker(str(RANKER))
-                return panels(native, model, ranker, entries, indices, WORLD_COUNT)
+                return panels(native, model, ranker, entries, indices, WORLD_COUNT, stage=clean.STAGE)
             finally:
                 native.close()
 
         for start in range(0, len(pending), 4):
             mem = memory_available()
-            if mem < MIN_RAM_KIB or PAUSE.exists():
+            if mem < MIN_RAM_KIB or pause.exists():
                 print(encode(dict(paused=True, mem_kib=mem, **coverage(done))), flush=True)
                 return
             ids = pending[start : start + 4]
@@ -485,7 +555,7 @@ def run_targets(qualified_wheel_sha, max_roots=None):
                 # failed source comparison into a trainable zero target.
                 rows = []
                 for i in ids:
-                    if memory_available() < MIN_RAM_KIB or PAUSE.exists():
+                    if memory_available() < MIN_RAM_KIB or pause.exists():
                         print(encode(dict(paused=True, **coverage(done))), flush=True)
                         return
                     try:
@@ -499,7 +569,7 @@ def run_targets(qualified_wheel_sha, max_roots=None):
                                 seed=e["root"]["seed"],
                                 fingerprint=e["root"]["fingerprint"],
                                 action=macro(*a),
-                                world_ids=worlds(i, STAGE, WORLD_COUNT),
+                                world_ids=worlds(i, clean.STAGE, WORLD_COUNT),
                                 values=None,
                                 source_hidden_parity=False,
                                 status="source_parity_invalid",
@@ -512,18 +582,20 @@ def run_targets(qualified_wheel_sha, max_roots=None):
                 by_root[r["root_index"]].append(r)
             for i in ids:
                 entry = manifest["roots"][i]
-                for r, prev in zip(by_root[i], old[i], strict=True):
+                for r in by_root[i]:
                     r.update(
                         source_group=entry["evidence"]["source_group"],
                         split=entry["evidence"]["split"],
-                        old_valid_fraction=prev["values"][0],
+                        focus=entry["evidence"]["focus"],
                     )
-                validate_record(i, by_root[i], entry, old[i])
+                for r in by_root[i][1:]:
+                    r.update(paired_reference=by_root[i][0]["action"], paired_summary=paired_effects(by_root[i][0], r))
+                validate_record(i, by_root[i], entry, stage=clean.STAGE)
                 j.write([i], {i: by_root[i]})
                 done[i] = by_root[i]
             print(encode(coverage(done)), flush=True)
-        if sha(SOURCE_DB) != identity["original_db_sha"]:
-            raise RuntimeError("original DB changed during V14 run")
+        if sha(clean.AUX) != identity["aux_sha"]:
+            raise RuntimeError("fresh immutable plan changed during typed run")
     finally:
         j.close()
 
@@ -538,7 +610,8 @@ if __name__ == "__main__":
         required=True,
         help="exact corrected simulator native binary SHA after visibility qualification",
     )
+    p.add_argument("--fresh", action="store_true", help="execute only the fresh corrected typed auxiliary plan")
     args = p.parse_args()
     if args.max_roots is not None and args.max_roots < 1:
         p.error("positive root limit required")
-    run_targets(args.qualified_wheel_sha, args.max_roots)
+    run_targets(args.qualified_wheel_sha, args.max_roots, args.fresh)
