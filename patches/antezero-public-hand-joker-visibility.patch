@@ -1,0 +1,83 @@
+diff --git a/sim/src/joker_belief.rs b/sim/src/joker_belief.rs
+--- a/sim/src/joker_belief.rs
++++ b/sim/src/joker_belief.rs
+@@ -302,6 +302,40 @@
+ 	}
+ }
+ 
++/// A hand-changing joker is available only when supported by public evidence.
++pub fn public_joker_active(g: &Game, joker: Joker) -> Option<bool> {
++	let cards = &g.areas.jokers;
++	if !cards.iter().any(|c| c.core.face_down) { return Some(g.areas.has_joker(joker)); }
++	if cards.iter().any(|c| !c.core.face_down && c.is_active_joker(joker)) { return Some(true); }
++	let active = |pool: &[Card]| pool.iter().any(|c| c.is_active_joker(joker));
++	match &g.joker_belief {
++		JokerBelief::Tracked { posterior, places } if posterior.fits(places, cards) => {
++			// The observed unordered inventory remains known through non-destructive
++			// actions, even when the posterior samples possible scoring outcomes.
++			if posterior.history.iter().all(|e| !e.picks && e.slots.len() == posterior.prior.row.len()) {
++				return Some(posterior.prior.cards.iter().any(|pool| active(pool)));
++			}
++			// Initially enumerated orders are exhaustive only through deterministic
++			// evidence: chance branches are sampled and can also be thinned.
++			if posterior.listed && posterior.history.iter().all(|e| e.worlds.is_none()) {
++				let mut possible = posterior.rows.iter().filter(|row| row.weight > 0.0)
++					.map(|row| places.iter().any(|&p| row.cards[p].is_active_joker(joker)));
++				let first = possible.next()?;
++				return possible.all(|value| value == first).then_some(first);
++			}
++			None
++		}
++		JokerBelief::Untracked | JokerBelief::Lost { pool: None, .. } => {
++			// Loaded states use a documented known unordered inventory prior.
++			Some(g.areas.has_joker(joker))
++		}
++		_ => {
++			let pool = g.joker_belief.pool(cards)?;
++			if !active(&pool) { Some(false) } else { None }
++		}
++	}
++}
++
+ /// See [`Game::joker_posterior`].
+ pub(crate) fn posterior(g: &Game) -> JokerPosterior {
+ 	let jokers = &g.areas.jokers;
+diff --git a/sim/src/balatro/hand_eval.rs b/sim/src/balatro/hand_eval.rs
+--- a/sim/src/balatro/hand_eval.rs
++++ b/sim/src/balatro/hand_eval.rs
+@@ -325,7 +325,13 @@
+ 		rank: [-1; MAX_HAND],
+ 		suit: [0; MAX_HAND],
+ 		forced: 0,
+-		jokers: HandJokers::of(&g.areas),
++		jokers: if hide {
++			// Only known modifiers expand declarations. Generic PLAY stays legal.
++			HandJokers {
++				four_fingers: crate::joker_belief::public_joker_active(g, Joker::FourFingers).unwrap_or(false),
++				shortcut: crate::joker_belief::public_joker_active(g, Joker::Shortcut).unwrap_or(false),
++			}
++		} else { HandJokers::of(&g.areas) },
+ 		lo: 1,
+ 		hi: 5,
+ 		rank_counts: [[0; 13]; 5],
+diff --git a/sim/py/src/balatro/vec_env.rs b/sim/py/src/balatro/vec_env.rs
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -153,12 +153,14 @@
+ 	let (held, more) = Suit::ALL.iter().map(|&s| (seen().filter(|c| of(c, s)).count(), unseen().filter(|c| of(c, s)).count()))
+ 		.max().unwrap_or((0, 0));
+ 	let ranks = seen().filter(|c| c.enhancement != Enhancement::Stone).fold(0u32, |m, c| m | 1 << (c.rank as u32));
+-	let need = if flags.four_fingers { 4 } else { 5 };
+-	let ready = straight(ranks, need, flags.shortcut);
+ 	out[14] = held as f32 / 5.0;
+ 	out[15] = more as f32 / left;
++	let Some(four_fingers) = sim::joker_belief::public_joker_active(g, sim::data::Joker::FourFingers) else { return; };
++	let Some(shortcut) = sim::joker_belief::public_joker_active(g, sim::data::Joker::Shortcut) else { return; };
++	let need = if four_fingers { 4 } else { 5 };
++	let ready = straight(ranks, need, shortcut);
+ 	out[16] = if ready { 0.0 } else {
+-		unseen().filter(|c| c.enhancement != Enhancement::Stone && straight(ranks | 1 << (c.rank as u32), need, flags.shortcut)).count() as f32 / left
++		unseen().filter(|c| c.enhancement != Enhancement::Stone && straight(ranks | 1 << (c.rank as u32), need, shortcut)).count() as f32 / left
+ 	};
+ 	out[17] = f32::from(u8::from(ready));
+ }

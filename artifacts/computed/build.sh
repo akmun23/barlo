@@ -29,15 +29,15 @@ git -C "$BASE" archive "$PIN" | tar -xf - -C "$WORK"
 (cd "$WORK" && git apply "$PATCH")
 (cd "$WORK" && git apply "$ROOT/patches/antezero-research-redeal-test.patch")
 case "$VERSION" in
-    v6-budget|v7-mechanics|v8-tags|v8-voucher-public|v15-typed-voucher-public|v16-direct-scoring) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
+    v6-budget|v7-mechanics|v8-tags|v8-voucher-public|v15-typed-voucher-public|v16-direct-scoring|v18-public-hand-joker) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
 esac
-if [[ "$VERSION" == v7-mechanics || "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring ]]; then
+if [[ "$VERSION" == v7-mechanics || "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring || "$VERSION" == v18-public-hand-joker ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-debuffed-card-features.patch")
 fi
-if [[ "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring ]]; then
+if [[ "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring || "$VERSION" == v18-public-hand-joker ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-public-tag-context-v8.patch")
 fi
-if [[ "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring ]]; then
+if [[ "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public || "$VERSION" == v16-direct-scoring || "$VERSION" == v18-public-hand-joker ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-public-voucher-visibility.patch")
     (cd "$WORK" && git apply "$ROOT/patches/antezero-voucher-redeal-research.patch")
 fi
@@ -45,8 +45,11 @@ if [[ "$VERSION" == v15-typed-voucher-public ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-typed-capacity-v8.patch")
     (cd "$WORK" && git apply "$ROOT/patches/antezero-typed-current-v13.patch")
 fi
-if [[ "$VERSION" == v16-direct-scoring ]]; then
+if [[ "$VERSION" == v16-direct-scoring || "$VERSION" == v18-public-hand-joker ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-direct-scoring-v16.patch")
+fi
+if [[ "$VERSION" == v18-public-hand-joker ]]; then
+    (cd "$WORK" && git apply "$ROOT/patches/antezero-public-hand-joker-visibility.patch")
 fi
 cargo test --manifest-path "$WORK/sim/Cargo.toml" -- --test-threads="$CARGO_BUILD_JOBS"
 cargo test --manifest-path "$WORK/sim/oracle/Cargo.toml" -- --test-threads="$CARGO_BUILD_JOBS"
