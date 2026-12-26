@@ -365,3 +365,46 @@ def test_successor_cli_fails_before_reads_and_legacy_refuses_v3(monkeypatch, tmp
     (tmp_path / f'{stem}.plan.json').write_text('{"coverage_version":3}')
     with pytest.raises(ValueError, match='exact successor journal route'):
         teacher.prepared_plan(stem, SimpleNamespace(slots=1, discovery=8, confirm=24))
+
+
+def test_purchase_does_not_qualify_unobserved_engine_or_rare_effect():
+    from mechanic_evidence import derive_comparisons
+    from successor_actor import CANONICAL_ACTIONS as A
+
+    for item in ('j_perkeo', 'j_invisible', 'j_constellation'):
+        names=['BUY_0','END_SHOP']
+        root,obs,*arrays=_comparison_fixture('shop',names,('BUY_0',()),
+                                             cards=[('shop',0,item,0,0)],counts=[0,0,0,1,0,0,0,0,0])
+        pairs=derive_comparisons(root,obs,*arrays,[(A.index(name),()) for name in names])
+        assert {p.evidence.mechanic for p in pairs}=={'purchase_preserve'}
+
+
+def test_structural_event_join_exact_pairs_and_gate_only():
+    from dataclasses import replace
+
+    from mechanic_event_evidence import NativeEvents, event_world
+    from mechanic_evidence import _join_verified, _root_key, derive_comparisons
+    from successor_journal import _collect_verified_mechanics, prepare_successor_mechanics
+
+    root,obs,*arrays=_comparison_fixture('hand',['USE_CONS_0'],('USE_CONS_0',(0,1)),
+        cards=[('consumables',0,'c_death',0,0),('hand',0,'c_base',2,1),('hand',1,'c_base',3,2)],
+        counts=[2,0,1,0,0,0,0,0,0],specs=[('USE_CONS_0',(2,2,3))])
+    arms=((root['action'],(0,1)),(root['action'],(1,0)))
+    structural=derive_comparisons(root,obs,*arrays,arms)
+    observed=replace(structural[0],first=arms[1],second=arms[0],
+                     evidence=replace(structural[0].evidence,targets=(arms[1][1],arms[0][1])))
+    event=NativeEvents((observed,),(),event_world(root)[1],_root_key(root),'a'*64,
+                       ((arms[0],'b'*64),(arms[1],'c'*64)))
+    # Pure join mechanics only; this deliberately cannot qualify native data.
+    merged=_join_verified(root,arms,structural,event)
+    assert len(merged.comparisons)==1 and merged.comparisons[0].first==arms[1]
+    assert merged.comparisons[0].evidence.stage==m.Stage.NATIVE_QUALIFIED
+    for broken in (replace(event,world='successor-public-event-v1:0'),
+                   replace(event,step_bindings=event.step_bindings[:1]),
+                   replace(event,comparisons=(replace(observed,first=(arms[0][0],(0,))),))):
+        with pytest.raises(ValueError):
+            _join_verified(root,arms,structural,broken)
+    with pytest.raises(ValueError,match='not qualified'):
+        _collect_verified_mechanics(None,None,None,None)
+    with pytest.raises(ValueError,match="not qualified"):
+        prepare_successor_mechanics(None,None,None,None,device="cpu")

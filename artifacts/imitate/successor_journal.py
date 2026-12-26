@@ -17,7 +17,7 @@ from hashlib import sha256
 from pathlib import Path
 
 from label_journal import Journal, encode, sha, task_hash
-from mechanic_evidence import derive_comparisons
+from mechanic_evidence import verified_comparisons
 from mechanic_requirements import Stage, source
 from own_terminal_teacher import worlds
 
@@ -54,7 +54,8 @@ def plan_arms(plan):
 def writer_source_digest():
     """Immutable implementation identity, not only model or task count."""
     here=Path(__file__).parent
-    names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py")
+    names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py",
+           "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_requirements.py")
     return digest([(name,sha(here/name)) for name in names])
 
 
@@ -223,14 +224,13 @@ def require_aggregate_mechanic_prelabel():
     raise ValueError("successor aggregate mechanic prelabel receipt not yet qualified")
 
 
-def bound_files(native,plan_path,report_path,journal_path,device):
-    """One exact source/native/model/path admission for writer and reader."""
+def _bound_source(native,plan_path,report_path,journal_path,device):
+    """Exact source/native/experimental identity, without terminal admission."""
     import antezero_sim as sim
     from harvest_coverage import require_v3_actor_contract
     from mechanic_terminal_teacher import BASE, clean_plan_source
     from own_terminal_teacher import SuccessorNative
     require_v3_actor_contract()
-    require_aggregate_mechanic_prelabel()
     if not isinstance(native,SuccessorNative):
         raise ValueError("successor journal requires qualified native generation")
     plan_path,report_path,journal_path=map(Path,(plan_path,report_path,journal_path))
@@ -245,6 +245,14 @@ def bound_files(native,plan_path,report_path,journal_path,device):
     if native.rows!=plan_arms(plan)[0]:
         raise ValueError("successor native rows differ from bound plan")
     return plan,identity,manifest,source_path,Path(report_path),Path(journal_path)
+
+
+def bound_files(native,plan_path,report_path,journal_path,device):
+    """Terminal grading/reader also require the independent aggregate proof."""
+    from harvest_coverage import require_v3_actor_contract
+    require_v3_actor_contract()
+    require_aggregate_mechanic_prelabel()
+    return _bound_source(native,plan_path,report_path,journal_path,device)
 
 
 def _check_generations(path,plan,identity):
@@ -307,12 +315,84 @@ def _grade_panel(native,model,plan,identity,path,phase,device):
         journal.close()
 
 
+def _collect_verified_mechanics(native,plan,identity,source_path):
+    """Re-derive exact source/ordered native mechanism evidence, no model load."""
+    from harvest_coverage import require_v3_actor_contract
+    from mechanic_terminal_teacher import v3_root_key
+    from own_terminal_teacher import SuccessorNative
+
+    require_v3_actor_contract()
+    if not isinstance(native,SuccessorNative) or digest(native.receipt)!=identity["actor_receipt_sha"]:
+        raise ValueError("successor mechanic actor receipt differs")
+    rows,arms=plan_arms(plan)
+    if rows!=native.rows or sha(source_path)!=identity["source_sha"]:
+        raise ValueError("successor mechanic source identity differs")
+    groups={source(r["script"])[0] for r in rows}
+    episodes={}
+    with gzip.open(source_path,"rt") as stream:
+        for line in stream:
+            ep=json.loads(line)
+            group=source(ep["final_script"])[0]
+            if group in groups:
+                if group in episodes:
+                    raise ValueError("successor duplicate mechanic source episode")
+                episodes[group]=ep
+    if set(episodes)!=groups or sha(source_path)!=identity["source_sha"]:
+        raise ValueError("successor source replay identities incomplete")
+    packets=[]
+    comparisons=[]
+    event_worlds=set()
+    reserved={w for i in range(len(rows)) for stage,n in zip(identity["stages"],(8,24),strict=True) for w in worlds(i,stage,n)}
+    def oriented(p):
+        return (p.identity,p.first,p.second,p.evidence.mechanic,p.evidence.item,p.evidence.contrast)
+
+    for i,root in enumerate(rows):
+        ep=episodes[source(root["script"])[0]]
+        if v3_root_key(root) not in {v3_root_key(q) for q in ep["roots"]}:
+            raise ValueError("successor mechanic root not in verified source")
+        result=verified_comparisons(native,i,arms[i],ep)
+        event=result.events
+        world=int(event.world.rsplit(":",1)[1])
+        if world in reserved or world in event_worlds or event.actor_receipt_sha!=identity["actor_receipt_sha"]:
+            raise ValueError("successor event and terminal generation identity overlap/differ")
+        event_worlds.add(world)
+        packets.append(dict(root=event.root_key,world=event.world,actor=event.actor_receipt_sha,
+                            structural=result.structural,event_pairs=tuple(oriented(p) for p in event.comparisons),
+                            bindings=event.step_bindings,shortages=event.unavailable,
+                            qualified=tuple(oriented(p) for p in result.comparisons)))
+        comparisons.append(result.comparisons)
+    if sha(source_path)!=identity["source_sha"] or writer_source_digest()!=identity["writer_sha"]:
+        raise ValueError("successor mechanic evidence source changed")
+    receipt=json.loads(encode(dict(schema="successor-mechanic-native-v1",generation=identity,
+                                   roots=packets,proof_sha=digest(packets))))
+    return receipt,tuple(comparisons)
+
+
+def _prepare_mechanics(native,plan,identity,source_path):
+    from mechanic_terminal_teacher import v3_plan_entries
+    entries=v3_plan_entries(native,identity["role"])
+    if encode(entries)!=encode(plan["roots"]):
+        raise ValueError("successor immutable native nominations differ")
+    return _collect_verified_mechanics(native,plan,identity,source_path)
+
+
+def prepare_successor_mechanics(native,plan_path,report_path,journal_path,*,device):
+    """Read-only prelabel proof before aggregate terminal admission.
+
+    Exact qualified actor/source identity remains mandatory. This does not
+    load a checkpoint, write a journal, run continuation, or train a model.
+    """
+    plan,identity,_,source_path,_,_=_bound_source(native,plan_path,report_path,journal_path,device)
+    receipt,_=_prepare_mechanics(native,plan,identity,source_path)
+    return receipt
+
+
 def grade_successor_plan(native,plan_path,report_path,journal_path,*,device):
     """Dormant strict actor-only writer, no historical clean journal path."""
     import antezero_sim as sim
     import torch
     from imitate import cool
-    from mechanic_terminal_teacher import atomic, v3_plan_entries, validate_v3_plan
+    from mechanic_terminal_teacher import atomic, validate_v3_plan
     from successor_actor import load_successor
     plan,identity,manifest,source_path,report_path,path=bound_files(native,plan_path,report_path,journal_path,device)
     with path.with_suffix(".lock").open("a") as lease:
@@ -320,9 +400,7 @@ def grade_successor_plan(native,plan_path,report_path,journal_path,*,device):
         _check_generations(path,plan,identity)
         if report_path.exists() and json.loads(report_path.read_bytes()).get("successor_receipt",{}).get("generation")!=identity:
             raise ValueError("successor existing terminal report generation differs")
-        entries=v3_plan_entries(native,identity["role"])
-        if encode(entries)!=encode(plan["roots"]):
-            raise ValueError("successor terminal immutable native nominations differ")
+        mechanic_receipt,_=_prepare_mechanics(native,plan,identity,source_path)
         if device=="cuda":
             cool()
         torch.set_num_threads(2)
@@ -340,6 +418,7 @@ def grade_successor_plan(native,plan_path,report_path,journal_path,*,device):
         with closing(sqlite3.connect(f"file:{path}?mode=ro",uri=True)) as db:
             db.execute("BEGIN")
             report=reconstruct_report(db,plan,identity)
+        report["mechanic_native_receipt"]=mechanic_receipt
         report["coverage_v3_receipt"]=validate_v3_plan(plan,manifest,report,raise_on_failure=False)
         if report_path.exists() and json.loads(report_path.read_bytes())!=report:
             raise ValueError("successor existing terminal report differs")
@@ -356,7 +435,7 @@ def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
     current production/fitting guards remain disabled until qualification.
     """
     import antezero_sim as sim
-    from mechanic_terminal_teacher import v3_root_key, validate_v3_plan
+    from mechanic_terminal_teacher import validate_v3_plan
     from own_unified_preferences import validate_successor
     from successor_actor import load_successor
     plan,identity,manifest,source_path,report_path,journal_path=bound_files(native,plan_path,report_path,journal_path,device)
@@ -371,6 +450,9 @@ def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
     gate=validate_v3_plan(plan,manifest,supplied)
     if supplied.get("coverage_v3_receipt")!=gate:
         raise ValueError("successor terminal coverage receipt differs")
+    mechanic_receipt,verified_pairs=_prepare_mechanics(native,plan,identity,source_path)
+    if supplied.get("mechanic_native_receipt")!=mechanic_receipt:
+        raise ValueError("successor mechanic native receipt differs")
     roots,pref,ties,controls=signed_rows(report,identity)
     # Load the exact bound own checkpoint, never trust a caller model object.
     model,_=load_successor(native.model_path,native.env.groups,sim,native.receipt,dev="cpu")
@@ -381,30 +463,9 @@ def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
     if (rr,pp,tt,cc)!=(roots,pref,ties,controls):
         raise ValueError("successor reader dropped/changed verified terminal evidence")
     suggested=reader_edge_weights(rr,pp)
-    # Source was independently replayed above; bind selected roots to the
-    # exact immutable exported episodes for real pack-origin evidence.
-    if sha(source_path)!=identity["source_sha"]:
-        raise ValueError("successor source changed during receiver verification")
-    groups={source(r["script"])[0] for r in roots}
-    episodes={}
-    with gzip.open(source_path,"rt") as stream:
-        for line in stream:
-            ep=json.loads(line)
-            group=source(ep["final_script"])[0]
-            if group in groups:
-                episodes[group]=ep
-    if set(episodes)!=groups or sha(source_path)!=identity["source_sha"]:
-        raise ValueError("successor source replay identities incomplete")
     edges={(i,tuple(sorted((a,b)))):w for i,a,b,w,*_ in pp}
     mechanic=[]
-    _,all_arms=plan_arms(plan)
-    obs,_,mask,spec,hctx=data.native_inputs
-    for i,root in enumerate(roots):
-        ep=episodes[source(root["script"])[0]]
-        if v3_root_key(root) not in {v3_root_key(q) for q in ep["roots"]}:
-            raise ValueError("successor mechanic root not in verified source")
-        packet=data.packet
-        pairs=derive_comparisons(root,obs[i],mask[i],spec[i],hctx[i],packet.zone_counts[i],packet.history[i],all_arms[i],episode=ep,packet=packet,packet_row=i)
+    for i,pairs in enumerate(verified_pairs):
         for p in pairs:
             key=i,tuple(sorted((p.first,p.second)))
             if key not in edges:
@@ -415,5 +476,6 @@ def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
             mechanic.append(replace(p,evidence=replace(p.evidence,stage=stage)))
     proof=dict(generation=identity,terminal_panels=report["successor_receipt"],report_sha=sha(report_path),
                reader_edges_sha=digest(pp),suggested_train_edges_sha=digest(sorted(suggested.items())),learner_weight_receipt=None,
+               mechanic_native_receipt_sha=digest(mechanic_receipt),
                mechanic_pairs_sha=digest([(p.identity,int(p.evidence.stage),p.evidence.weight) for p in mechanic]))
     return SuccessorReaderReceipt(model,reader,suggested,tuple(mechanic),proof)

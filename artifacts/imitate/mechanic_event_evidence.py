@@ -435,6 +435,7 @@ class NativeEvents:
     world: str
     root_key: str
     actor_receipt_sha: str
+    step_bindings: tuple[tuple[tuple[int, tuple[int, ...]], str], ...]
     purpose: str = "diagnostic-only; no terminal labels or learner weights"
 
 
@@ -448,12 +449,20 @@ def checked_native_events(native, root_index, arms, episode):
     from mechanic_evidence import verify_native_source
 
     root = verify_native_source(native, root_index, episode)
+    return _checked_native_events(native, root_index, arms, root)
+
+
+def event_world(root):
+    seed = int.from_bytes(sha256(("successor-public-event-v1:" + _root_key(root)).encode()).digest()[:8], "little")
+    return seed, f"successor-public-event-v1:{seed}"
+
+
+def _checked_native_events(native, root_index, arms, root):
     arms = tuple(arms)
     if len(arms) < 2 or len(set(arms)) != len(arms) or arms[0] != (root["action"], tuple(root["picks"])):
         raise ValueError("event capture missing exact incumbent/arm identity")
     # Separate deterministic domain; not a discovery/confirmation task key.
-    seed = int.from_bytes(sha256(("successor-public-event-v1:" + _root_key(root)).encode()).digest()[:8], "little")
-    world = f"successor-public-event-v1:{seed}"
+    seed, world = event_world(root)
     steps, shortage = [], []
     first = None
     for start in range(0, len(arms), native.n):
@@ -482,4 +491,5 @@ def checked_native_events(native, root_index, arms, episode):
         except UnavailableEvent as exc:
             shortage.append(((left.arm, right.arm), str(exc)))
     receipt_sha = sha256(json.dumps(native.receipt, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    return NativeEvents(tuple(pairs.values()), tuple(dict.fromkeys(shortage)), world, _root_key(root), receipt_sha)
+    return NativeEvents(tuple(pairs.values()), tuple(dict.fromkeys(shortage)), world, _root_key(root), receipt_sha,
+                        tuple((step.arm, step.binding.hex()) for step in steps))

@@ -219,11 +219,11 @@ def derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms, *, ep
         verb=family(NAMES[ia])
         for effect in ITEM_EFFECTS.get(item,()):
             contrast=RULES[effect].contrast
-            if verb in ("BUY","PICK") and contrast in (("enable","pass"),("acquire","pass"),("exploit","forgo")):
+            if verb in ("BUY","PICK") and contrast==("acquire","pass"):
                 add(effect,item,a,b)
             if verb=="REDEEM" and contrast in (("redeem","save"),("rollback","keep_ante")):
                 add(effect,item,a,b)
-            if verb in ("USE_CONS","BUY_USE","PICK") and contrast in (("use","reserve"),("cash_now","wait"),("transform","decline"),("concentrate","decline"),("exploit","forgo")):
+            if verb in ("USE_CONS","BUY_USE","PICK") and contrast in (("use","reserve"),("cash_now","wait"),("transform","decline"),("concentrate","decline")):
                 add(effect,item,a,b)
             if verb in ("SELL_JOKER","SELL_CONS") and contrast in (("sell","keep"),("hold","liquidate")):
                 add(effect,item,a,b) if contrast[0]=="sell" else add(effect,item,b,a)
@@ -267,13 +267,62 @@ def verify_native_source(native, root_index, episode):
     return root
 
 
+@dataclass(frozen=True)
+class VerifiedMechanics:
+    comparisons: tuple[Comparison, ...]
+    structural: tuple[str, ...]
+    events: object
+
+
+def _join_verified(root, arms, structural, events):
+    """Validate complete identities; only the native wrapper may call this join."""
+    from mechanic_event_evidence import event_world
+
+    root_key = _root_key(root)
+    if events.root_key != root_key or events.world != event_world(root)[1]:
+        raise ValueError("mechanic event root/world identity differs")
+    step_arms = {a for a, _ in events.step_bindings}
+    if len(step_arms) != len(events.step_bindings) or not step_arms <= set(arms):
+        raise ValueError("mechanic event step identity differs")
+    missing=set()
+    for unavailable,reason in events.unavailable:
+        if len(unavailable) not in (1,2) or not set(unavailable)<=set(arms) or not reason:
+            raise ValueError("mechanic event shortage identity differs")
+        if len(unavailable)==1:
+            missing.update(unavailable)
+    if step_arms | missing != set(arms) or step_arms & missing:
+        raise ValueError("mechanic event arm accounting incomplete")
+    for a, binding in events.step_bindings:
+        if len(binding) != 64 or set(binding) - set("0123456789abcdef"):
+            raise ValueError("mechanic event step binding malformed")
+    pairs = {}
+    for evidence, allowed in ((structural, set(arms)), (events.comparisons, step_arms)):
+        if len({p.identity for p in evidence})!=len(evidence):
+            raise ValueError("mechanic duplicate comparison identity")
+        for p in evidence:
+            phase="pack" if root["family"] in PACKS else root["family"]
+            if (p.root_key != root_key or p.first == p.second or not {p.first, p.second} <= allowed
+                    or p.evidence.stage != Stage.NOMINATED or p.evidence.weight
+                    or (p.evidence.script,p.evidence.ante,p.evidence.phase)!=(root["script"],root["ante"],phase)
+                    or p.evidence.targets and p.evidence.targets!=(p.first[1],p.second[1])):
+                raise ValueError("mechanic pair root/ordered arm/stage differs")
+            admit(p.evidence)
+            # Native event attribution, when present, supersedes the same
+            # structural nomination without inventing a second terminal edge.
+            pairs[p.identity] = replace(p,evidence=replace(p.evidence,stage=Stage.NATIVE_QUALIFIED))
+    return VerifiedMechanics(tuple(pairs[k] for k in sorted(pairs)),tuple(sorted(p.identity for p in structural)),events)
+
+
 def verified_comparisons(native, root_index, arms, episode):
-    """Native-qualified evidence only after exact packet replay and real arm steps."""
+    """Actual source and native preflight only; no terminal labels or weights."""
+    from mechanic_event_evidence import _checked_native_events
+
     root=verify_native_source(native,root_index,episode)
     arms=tuple((int(a),tuple(map(int,p))) for a,p in arms)
     active=native.reset([(root_index,0)],False)
     _,b,packet=native.verify_packet(active,[root_index])
     represented=derive_comparisons(root,b[0][0],b[2][0],b[3][0],b[4][0],packet.zone_counts[0],packet.history[0],arms,episode=episode,packet=packet)
-    if native.preflight_arms({root_index:arms})!={(root_index,a) for a in arms}:
-        raise ValueError("mechanic native preflight incomplete")
-    return tuple(replace(p,evidence=replace(p.evidence,stage=Stage.NATIVE_QUALIFIED)) for p in represented)
+    # The checked common-world steps cover every exact arm; no duplicate
+    # native preflight is required here after source/packet verification.
+    events=_checked_native_events(native,root_index,arms,root)
+    return _join_verified(root,arms,represented,events)
