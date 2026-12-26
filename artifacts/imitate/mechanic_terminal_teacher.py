@@ -441,7 +441,155 @@ def check_plan_collisions(path, rows, stages):
                 raise ValueError(f"root identity collision with {other.name}")
 
 
-def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE):
+
+V3_PHASES = {
+    "build": ("shop", "buffoon_pack", "tarot_pack", "planet_pack", "spectral_pack", "standard_pack"),
+    "fatal": ("hand", "blind"),
+}
+
+
+def v3_role_root(episode, root):
+    """Role chosen from public canonical header before outcomes, not winners/losers."""
+    role = episode["role"]
+    if root["family"] not in V3_PHASES[role]:
+        return False
+    if role == "build":
+        return 1 <= root["ante"] <= 4
+    if not 1 <= root["ante"] <= 8:
+        return False
+    if root["family"] == "blind" or not (ACTIONS[root["action"]].startswith("PLAY") or ACTIONS[root["action"]] == "DISCARD"):
+        return True
+    lines = episode["final_script"].splitlines()
+    last_select = max((i for i, line in enumerate(lines) if line == "select"), default=-1)
+    last_blind = sum(line in ("select", "skip") for line in lines[:last_select + 1])
+    return last_select >= 0 and root["blind_ordinal"] == last_blind
+
+
+def v3_catalog(entry):
+    """Validate complete available-slot accounting and exact actor macro identities."""
+    root, evidence = entry["root"], entry["evidence"]
+    legal = {row[0]: tuple(row[1:]) for row in root["legal"]}
+    arms = [macro(*a) for a in entry["actions"]]
+    catalog = {macro(*d["action"]): d for d in evidence["alternatives"]}
+    if len(catalog) != len(evidence["alternatives"]) or not arms or len(set(arms)) != len(arms) or len(arms) < 2 or arms[0] != macro(root["action"], root["picks"]) or not set(arms) <= set(catalog):
+        raise ValueError("coverage-v3 missing/duplicate exact catalog or incumbent")
+    for a, picks in catalog:
+        if a not in legal:
+            raise ValueError("coverage-v3 catalog action outside actor mask")
+        lo, hi, bits = legal[a]
+        if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < 24 and bits & (1 << p) for p in picks))):
+            raise ValueError("coverage-v3 catalog target outside native spec")
+    missing = set(legal) - {a for a, _ in catalog}
+    reasons = {int(a): reason for a, reason in evidence.get("unrepresented_legal", {}).items()}
+    if set(reasons) != missing or any(not isinstance(x, str) or not x for x in reasons.values()):
+        raise ValueError("coverage-v3 unrepresented native actions require explicit reasons")
+    if root["family"].endswith("_pack"):
+        for a in legal:
+            if ACTIONS[a].startswith("PICK_") or ACTIONS[a] == "SKIP_PACK":
+                if a not in {a0 for a0, _ in arms}:
+                    raise ValueError("coverage-v3 offered pack slot not nominated")
+    for a in arms:
+        if catalog[a].get("item") == "c_death" and a[1] and (a[0], a[1][::-1]) not in arms:
+            raise ValueError("coverage-v3 directed Death has no reverse comparison")
+    if evidence.get("visible", {}).get("order_scope", evidence.get("order_scope")) == "long-order-incomplete" and not evidence.get("unresolved_order_reason"):
+        raise ValueError("coverage-v3 long order coverage must remain explicitly unresolved")
+    return legal, arms, catalog, reasons
+
+
+def v3_complete_graph(arms, record, discovery_worlds=8, confirm_worlds=24):
+    """Both immutable panels must cover every nominated macro in the same order."""
+    if record is None:
+        return "no-terminal-report", set(), set()
+    dvalid, cvalid = set(), set()
+    seen = []
+    for field, akey, seeds, n, valid in (
+        ("discovery", "actions", "seeds", discovery_worlds, dvalid),
+        ("confirmation", "confirmation_actions", "confirmation_seeds", confirm_worlds, cvalid),
+    ):
+        panel = record.get(seeds, [])
+        aa = [macro(*a) for a in record.get(akey, [])]
+        vals = record.get(field, [])
+        if len(panel) != n or len(set(panel)) != n or set(panel) & set(seen) or len(aa) != len(vals) or len(set(aa)) != len(aa) or not set(aa) <= set(arms):
+            return f"invalid-{field}-panel", dvalid, cvalid
+        seen.extend(panel)
+        for a, ys in zip(aa, vals, strict=True):
+            if len(ys) == n and all(isinstance(y, list) and len(y) == 2 and type(y[0]) is bool and type(y[1]) is int and 1 <= y[1] <= 9 for y in ys):
+                valid.add(a)
+        if aa != arms or valid != set(arms):
+            return f"incomplete-{field}-graph", dvalid, cvalid
+    return "complete", dvalid, cvalid
+
+
+def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
+    """Fail closed on omitted gameplay strata, role overlap, or incomplete labels.
+
+    This is a gate for the future V3 planner/executor, not an active training path.
+    Counts are marginal by split and dimension, never inferred from old labels.
+    """
+    from harvest_coverage import coverage_v3_partition
+
+    role = plan.get("source_role")
+    if role not in V3_PHASES or not plan.get("actor_schema") or plan.get("actor_schema") != manifest["meta"].get("actor_schema") or plan.get("coverage_version") != 3 or len(plan.get("stages", ())) != 2 or len(set(plan["stages"])) != 2:
+        raise ValueError("coverage-v3 role/actor contract differs")
+    if not plan.get("screening") or any(not isinstance(k, str) or type(n) is not int or n < 0 for k, n in plan["screening"].items()):
+        raise ValueError("coverage-v3 missing screening/disposition ledger")
+    records = {} if report is None else {r["root_index"]: r for r in report.get("roots", [])}
+    if report is not None and (len(records) != len(report.get("roots", [])) or any(not 0 <= i < len(plan["roots"]) for i in records)):
+        raise ValueError("coverage-v3 report root identity differs")
+    matrix = collections.defaultdict(collections.Counter)
+    groups, fps, seeds = set(), set(), set()
+    reasons = collections.Counter({f"screening:{k}": n for k, n in plan["screening"].items()})
+    for i, entry in enumerate(plan["roots"]):
+        root = entry["root"]
+        part = coverage_v3_partition(root["script"])
+        lineage, split = part["source_group"], part["split"]
+        if part["role"] != role or lineage in groups or tuple(root["fingerprint"]) in fps or root["seed"] in seeds:
+            raise ValueError("coverage-v3 duplicated or cross-role root lineage")
+        groups.add(lineage)
+        fps.add(tuple(root["fingerprint"]))
+        seeds.add(root["seed"])
+        legal, arms, catalog, omitted = v3_catalog(entry)
+        record = records.get(i)
+        if record is not None and (record["root"] != root or record.get("seeds") != worlds(i, plan["stages"][0], 8) or record.get("confirmation_seeds") != worlds(i, plan["stages"][1], 24)):
+            raise ValueError("coverage-v3 report root or world namespace differs")
+        reason, disc, confirm = v3_complete_graph(arms, record)
+        if report is not None:
+            reasons[reason] += 1
+        def cells(a, d):
+            name = ACTIONS[a[0]]
+            verb = family(name)
+            typ = "death-directed" if d.get("item") == "c_death" and a[1] else "targeted" if a[1] and verb in ("PICK", "USE_CONS", "BUY_USE") else "ordered" if verb == "REORDER" else verb
+            return (("phase", root["family"]), ("deck", root["deck"]), ("ante", str(root["ante"])), ("action", name), ("subtype", typ), ("arity", str(len(a[1]))))
+        for a, d in catalog.items():
+            for dimension, value in cells(a, d):
+                c = matrix[split, dimension, value]
+                c["available"] += 1
+                c["nominated"] += int(a in arms)
+                c["native-qualified"] += int(a in arms and entry.get("native_qualified") is True)
+                c["discovery"] += int(a in disc)
+                c["confirmation"] += int(a in confirm)
+        for a, omission in omitted.items():
+            matrix[split, "action", ACTIONS[a]]["available"] += 1
+            reasons[f"unrepresented:{omission}"] += 1
+        if not entry.get("native_qualified"):
+            raise ValueError("coverage-v3 root lacks exact native actor preflight")
+    stage = "confirmation" if report is not None else "native-qualified"
+    required = {
+        "phase": V3_PHASES[role],
+        "deck": DECKS,
+        "ante": [str(a) for a in range(1, 5 if role == "build" else 9)],
+        "subtype": ("PICK", "SKIP_PACK", "targeted", "death-directed", "ordered") if role == "build" else ("PLAY", "DISCARD", "SELECT", "SKIP", "ordered"),
+    }
+    missing = [f"{split}|{dim}|{value}" for split in ("train", "val", "test") for dim, values in required.items() for value in values if not matrix[split, dim, value][stage]]
+    result = dict(
+        stage=stage, roots=len(groups), complete=not missing and (report is None or reasons["complete"] == len(groups)),
+        missing=missing, reasons=dict(reasons), matrix={"|".join(k): dict(v) for k, v in sorted(matrix.items())},
+    )
+    if raise_on_failure and not result["complete"]:
+        raise ValueError(f"coverage-v3 gate incomplete: {missing}; {dict(reasons)}")
+    return result
+
+def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE, *, allow_v3=False):
     """Only a complete manifest/export and durable clean generation qualify."""
     from paired_fp32_eval import CLEAN_HARVEST_COHORTS, CLEAN_HARVEST_SEED
 
@@ -451,6 +599,20 @@ def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE):
     manifest = json.loads(path.read_text())
     meta = manifest["meta"]
     base, games = meta["base"], meta["games"]
+    v3 = meta.get("coverage_version") == 3
+    if v3:
+        from harvest_coverage import coverage_v3_schema, require_coverage_v3
+
+        if not allow_v3:
+            raise ValueError("coverage-v3 requires dedicated role-qualified plan builder")
+        require_coverage_v3(native_hash, base, games)
+        if (
+            meta.get("schema") != "clean-public-harvest-v3"
+            or meta.get("actor_schema") != coverage_v3_schema()
+            or meta.get("source_partition") != "coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20"
+            or not manifest.get("role_groups")
+        ):
+            raise ValueError("coverage-v3 actor/source partition contract differs")
     prefix = f"clean_coverage_{CLEAN_NATIVE[:16]}"
     if base != CLEAN_HARVEST_SEED:
         prefix += f"_{base}"
@@ -459,12 +621,11 @@ def clean_manifest(path, model_hash, ranker_hash, native_hash=CLEAN_NATIVE):
     expected_counts = dict.fromkeys(DECKS, games // len(DECKS))
     if (
         path.name != f"{prefix}.manifest.json"
-        or CLEAN_HARVEST_COHORTS.get(base) != games
+        or (not v3 and CLEAN_HARVEST_COHORTS.get(base) != games)
         or meta.get("native") != native_hash
         or meta.get("model") != model_hash
         or meta.get("ranker") != ranker_hash
-        or meta.get("schema") != "clean-public-harvest-v1"
-        or meta.get("coverage_version") != 2
+        or (not v3 and (meta.get("schema") != "clean-public-harvest-v1" or meta.get("coverage_version") != 2))
         or meta.get("precision") != "FP32"
         or meta.get("device") not in ("cpu", "cuda")
         or meta.get("stake") != 8
@@ -495,6 +656,10 @@ def clean_episodes(manifest, source, journal):
     """Stream exact exported own roots; compare byte-for-byte to durable payload."""
     generation = json.dumps(manifest["meta"], sort_keys=True)
     groups = set()
+    role_groups = collections.Counter()
+    v3 = manifest["meta"].get("coverage_version") == 3
+    if v3:
+        from harvest_coverage import coverage_v3_partition, validate_v3_root
     with (
         contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db,
         gzip.open(source, "rb") as stream,
@@ -516,6 +681,11 @@ def clean_episodes(manifest, source, journal):
             ):
                 raise ValueError("clean game identity or termination differs")
             groups.add(lineage)
+            if v3:
+                partition = coverage_v3_partition(ep["final_script"])
+                if any(ep.get(k) != v for k, v in partition.items()):
+                    raise ValueError("coverage-v3 role/split changed")
+                role_groups[f"{deck}|{partition['role']}|{partition['split']}"] += 1
             for r in ep["roots"]:
                 if (
                     r["seed"] != seed
@@ -525,9 +695,11 @@ def clean_episodes(manifest, source, journal):
                     or len(r["fingerprint"]) != 2
                 ):
                     raise ValueError("clean public root identity differs")
+                if v3:
+                    validate_v3_root(r, ep["final_script"])
             yield ep
-    if len(groups) != manifest["source_groups"]:
-        raise ValueError("clean export incomplete or duplicate canonical lineage")
+    if len(groups) != manifest["source_groups"] or (v3 and role_groups != manifest["role_groups"]):
+        raise ValueError("clean export incomplete or duplicate canonical lineage/role")
 
 
 def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
@@ -538,7 +710,12 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     manifest_path = BASE / name
     if plan.get("source_manifest_sha") != sha(manifest_path):
         raise ValueError("clean manifest hash changed")
-    manifest, source, journal = clean_manifest(manifest_path, model_hash, ranker_hash, native_hash)
+    v3 = plan.get("coverage_version") == 3
+    manifest, source, journal = clean_manifest(manifest_path, model_hash, ranker_hash, native_hash, allow_v3=v3)
+    if v3 != (manifest["meta"].get("coverage_version") == 3):
+        raise ValueError("coverage-v3 plan/source mismatch")
+    if v3:
+        validate_v3_plan(plan, manifest)
     if tuple(plan.get("stages", ())) == PREPARED[CLEAN_OPENING_STEM]:
         from opening_clean_plan import validate_exclusion
 
@@ -550,7 +727,13 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
         raise ValueError("duplicate clean source roots")
     for ep in clean_episodes(manifest, source, journal):
         for r in ep["roots"]:
-            expected.discard(encode(r))
+            key = encode(r)
+            if key in expected and v3:
+                if ep["role"] != plan["source_role"]:
+                    raise ValueError("coverage-v3 plan selects opposite source role")
+                if not v3_role_root(ep, r):
+                    raise ValueError("coverage-v3 root outside role's predeclared envelope")
+            expected.discard(key)
     if expected:
         raise ValueError("clean prepared root not found verbatim in own harvest")
     return manifest, source, journal
@@ -880,7 +1063,13 @@ def prepared_generation_guard(stem, version, journal=None):
         raise ValueError("prepared report exists without matching journal generation")
 
 
-def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1):
+def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1, plan=None):
+    v3 = plan is not None and plan.get("coverage_version") == 3
+    if v3:
+        from harvest_coverage import coverage_v3_legal
+
+        if (args.discovery, args.confirm) != (8, 24):
+            raise ValueError("coverage-v3 uses fixed independent 8/24 world panels")
     dev = torch.device(getattr(args, "device", "cuda") if version != 1 else "cuda")
     if version != 1:
         journal_version(version, dev)
@@ -902,11 +1091,15 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     for start in range(0, len(rows), native.n):
         inds = list(range(start, min(start + native.n, len(rows))))
         active = native.reset([(i, 0) for i in inds], False)
-        on, _, comp = native.input_rows(active)
+        on, b, comp = native.input_rows(active)
         if not all(native.verify(on, inds)):
             raise RuntimeError("immutable plan fingerprint mismatch")
         for j, i in enumerate(inds):
             native.public_computed[i] = tuple(z[j].copy() for z in comp)
+            if v3 and coverage_v3_legal(b[2][j], b[3][j]) != rows[i]["legal"]:
+                raise ValueError("coverage-v3 replayed actor mask/spec differs")
+    if v3 and len(actor_check(native, arms)) != sum(map(len, arms.values())):
+        raise ValueError("coverage-v3 native rejected immutable candidate action")
     native.ranker = BlindRanker(str(RANKER))
     d = grade("discovery", stage_tasks(arms, stages[0], args.discovery, seed_fn))
     finals = {}
@@ -915,11 +1108,11 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         w = seed_fn(i, stages[0], args.discovery)
         vals = [score(d, i, a, w) for a in cs]
         valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
-        if 0 not in valid or len(valid) < 2:
+        if not v3 and (0 not in valid or len(valid) < 2):
             continue
         # Every nominated arm is retained for independent confirmation,
         # including worst and tied controls, not only discovery winners.
-        finals[i] = [cs[j] for j in valid]
+        finals[i] = cs if v3 else [cs[j] for j in valid]
         records.append({"root_index": i, "root": rows[i], "actions": cs, "discovery": vals, "seeds": w})
     atomic(BASE / f"{stem}.discovery.json", records)
     c = grade("confirm", stage_tasks(finals, stages[1], args.confirm, seed_fn))
@@ -936,7 +1129,12 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     report = {"roots": records, "eligible": len(arms), "gains": gains, "harms": harms}
     if version != 1 and (dev.type == "cpu" or stem in CLEAN_STEMS):
         report["prepared_receipt"] = {"version": version}
+    if v3:
+        manifest = json.loads((BASE / plan["source_manifest"]).read_text())
+        report["coverage_v3_receipt"] = validate_v3_plan(plan, manifest, report, raise_on_failure=False)
     atomic(BASE / f"{stem}.json", report)
+    if v3 and not report["coverage_v3_receipt"]["complete"]:
+        raise ValueError("coverage-v3 complete-graph or independent-strata gate failed; report retained, no training")
 
 
 def main():
@@ -997,7 +1195,7 @@ def main():
             try:
                 model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
                 model.eval()
-                execute_plan(args.prepared, rows, arms, native, model, args, stages, worlds, version)
+                execute_plan(args.prepared, rows, arms, native, model, args, stages, worlds, version, plan=plan)
             finally:
                 native.close()
         return

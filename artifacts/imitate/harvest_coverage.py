@@ -22,7 +22,7 @@ import antezero_sim
 import experiment_multihorizon as mh
 import numpy as np
 import torch
-from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv
+from antezero_agent.env import ACTIONS, DECKS, N_HAND, SEL_VERBS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import Buffers, load_policy
 from imitate import cool, gpu
@@ -83,6 +83,42 @@ def require_coverage_v3(native, base, games):
         raise ValueError("coverage-v3 requires a qualified native and exact reserved cohort")
 
 
+def coverage_v3_schema():
+    return hashlib.sha256(json.dumps([ACTIONS, SEL_VERBS, N_HAND], separators=(",", ":")).encode()).hexdigest()
+
+
+def coverage_v3_legal(mask, spec):
+    if len(mask) != len(ACTIONS) or tuple(spec.shape) != (len(SEL_VERBS), 3):
+        raise ValueError("coverage-v3 actor schema differs")
+    return [
+        [int(a), *map(int, spec[SEL_VERBS.index(ACTIONS[a])])]
+        if ACTIONS[a] in SEL_VERBS else [int(a), 0, -1, 0]
+        for a in np.flatnonzero(mask)
+    ]
+
+
+def validate_v3_root(root, script):
+    copy = dict(root)
+    CoverageV3.annotate(copy)
+    if not script.startswith(root["script"]) or any(root.get(k) != copy[k] for k in ("blind_ordinal", "shop_visit", "pack_open")):
+        raise ValueError("coverage-v3 root script/ordinal mismatch")
+    legal = root.get("legal", [])
+    if not legal or any(len(row) != 4 or any(type(v) is not int for v in row) for row in legal):
+        raise ValueError("coverage-v3 missing native legal schema")
+    ids = [row[0] for row in legal]
+    if ids != sorted(set(ids)) or not all(0 <= a < len(ACTIONS) for a in ids) or root["action"] not in ids:
+        raise ValueError("coverage-v3 invalid native action mask")
+    for a, lo, hi, bits in legal:
+        if ACTIONS[a] not in SEL_VERBS and [lo, hi, bits] != [0, -1, 0]:
+            raise ValueError("non-selection action has a target spec")
+        if hi >= 0 and not (0 <= lo <= hi <= 5 and 0 <= bits < (1 << max(N_HAND, 20))):
+            raise ValueError("coverage-v3 invalid selection spec")
+    _, lo, hi, bits = next(x for x in legal if x[0] == root["action"])
+    picks = root["picks"]
+    if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < N_HAND and bits & (1 << p) for p in picks))):
+        raise ValueError("coverage-v3 incumbent outside native mask/spec")
+
+
 class CoverageV3:
     """Dormant bounded per-visit capture, separate from immutable v2 sources."""
 
@@ -93,9 +129,7 @@ class CoverageV3:
     @staticmethod
     def relevant(family, action):
         return (
-            family == "shop"
-            or family.endswith("_pack")
-            or (family == "hand" and (ACTIONS[action].startswith("PLAY") or ACTIONS[action] == "DISCARD"))
+            family in ("shop", "blind", "hand") or family.endswith("_pack")
         )
 
     @staticmethod
@@ -107,7 +141,7 @@ class CoverageV3:
 
     def add(self, root):
         self.annotate(root)
-        if root["family"] == "hand":
+        if root["family"] == "hand" and (ACTIONS[root["action"]].startswith("PLAY") or ACTIONS[root["action"]] == "DISCARD"):
             key = root["blind_ordinal"]
             self.first_last.setdefault(key, [root, root])[1] = root
         else:
@@ -432,6 +466,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                                 action=int(act[i]),
                                 picks=[int(c) for c in picks[i] if c >= 0],
                             )
+                            if v3:
+                                root["legal"] = coverage_v3_legal(buf[2][i], buf[3][i])
                             if novel:
                                 roots[i].append(root)
                             if extra:
@@ -529,6 +565,7 @@ def main():
         )
         if v3:
             meta["source_partition"] = "coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20"
+            meta["actor_schema"] = coverage_v3_schema()
         torch.set_float32_matmul_precision("highest")
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
@@ -638,10 +675,7 @@ def main():
                     ):
                         raise RuntimeError("clean root public identity mismatch")
                     if v3:
-                        copy = dict(root)
-                        CoverageV3.annotate(copy)
-                        if not ep["final_script"].startswith(root["script"]) or any(root.get(k) != copy[k] for k in ("blind_ordinal", "shop_visit", "pack_open")):
-                            raise ValueError("coverage-v3 root script/ordinal mismatch")
+                        validate_v3_root(root, ep["final_script"])
                     strata[f"{deck}|{root['ante']}|{root['family']}"] += 1
                 for k in root["opportunities"]:
                     counts[k] = counts.get(k, 0) + 1

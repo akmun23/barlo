@@ -793,3 +793,60 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
     assert len(hand) == 2 and all(r["blind_ordinal"] == 1 for r in hand)
     assert hand[-1]["script"] + "play 0\n" == ep["final_script"]
     assert all(r["action"] == harvest.ACTIONS.index("PLAY") and r["picks"] == [0] for r in hand)
+
+
+def test_coverage_v3_role_and_complete_world_graph():
+    from harvest_coverage import ACTIONS, coverage_v3_partition
+    from mechanic_terminal_teacher import v3_complete_graph, v3_role_root
+
+    script = "seed G deck b_red stake 8\nselect\nplay 0\ncash_out\nend_shop\nselect\nplay 0\n"
+    partition = coverage_v3_partition(script)
+    assert partition == coverage_v3_partition(script + "play 1\n")
+    ep = dict(final_script=script, role="fatal", outcome={"won": True})
+    r = dict(ante=1, family="hand", action=ACTIONS.index("PLAY"), blind_ordinal=2)
+    assert v3_role_root(ep, r) and v3_role_root(dict(ep, outcome={"won": False}), r)
+    assert not v3_role_root(ep, dict(r, blind_ordinal=1))
+    assert v3_role_root(ep, dict(r, family="blind", blind_ordinal=0))
+    assert not v3_role_root(dict(ep, role="build"), r)
+    assert v3_role_root(dict(ep, role="build"), dict(r, family="spectral_pack"))
+    a, b = (ACTIONS.index("PICK_0"), (0, 1)), (ACTIONS.index("PICK_0"), (1, 0))
+    arms = [a, b]
+    rec = dict(actions=arms, discovery=[[[False, 3]] * 8, [[True, 9]] * 8], seeds=list(range(8)),
+               confirmation_actions=arms, confirmation=[[[False, 4]] * 24, [[True, 9]] * 24], confirmation_seeds=list(range(8, 32)))
+    assert v3_complete_graph(arms, rec) == ("complete", set(arms), set(arms))
+    assert v3_complete_graph(arms, dict(rec, confirmation_seeds=list(range(24))))[0] == "invalid-confirmation-panel"
+    missing = dict(rec, confirmation_actions=[a], confirmation=[rec["confirmation"][0]])
+    assert v3_complete_graph(arms, missing) == ("incomplete-confirmation-graph", set(arms), {a})
+    assert v3_complete_graph(arms, dict(rec, confirmation=[rec["confirmation"][0], [None] * 24]))[0] == "incomplete-confirmation-graph"
+
+
+def test_coverage_v3_catalog_and_missing_mechanic_gate():
+    from harvest_coverage import ACTIONS, coverage_v3_partition, coverage_v3_schema
+    from mechanic_terminal_teacher import v3_catalog, validate_v3_plan
+
+    action, skip = ACTIONS.index("PICK_0"), ACTIONS.index("SKIP_PACK")
+    for i in range(100):
+        script = f"seed G{i} deck b_red stake 8\nselect\nplay 0\ncash_out\nopen 0\n"
+        if coverage_v3_partition(script)["role"] == "build":
+            break
+    root = dict(script=script, seed=i, deck="b_red", ante=1, family="tarot_pack", fingerprint=[1, 2],
+                action=action, picks=[0, 1], legal=sorted([[action, 2, 2, 3], [skip, 0, -1, 0]]))
+    arm, reverse, exit_ = [action, [0, 1]], [action, [1, 0]], [skip, []]
+    entry = dict(root=root, actions=[arm, reverse, exit_], native_qualified=True,
+                 evidence=dict(alternatives=[dict(action=arm, item="c_death"), dict(action=reverse, item="c_death"), dict(action=exit_, item=None)]))
+    assert len(v3_catalog(entry)[1]) == 3
+    with pytest.raises(ValueError, match="reverse"):
+        v3_catalog(dict(entry, actions=[arm, exit_]))
+    with pytest.raises(ValueError, match="offered pack slot"):
+        v3_catalog(dict(entry, actions=[arm, reverse]))
+    schema = coverage_v3_schema()
+    plan = dict(coverage_version=3, actor_schema=schema, source_role="build", stages=[9990, 9991], screening={"qualified": 1}, roots=[entry])
+    manifest = {"meta": {"actor_schema": schema}}
+    m = validate_v3_plan(plan, manifest, raise_on_failure=False)
+    assert not m["complete"] and any("buffoon_pack" in x for x in m["missing"])
+    part = coverage_v3_partition(script)["split"]
+    assert m["matrix"][f"{part}|phase|tarot_pack"]["native-qualified"] == 3
+    with pytest.raises(ValueError, match="gate incomplete"):
+        validate_v3_plan(plan, manifest)
+    with pytest.raises(ValueError, match="cross-role"):
+        validate_v3_plan(dict(plan, source_role="fatal"), manifest)
