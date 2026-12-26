@@ -43,6 +43,8 @@ STEMS = (
     "boss_reroll_teacher",
     "sticker_economy_teacher",
     "seal_terminal_teacher",
+    "voucher_terminal_teacher",
+    "v8_relabel_teacher",
     "shop_joint_followup_teacher",
     "consumable_terminal_teacher",
     "coverage_teacher",
@@ -154,6 +156,14 @@ class Provenance:
             idx = next(iter(ix)) if len(ix) == 1 else None
         if idx is None:
             return "unverified"
+        expected = {
+            encode((idx, a, w)): v
+            for a, ys in zip(actions, values, strict=True)
+            for w, v in zip(seeds, ys, strict=True)
+        }
+        if len(expected) != len(actions) * len(seeds):
+            return "unverified"
+        matches, conflicts, different = {}, set(), False
         for name, meta in self.runs:
             if not name.startswith(prefix):
                 continue
@@ -162,21 +172,29 @@ class Provenance:
                     k: json.loads(v) for k, v in self.db.execute("select task,value from results where name=?", (name,))
                 }
             bank = self.cache[name]
-            same = all(
-                encode((idx, a, s)) in bank and bank[encode((idx, a, s))] == v
-                for a, ys in zip(actions, values, strict=True)
-                for s, v in zip(seeds, ys, strict=True)
-            )
+            if not expected.keys() <= bank.keys():
+                continue
+            same = all(bank[k] == v for k, v in expected.items())
+            native = meta.get("native")
+            if meta.get("model") != self.model or meta.get("ranker") != self.ranker or native not in self.qualified:
+                different |= same
+                continue
             if same:
-                if (
-                    meta.get("model") != self.model
-                    or meta.get("ranker") != self.ranker
-                    or meta.get("native") not in self.qualified
-                ):
-                    return "different_model_native_or_ranker"
                 mode = "cpu-fp32" if "cpu" in str(meta.get("version", "")) else "gpu"
-                return f"verified:{mode}:{meta.get('native')}"
-        return "unverified"
+                matches[native] = mode
+            else:
+                conflicts.add(native)
+        # Multiple journal generations may share the same prefix and keys.
+        # Prefer the exact current wheel; never accept conflicting outcomes
+        # under the same qualified identity merely because one report matches.
+        for native in (self.native, *sorted(self.qualified - {self.native})):
+            if native in matches:
+                if native in conflicts:
+                    return "ambiguous_journal"
+                return f"verified:{matches[native]}:{native}"
+            if native == self.native and native in conflicts:
+                return "unverified"
+        return "different_model_native_or_ranker" if different else "unverified"
 
     def close(self):
         if self.db is not None:
@@ -701,6 +719,23 @@ def selftest():
         proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals, seeds)
         == "different_model_native_or_ranker"
     )
+    # An older equal report must not mask a verified exact-wheel report.
+    current = prefix + "-current"
+    proof.runs.append((current, {"model": "m", "native": "n", "ranker": "r", "version": "1:cpu-fp32"}))
+    proof.cache[current] = dict(proof.cache[prefix])
+    assert (
+        proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals, seeds)
+        == "verified:cpu-fp32:n"
+    )
+    conflict = prefix + "-conflict"
+    proof.runs.append((conflict, dict(proof.runs[-1][1])))
+    proof.cache[conflict] = dict(proof.cache[current])
+    proof.cache[conflict][encode((1, actions[0], seeds[0]))] = lose
+    assert (
+        proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals, seeds) == "ambiguous_journal"
+    )
+    for stem in ("voucher_terminal_teacher", "v8_relabel_teacher"):
+        assert stem in STEMS and journal_prefix(stem, {}) == stem + "-confirm"
     print("terminal evidence, paired signs, grouped split and strict journal provenance regression passed", flush=True)
 
 
