@@ -627,7 +627,7 @@ def test_retired_clean_generation_and_disjoint_next_registry():
         require_clean_native,
     )
 
-    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified and not V19_CANDIDATE.qualified
+    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified and V19_CANDIDATE.qualified
     assert known_clean_native(V19_CANDIDATE.native)
     assert not V19_CANDIDATE.reserved_seeds() & (HISTORICAL_CLEAN.reserved_seeds() | NEXT_CLEAN.reserved_seeds())
     assert V19_CANDIDATE.reserved_seeds() <= evaluate.all_clean_reserved_seeds()
@@ -643,18 +643,17 @@ def test_retired_clean_generation_and_disjoint_next_registry():
         require_clean_native(HISTORICAL_CLEAN.native)
     with pytest.raises(ValueError, match="retired or unqualified"):
         require_clean_native(NEXT_CLEAN.native)
-    with pytest.raises(ValueError, match="retired or unqualified"):
-        require_clean_native(V19_CANDIDATE.native)
+    require_clean_native(V19_CANDIDATE.native)
     assert NEXT_CLEAN.native == "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
     synthetic = replace(NEXT_CLEAN, qualified=True)
     synthetic.require_native(NEXT_CLEAN.native)
     assert synthetic.stem != HISTORICAL_CLEAN.stem and synthetic.journal != HISTORICAL_CLEAN.journal
-    assert SELECTED_CLEAN is NEXT_CLEAN
+    assert SELECTED_CLEAN is V19_CANDIDATE
     with pytest.raises(ValueError, match="retired or unqualified"):
         synthetic.require_native(HISTORICAL_CLEAN.native)
 
 
-def test_final_v19_dormant_pin_and_both_patch_receipts(monkeypatch):
+def test_final_v19_pin_and_both_patch_receipts(monkeypatch):
     from dataclasses import replace
 
     import label_journal as journal

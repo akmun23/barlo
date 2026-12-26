@@ -71,10 +71,10 @@ NEXT_CLEAN = CleanGeneration(
     (8500, 8501),
     (8510, 8511),
 )
-# V19 candidate is not active until complete independent native/actor proof.
+# V19 qualified after independent native/actor and full simulator tests.
 V19_CANDIDATE = CleanGeneration(
     "dd2757a1bf6eb6809ce559ea66392c68ee98f71289b110dd4a303d1c155a1844",
-    False,
+    True,
     ((80_320_000_000, 1800),),
     80_310_000_000,
     ((80_330_000_000, "actor-only"), (80_340_000_000, "matched-deployment")),
@@ -83,7 +83,7 @@ V19_CANDIDATE = CleanGeneration(
 )
 CLEAN_GENERATIONS = (HISTORICAL_CLEAN, NEXT_CLEAN, V19_CANDIDATE)
 
-SELECTED_CLEAN = NEXT_CLEAN
+SELECTED_CLEAN = V19_CANDIDATE
 CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b730a7495dea8"
 V19_SOURCE_PATCH_SHA = "58a91a99223259c305e3612924b0361a014a651257282599ed14fdfbab809893"
 # The preliminary V19 lacked the verified final public Oracle normalization.
