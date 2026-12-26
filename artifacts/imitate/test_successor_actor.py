@@ -146,6 +146,7 @@ def native_receipt_fixture():
         balatro_public_context_schema=lambda:[x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
         balatro_actor_zone_limits=lambda:s.ZONE_LIMITS,
         balatro_hands=lambda:s.NATIVE_HAND_NAMES,
+        balatro_action_names=lambda:s.CANONICAL_ACTIONS,
         balatro_action_selection_map=lambda:s.NATIVE_SELECTOR_MAP,
     )
     actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
@@ -509,6 +510,10 @@ def test_full_canonical_native_table_cannot_self_attest_swapped_slots():
     v[2],v[3]=v[3],v[2]
     with pytest.raises(ValueError,match="contract"):
         s.validate_native(native,a,v,dict(meta,actions=a,selectors=v),sha)
+    native.balatro_action_names=lambda:a
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,actions,selectors,meta,sha)
+    native.balatro_action_names=lambda:s.CANONICAL_ACTIONS
     bad=list(s.NATIVE_SELECTOR_MAP)
     bad[71],bad[72]=(71,3),(72,2)
     native.balatro_action_selection_map=lambda:bad

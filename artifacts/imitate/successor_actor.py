@@ -364,7 +364,7 @@ class Packet:
 
 def validate_native(native, actions, selectors, receipt, actual_sha):
     """Receipt is an independent qualification result, not a caller fallback."""
-    if not hasattr(native,"balatro_action_selection_map"):
+    if not all(hasattr(native,name) for name in ("balatro_action_names","balatro_action_selection_map")):
         raise ValueError("successor native selection map export missing")
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
                     actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=5,
@@ -376,6 +376,7 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
             or [tuple(x) for x in native.balatro_actor_zone_limits()] != list(ZONE_LIMITS)
             or [tuple(x) for x in native.balatro_public_context_schema()] != [x for x in CONTEXT_LAYOUT if x[0] != "source_availability"]
             or tuple(native.balatro_hands()) != NATIVE_HAND_NAMES
+            or tuple(native.balatro_action_names()) != CANONICAL_ACTIONS
             or tuple(map(tuple,native.balatro_action_selection_map())) != NATIVE_SELECTOR_MAP
             or tuple(actions) != CANONICAL_ACTIONS or tuple(selectors) != CANONICAL_SELECTORS
             or json.dumps(receipt,sort_keys=True,separators=(",",":")) != json.dumps(expected,sort_keys=True,separators=(",",":"))):
