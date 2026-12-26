@@ -39,6 +39,7 @@ STEMS = (
     "anaglyph_tag_teacher",
     "nebula_shop_teacher",
     "boss_reroll_teacher",
+    "sticker_economy_teacher",
     "consumable_terminal_teacher",
     "coverage_teacher",
     "strategic_racing",

@@ -26,10 +26,16 @@ from imitate import cool, gpu
 OUT = Path("artifacts/imitate")
 
 
+def panel(seed_base, n, decks=DECKS):
+    decks = list(decks)
+    if not decks or len(set(decks)) != len(decks) or any(d not in DECKS for d in decks) or n <= 0 or n % len(decks):
+        raise ValueError("the panel must cover distinct selected decks equally")
+    return [(decks[i % len(decks)], seed_base + i // len(decks)) for i in range(n)]
+
+
 def paired_eval(args):
-    if args.games % len(DECKS):
-        raise ValueError("the panel must cover every deck equally")
-    todo = [(DECKS[i % len(DECKS)], args.seed_base + i // len(DECKS)) for i in range(args.games)]
+    decks = args.decks or DECKS
+    todo = panel(args.seed_base, args.games, decks)
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     meta = {
         "seed_base": args.seed_base,
@@ -39,10 +45,12 @@ def paired_eval(args):
         "model_sha": sha(args.model),
         "ranker_sha": sha(args.ranker),
         "native_sha": sha(wheel),
-        "chunk": 150,
+        "chunk": 150 // len(decks) * len(decks),
         "slots": args.slots,
         "torch": str(torch.__version__),
     }
+    if list(decks) != list(DECKS):
+        meta["decks"] = list(decks)
     if args.base_ranker:
         meta["base_ranker_sha"] = sha(args.base_ranker)
     if args.candidate_model:
@@ -117,7 +125,7 @@ def paired_eval(args):
     a, b = (np.array([r["won"] for r in rows[phase]], bool) for phase in ("base", "rescue"))
     gain, harm = int((~a & b).sum()), int((a & ~b).sum())
     # Source seeds cluster the deck variants.
-    diff = (b.astype(float) - a).reshape(-1, len(DECKS)).mean(1)
+    diff = (b.astype(float) - a).reshape(-1, len(decks)).mean(1)
     rng = np.random.default_rng(8145)
     boot = diff[rng.integers(len(diff), size=(10000, len(diff)))].mean(1)
     report = {
@@ -145,6 +153,9 @@ def main():
     parser.add_argument("--seed-base", type=int, required=True)
     parser.add_argument("--games", type=int, default=1800)
     parser.add_argument("--slots", type=int, default=150)
+    parser.add_argument(
+        "--decks", nargs="+", choices=DECKS, help="predeclared specialist confirmation panel; default all decks"
+    )
     paired_eval(parser.parse_args())
 
 
