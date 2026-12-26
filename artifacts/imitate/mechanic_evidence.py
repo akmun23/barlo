@@ -250,8 +250,8 @@ def derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms, *, ep
     return tuple(result[k] for k in sorted(result))
 
 
-def verified_comparisons(native, root_index, arms, episode):
-    """Native-qualified evidence only after exact packet replay and real arm steps."""
+def verify_native_source(native, root_index, episode):
+    """Independent exact episode/root proof shared by native evidence paths."""
     from contextlib import closing
 
     from harvest_coverage import BalatroVecEnv, require_v3_actor_contract, v3_replay_episode
@@ -260,13 +260,17 @@ def verified_comparisons(native, root_index, arms, episode):
     if not isinstance(native,SuccessorNative) or not native.receipt:
         raise ValueError("mechanic evidence requires exact successor native")
     root=native.rows[root_index]
-    # Independent replay of the actual source trace, including automatic
-    # pack transitions, never a caller's offered-item/origin assertion.
     with closing(BalatroVecEnv(1,threads=1,**{**native.options(),"record":True})) as replay:
         v3_replay_episode(replay,episode)
-    arms=tuple((int(a),tuple(map(int,p))) for a,p in arms)
     if _root_key(root) not in {_root_key(r) for r in episode["roots"]}:
         raise ValueError("mechanic root not in verified source episode")
+    return root
+
+
+def verified_comparisons(native, root_index, arms, episode):
+    """Native-qualified evidence only after exact packet replay and real arm steps."""
+    root=verify_native_source(native,root_index,episode)
+    arms=tuple((int(a),tuple(map(int,p))) for a,p in arms)
     active=native.reset([(root_index,0)],False)
     _,b,packet=native.verify_packet(active,[root_index])
     represented=derive_comparisons(root,b[0][0],b[2][0],b[3][0],b[4][0],packet.zone_counts[0],packet.history[0],arms,episode=episode,packet=packet)
