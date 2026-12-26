@@ -48,7 +48,9 @@ def _graph(layers, precision):
 
 def encoder(model, precision="f32", threads=1):
     """A stand-in for `computed.WithTokens`, compiled for this model."""
-    options = {"INFERENCE_NUM_THREADS": threads, "NUM_STREAMS": 1, "INFERENCE_PRECISION_HINT": "bf16" if precision == "bf16" else "f32"}
+    # OpenVINO would bind its thread to a processor, and separate processes all to the same one.
+    options = {"INFERENCE_NUM_THREADS": threads, "NUM_STREAMS": 1, "ENABLE_CPU_PINNING": False,
+               "INFERENCE_PRECISION_HINT": "bf16" if precision == "bf16" else "f32"}
     if precision == "i8":
         options["DYNAMIC_QUANTIZATION_GROUP_SIZE"] = 32
     request = ov.Core().compile_model(_graph(model.enc.layers, precision), "CPU", options).create_infer_request()

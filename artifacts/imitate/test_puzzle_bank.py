@@ -32,6 +32,15 @@ def test_order_covers_every_cell_first_and_drops_nothing():
     assert {c for r in out[:4] for c in r["cells"]} == {c for r in rows for c in r["cells"]}
 
 
+def test_every_kind_takes_its_turn_once(monkeypatch):
+    kinds = ("play", "shop", "pack", "blind")
+    rows = [dict(kind=k, cells=[f"{k}{i}"], id=f"{k}{i}") for k in kinds for i in range(3 if k == "play" else 2)]
+    monkeypatch.setattr(pb, "decisions", lambda *_: iter(rows))
+    got = list(pb.in_turns([], {}, kinds))
+    assert [q["kind"] for q in got] == [*kinds, *kinds, "play"]
+    assert sorted(q["id"] for q in got) == sorted(q["id"] for q in rows)
+
+
 def test_rare_roles_are_aimed_at():
     vouchers = {c[0] for c in antezero_sim.centers() if c[0].startswith("v_")}
     pairs = {f"v_{a}": f"v_{b}" for a, b in pb.FIRST.items()}

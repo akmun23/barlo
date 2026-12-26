@@ -45,6 +45,8 @@ HARVEST_THREADS = 6
 FACTS = 19
 #: Share of the positions met before that are worked out again to check them.
 AUDIT = 1 / 32
+#: What a face-down card shows for its kind, in column 1 of its token.
+HIDDEN = 300
 #: A remembered move: action, card slots and what the model was given.
 MOVE = struct.Struct(f"<h{exact.WIDTH}s8s")
 MOVE_ROW = np.dtype([("action", "<i2"), ("picks", "i1", exact.WIDTH), ("inputs", "V8")])
@@ -248,15 +250,22 @@ class Labeller(SuccessorNative):
         rows = np.concatenate([np.ascontiguousarray(a).view(np.uint8).reshape(len(on), -1) for a in columns], 1)
         return [hashlib.blake2b(row, digest_size=16).digest() for row in rows]
 
+    def concealed(self, on):
+        """Which lanes have a face-down hand card or Joker. Their scores also depend on what the player has worked out
+        about those cards, which no key holds."""
+        obs = self.buf[0][on]
+        return np.any([(obs[:, at + 1:at + n * width:width] == HIDDEN).any(1) for name, at, n, width in self.env.groups
+                       if name in ("hand", "jokers")], 0)
+
     def audited(self, n):
         """Which of n known positions are worked out again all the same, to prove that the key says it all."""
         return self.rng.random(n) < AUDIT
 
     def decide(self, model, dev, active):
         """The model's moves. About a third of the positions come up again, in another world or after another first
-        move: a position that is the same in every input gets the move it got before."""
+        move: a position that is the same in every input gets the move it got before, unless a card is face down."""
         on = np.flatnonzero(active)
-        keys = self.keys(on)
+        keys = [j if hidden else key for j, (key, hidden) in enumerate(zip(self.keys(on), self.concealed(on), strict=True))]
         audit = self.audited(len(on))
         first = {key: j for j, key in reversed(list(enumerate(keys))) if key not in self.moves}
         todo = sorted({*first.values(), *np.flatnonzero(audit)})
@@ -270,7 +279,7 @@ class Labeller(SuccessorNative):
                 move = self.moves.setdefault(keys[j], MOVE.pack(action, bytes(picks.astype(np.int8)), seen))
                 if MOVE.unpack(move)[2] != seen:
                     raise ValueError("a position with the same key has other inputs")
-        moves = np.frombuffer(b"".join(self.moves[key] for key in keys), MOVE_ROW)
+        moves = np.frombuffer(b"".join(self.moves.pop(key) if isinstance(key, int) else self.moves[key] for key in keys), MOVE_ROW)
         return on, moves["action"].astype(np.int32), moves["picks"].astype(np.int32)
 
     @torch.no_grad()
@@ -496,11 +505,9 @@ def main():
         args.encoder = encoder(model, args.cpu, args.threads)
     head = dict(native=native_sha, model=sha(args.model), stake=8)
     if args.bank:
-        from puzzle_bank import decisions, ordered
+        from puzzle_bank import in_turns
 
-        # The kinds take turns, each with its least covered items first.
-        turns = [ordered(q for q in decisions(args.bank, head) if q["kind"] == kind) for kind in args.kinds]
-        roots = (q for turn in itertools.zip_longest(*turns) for q in turn if q is not None)
+        roots = in_turns(args.bank, head, args.kinds)
     else:
         roots = (q for q in harvest(model, dev, args.roots or 8, args.seed_base, (1, 8)) if q["kind"] in args.kinds)
     head |= dict(short=args.short and SHORT, kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
@@ -529,7 +536,13 @@ def main():
     elif args.out.exists():
         args.out.unlink()
 
-    todo = (q for q in itertools.islice(roots, args.part[0], args.roots and args.roots * args.part[1], args.part[1]) if known(q) not in done)
+    def fresh(roots):
+        for q in roots:
+            if known(q) not in done:
+                done.add(known(q))
+                yield q
+
+    todo = fresh(itertools.islice(roots, args.part[0], args.roots and args.roots * args.part[1], args.part[1]))
     with args.out.open("a") as f:
         if not f.tell():
             f.write(json.dumps(head) + "\n")

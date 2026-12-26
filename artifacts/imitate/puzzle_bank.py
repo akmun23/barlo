@@ -22,6 +22,7 @@ import json
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import antezero_sim
@@ -313,13 +314,14 @@ def indexed(roots, spool):
     """Keep long scripts and decision payloads on scratch disk for random access."""
     for root in roots:
         offset = spool.tell()
-        spool.write(json.dumps(root, separators=(",", ":")).encode() + b"\n")
+        packed = zlib.compress(json.dumps(root, separators=(",", ":")).encode(), 1)
+        spool.write(len(packed).to_bytes(4, "little") + packed)
         yield offset, root
 
 
 def at_offset(spool, offset):
     spool.seek(offset)
-    return json.loads(spool.readline())
+    return json.loads(zlib.decompress(spool.read(int.from_bytes(spool.read(4), "little"))))
 
 
 def ordered(roots):
@@ -339,6 +341,14 @@ def ordered(roots):
                 continue
             done.update(cells)
             yield at_offset(spool, offset)
+
+
+def in_turns(paths, expected, kinds):
+    """The kinds take turns, each with its least covered items first."""
+    def turn(kind):
+        return ordered(q for q in decisions(paths, expected) if q["kind"] == kind)
+
+    return (q for turns in itertools.zip_longest(*map(turn, kinds)) for q in turns if q is not None)
 
 
 def report(have):

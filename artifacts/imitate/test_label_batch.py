@@ -91,6 +91,28 @@ def test_short_puzzles_end_after_their_blinds(setup, monkeypatch):
         native.close()
 
 
+def test_moves_are_reused_only_with_every_card_face_up(setup):
+    """What the player knows of a face-down card moves the scores but is in no key."""
+    model, receipt, path = setup
+    def face_down(obs, *_):
+        return (obs[108:1044].reshape(24, 39)[:, 7] == 1).any()
+
+    roots = lb.harvest(model, "cpu", 16, 93_300_000_000, (1, 8)) + lb.harvest(model, "cpu", 256, 93_300_001_000, (1, 8), face_down)
+    native = lb.Labeller(roots, len(roots), receipt=receipt, model_path=path, threads=2)
+    try:
+        lanes = native.reset([(i, 0) for i in range(len(roots))], False)
+        shown = np.array([face_down(obs) for obs in native.buf[0]])
+        hidden = native.concealed(np.arange(len(roots)))
+        assert hidden[shown].all() and shown.any() and not hidden.all()
+        first = native.decide(model, "cpu", lanes)
+        assert not any(isinstance(key, int) for key in native.moves)
+        assert set(native.moves) == {k for k, h in zip(native.keys(first[0]), hidden, strict=True) if not h}
+        again = native.decide(model, "cpu", lanes)
+        assert all(np.array_equal(a, b) for a, b in zip(first, again, strict=True))
+    finally:
+        native.close()
+
+
 def test_same_plan_in_another_order_is_dropped(setup):
     model, receipt, path = setup
     roots = lb.harvest(model, "cpu", 24, 93_100_000_000, (1, 1))
