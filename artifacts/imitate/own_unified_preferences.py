@@ -544,6 +544,12 @@ def main():
     p.add_argument("--lr", type=float, default=7e-5)
     p.add_argument("--run", action="store_true", help="train; default CPU audit only")
     p.add_argument(
+        "--device",
+        choices=("cuda", "cpu"),
+        default="cuda",
+        help="train on the selected device; CPU does not acquire the GPU lock",
+    )
+    p.add_argument(
         "--smoke-train",
         action="store_true",
         help="Run one tiny CPU optimizer/selection smoke; never save or promote weights",
@@ -570,6 +576,8 @@ def main():
     metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
     metadata["qualified_native"] = list(args.qualified_native)
     metadata["audit_only"] = not args.run
+    if args.run:
+        metadata["training_device"] = args.device
     proof = Provenance(metadata["model"], metadata["native"], metadata["ranker"], args.qualified_native)
     try:
         roots, pref, ties, controls, status, source_hashes = load(args.sources, proof, not args.run)
@@ -641,10 +649,14 @@ def main():
     if args.run:
         if not pref:
             raise RuntimeError("no exact-provenance terminal preferences; audit-only old labels are nominations")
-        cool()
-        with gpu():
-            device = torch.device("cuda")
-            train(model.to(device), data, roots, pref, ties, controls, args, metadata, device)
+        device = torch.device(args.device)
+        if device.type == "cuda":
+            cool()
+            with gpu():
+                train(model.to(device), data, roots, pref, ties, controls, args, metadata, device)
+        else:
+            model.eval_fp32 = True
+            train(model, data, roots, pref, ties, controls, args, metadata, device)
 
 
 if __name__ == "__main__":
