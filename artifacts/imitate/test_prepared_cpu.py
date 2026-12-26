@@ -435,3 +435,36 @@ def test_opening_clean_namespace_and_exclusions(tmp_path):
     (tmp_path / opening.EXCLUSIONS[0]).write_text("{}")
     with pytest.raises((KeyError, ValueError)):
         opening.validate_exclusion(plan, tmp_path)
+
+
+def test_exact_order_held_no_score_and_useful_target(monkeypatch):
+    import numpy as np
+    import order_clean_plan as order
+
+    assert np.array_equal(order.useful([[500, 0, 0, 0], [1, 1, 0, 0], [15, 0, 0, 1]], 100), [1., 1., -.85])
+    base, swap, hand = (0, (0, 1)), (teacher.REORDER, (1, 0)), (0, (1, 0))
+    arms = (base, {base: [], swap: [(1, 0)]}, {base: ([], 3), hand: ([(1, 0)], 3)}, lambda a: a, ["copy"])
+    monkeypatch.setattr(order, "split", lambda r: "test")
+    monkeypatch.setattr(order, "probe", lambda *a: pytest.fail("held score probe"))
+    got, ev = order.nominate(SimpleNamespace(blind_chips=100, chips=0), {}, arms)
+    assert got == [base, swap, hand]
+    assert not ev["short_probe"] and not any(k.startswith("score_probe") for k in ev)
+
+
+def test_exact_order_train_freezes_discovery_nomination(monkeypatch):
+    import order_clean_plan as order
+
+    monkeypatch.setattr(order, "split", lambda r: "train")
+    base, good, bad = (0, (0, 1)), (teacher.REORDER, (1, 0)), (teacher.REORDER, (0, 1))
+    arms = (base, {base: [], good: [(1, 0)], bad: [(0, 1)]}, {base: ([], 3)}, lambda a: a, ["flat-xmult"])
+    calls=[]
+    def probe(g, base, jm, cards, root, stage, indexes):
+        calls.append((stage, tuple(indexes)))
+        scores = {base: 10, good: 50, bad: 2} if stage == "discovery" else {base: 10, good: 1, bad: 70}
+        return {a: [[scores[a], 0, 0, 0] for _ in indexes] for a in jm}
+    monkeypatch.setattr(order, "probe", probe)
+    chosen, ev = order.nominate(SimpleNamespace(blind_chips=100, chips=0), {}, arms)
+    assert chosen == [base, good, bad]
+    assert calls == [("discovery", (0, 1)), ("confirmation", (0, 1, 2, 3))]
+    assert ev["positive"] and ev["adverse"]
+    assert ev["score_probe_confirmation"][1][0][0] == 1
