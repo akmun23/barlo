@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import time
 from pathlib import Path
@@ -13,14 +12,10 @@ import experiment_multihorizon as mh
 import numpy as np
 import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
-from computed import Buffers, greedy, load_policy
+from computed import Buffers, greedy, load_policy, sha
 from imitate import cool, gpu
 
 OUT = Path("artifacts/imitate")
-
-
-def sha(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
 @torch.no_grad()
@@ -61,8 +56,6 @@ def games(model, todo, dev, slots=448, threads=8, ranker=None, dual_sort=False):
             act[on], picks[on] = greedy([model], dev, *(z[on] for z in buf), comp)
         else:
             decks = [DECKS.index(todo[int(game[i])][0]) for i in on]
-            if hasattr(ranker, "native_context"):
-                ranker.native_context(core, on)
             act[on], picks[on] = ranker.act(model, dev, *(z[on] for z in buf), comp, decks)
         info = core.step_active(act, picks, live, *buf)
         if info["illegal"][on].any():

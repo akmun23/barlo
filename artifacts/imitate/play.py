@@ -16,7 +16,7 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import Buffers, greedy, load_policy
 from imitate import cool, gpu
 
-STORE, BASE = Path("artifacts/imitate/games.json"), json.load(open("artifacts/upstream/duel_16m.json"))
+STORE = Path("artifacts/imitate/games.json")
 
 
 def policies(name, groups, dev):
@@ -71,7 +71,7 @@ def games(models, todo, dev, slots=448, threads=8):
     return np.array([res[g] for g in range(len(todo))], float)
 
 
-def report(name, new, todo):
+def report(new, baseline):
     w, a = new.T
     n = len(w)
     reach = [(a >= k).sum() for k in range(1, 9)]
@@ -81,7 +81,7 @@ def report(name, new, todo):
     )
     old = {
         ("General" if k == "general" else "public 45% model"): np.array([x[0] for x in g], float)
-        for k, g in BASE["games"].items()
+        for k, g in baseline["games"].items()
     }
     for k, g in old.items():
         m = min(n, len(g))
@@ -96,9 +96,10 @@ if __name__ == "__main__":
     p.add_argument("names", nargs="+")
     p.add_argument("--games", type=int, default=900)
     args = p.parse_args()
+    baseline = json.loads(Path("artifacts/upstream/duel_16m.json").read_text())
     cool()
     todo = [(DECKS[g % 15], 63_000_500_000 + g // 15) for g in range(args.games)]
-    assert [list(t) for t in todo[:900]] == BASE["todo"][: len(todo)]
+    assert [list(t) for t in todo[:900]] == baseline["todo"][: len(todo)]
     probe = BalatroVecEnv(1, threads=1, **mh.options())
     groups = probe.groups
     probe.close()
@@ -108,7 +109,7 @@ if __name__ == "__main__":
             new = games(policies(name, groups, torch.device("cuda")), todo, torch.device("cuda"))
             torch.cuda.empty_cache()
         print(f"{name}: {time.perf_counter() - t0:.0f}s")
-        report(name, new, todo)
+        report(new, baseline)
         store = json.loads(STORE.read_text()) if STORE.exists() else {}
         store[name] = new.tolist()
         STORE.write_text(json.dumps(store))

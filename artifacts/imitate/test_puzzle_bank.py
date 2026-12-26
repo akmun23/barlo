@@ -12,7 +12,7 @@ import pytest
 import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv, StartPool
-from label_journal import sha
+from computed import sha
 
 MODEL = Path(__file__).with_name("own_successor.pt")
 
@@ -58,7 +58,8 @@ def test_secret_hands_are_recognised(monkeypatch):
 
 
 @pytest.mark.skipif(not MODEL.exists(), reason="needs the local model")
-def test_cells_match_the_replayed_game(tmp_path):
+def test_cells_match_the_replayed_game(tmp_path, monkeypatch):
+    monkeypatch.setattr(pb.lb, "HARVEST_THREADS", 2)
     receipt = exact.native_receipt_fields(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
     probe = BalatroVecEnv(1, threads=1, **mh.options())
     device = "cuda" if torch.cuda.is_available() else "cpu"

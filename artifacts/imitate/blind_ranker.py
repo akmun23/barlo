@@ -1,24 +1,11 @@
-"""Learn a candidate-level action advantage from paired native blind/terminal outcomes.
-
-The native solver computes visible play scores and probabilities. A small ensemble
-learns the relative benefit of each complete macro versus the incumbent; no rule
-dictates that a particular hand, card, or action must be chosen.
-"""
-
+"""Inference for saved blind ranker ensembles used by the evaluators."""
 from __future__ import annotations
-
-import argparse
-import json
-from pathlib import Path
 
 import numpy as np
 import torch
-from antezero_agent.env import ACTIONS, DECKS
-from computed import greedy
-from own_action_teacher import allowed
-from own_terminal_teacher import BASE, Native
+from antezero_agent.env import ACTIONS
+from computed import allowed, canonical, greedy, macro
 from torch import nn
-from train_blind_preferences import act_arrays, canonical, group, macro, pack
 
 PLAY = np.array([a.startswith("PLAY") for a in ACTIONS])
 DISCARD = ACTIONS.index("DISCARD")
@@ -95,74 +82,6 @@ def features(obs, c, deck, base_a, base_p, alt_a, alt_p):
     return np.nan_to_num(np.concatenate([context, a, b, b - a], axis=1).astype(np.float32), nan=0, posinf=6, neginf=-6)
 
 
-def counts(a, b):
-    pairs = [(x, y) for x, y in zip(a, b, strict=True) if x is not None and y is not None]
-    if not pairs:
-        return None
-    loss = sum(x[0] and not y[0] for x, y in pairs)
-    gain = sum(y[0] and not x[0] for x, y in pairs)
-    return [loss, len(pairs) - gain - loss, gain]
-
-
-def key(root, arm):
-    return root["deck"], root["seed"], root["script"], canonical(arm)
-
-
-def dataset():
-    roots = []
-    rawrows = []
-    terminal = {}
-    conf = {}
-    for stem in (
-        "own_blind_teacher",
-        "own_blind_controls",
-        "own_blind_teacher_extended",
-        "own_blind_controls_extended",
-        "own_boss_teacher",
-        "own_blind_teacher_weak",
-        "own_blind_controls_weak",
-    ):
-        report = BASE / (stem + ".json")
-        if not report.exists():
-            continue
-        for r in json.loads(report.read_text())["roots"]:
-            a, b = [macro(*m) for m in r["actions"]]
-            k = key(r["root"], b)
-            conf[k] = counts(*r["confirmation"])
-            if "terminal" in r:
-                terminal[k] = counts(*r["terminal"])
-        for r in json.loads((BASE / (stem + ".discovery.json")).read_text()):
-            i = len(roots)
-            roots.append(r["root"])
-            arms = [macro(*m) for m in r["actions"]]
-            for j, b in enumerate(arms[1:], 1):
-                if canonical(arms[0]) == canonical(b):
-                    continue
-                lab = counts(r["discovery"][0], r["discovery"][j])
-                if lab is not None:
-                    k = key(r["root"], b)
-                    rawrows.append((i, arms[0], b, lab, terminal.get(k), conf.get(k)))
-    native = Native(roots, 384)
-    data, raw, valid = pack(native, roots)
-    native.close()
-    rawrows = [r for r in rawrows if valid[r[0]]]
-    ids = np.asarray([r[0] for r in rawrows])
-    ba, bp = act_arrays([r[1] for r in rawrows])
-    aa, ap = act_arrays([r[2] for r in rawrows])
-    d = np.asarray([DECKS.index(roots[i]["deck"]) for i in ids])
-    x = features(raw[0][ids], [v[ids] for v in data[4:]], d, ba, bp, aa, ap)
-    y = np.asarray([r[3] for r in rawrows], np.float32)
-    t = np.asarray([r[4] if r[4] is not None else [0, 0, 0] for r in rawrows], np.float32)
-    held = np.asarray([group(roots[i]) for i in ids])
-    c = np.asarray([r[5] if r[5] is not None else [0, 0, 0] for r in rawrows], np.float32)
-    bits = np.sum(np.where(bp >= 0, 1 << np.maximum(bp, 0), 0), axis=1)
-    matches = (data[6][ids] == bits[:, None]) & (bits[:, None] > 0) & PLAY[ba, None]
-    base_clear = data[7][ids][np.arange(len(ids)), matches.argmax(1), 1]
-    last = raw[0][ids, 13] <= 1
-    risk = last & PLAY[ba] & matches.any(1) & (base_clear < 0.5)
-    return x, y, t, c, ids, held, aa, last, risk
-
-
 class Net(nn.Module):
     def __init__(self, n):
         super().__init__()
@@ -172,129 +91,12 @@ class Net(nn.Module):
         return self.net(x).reshape(-1, 2, 3)
 
 
-def train(args):
-    torch.set_num_threads(2)
-    torch.manual_seed(97)
-    rng = np.random.default_rng(98)
-    x, y, t, c, ids, held, aa, last, risk = dataset()
-    mu = x[~held].mean(0)
-    sd = np.maximum(x[~held].std(0), 0.02)
-    xx = torch.tensor(np.clip((x - mu) / sd, -8, 8))
-    yy = torch.tensor(y)
-    tt = torch.tensor(t)
-    train_ids = np.unique(ids[~held])
-    validation = np.flatnonzero(held)
-    members = []
-    preds = []
-    print(
-        json.dumps(
-            dict(
-                pairs=len(y),
-                roots=len(np.unique(ids)),
-                held_roots=len(np.unique(ids[held])),
-                terminal=int((t.sum(1) > 0).sum()),
-            )
-        ),
-        flush=True,
-    )
-    for k in range(5):
-        net = Net(x.shape[1])
-        opt = torch.optim.AdamW(net.parameters(), lr=0.002, weight_decay=0.02)
-        sampled = rng.choice(train_ids, len(train_ids), replace=True)
-        multiplicity = {i: int((sampled == i).sum()) for i in np.unique(sampled)}
-        tr = np.asarray([j for j, i in enumerate(ids) if i in multiplicity and not held[j]])
-        counts_root = {i: int((ids[tr] == i).sum()) for i in multiplicity}
-        wt = torch.tensor([multiplicity[ids[j]] / counts_root[ids[j]] for j in tr], dtype=torch.float32)
-        best = None
-        for ep in range(150):
-            net.train()
-            for sel in np.array_split(rng.permutation(len(tr)), max(1, (len(tr) + 63) // 64)):
-                j = tr[sel]
-                w = wt[sel]
-                o = net(xx[j]).log_softmax(-1)
-                loss = (-(o[:, 0] * yy[j]).sum(1) * w).sum() / ((yy[j].sum(1) * w).sum())
-                if tt[j].sum() > 0:
-                    loss += 0.3 * (-(o[:, 1] * tt[j]).sum(1) * w).sum() / ((tt[j].sum(1) * w).sum())
-                opt.zero_grad()
-                loss.backward()
-                opt.step()
-            net.eval()
-            with torch.no_grad():
-                v = net(xx[validation]).log_softmax(-1)
-                nll = float(-(v[:, 0] * yy[validation]).sum() / yy[validation].sum())
-            if best is None or nll < best[0]:
-                best = (nll, {n: p.detach().clone() for n, p in net.state_dict().items()}, ep)
-        net.load_state_dict(best[1])
-        members.append(best[1])
-        with torch.no_grad():
-            p = net(xx).softmax(-1).numpy()
-            preds.append(p[:, :, 2] - p[:, :, 0])
-        print(json.dumps(dict(member=k, nll=best[0], epoch=best[2] + 1)), flush=True)
-    pred = np.stack(preds)
-    qualified = PLAY[aa]
-    reports = {}
-    for scope, support in (("last_play_risk", risk), ("last", last), ("all", np.ones(len(aa), bool))):
-        candidates = []
-        for weight in (0.0, 0.25, 0.5, 1.0):
-            pred_combined = pred[:, :, 0] + weight * pred[:, :, 1]
-            lower = pred_combined.mean(0) - 1.5 * pred_combined.std(0)
-            for threshold in (0.0, 0.05, 0.1, 0.15, 0.2, 0.3, 0.4, 0.5):
-                gains = harms = cg = ch = tg = th = n = 0
-                for i in np.unique(ids[held]):
-                    j = np.flatnonzero((ids == i) & held & qualified & support & (lower > threshold))
-                    if len(j):
-                        q = j[np.argmax(lower[j])]
-                        gains += int(y[q, 2])
-                        harms += int(y[q, 0])
-                        cg += int(c[q, 2])
-                        ch += int(c[q, 0])
-                        tg += int(t[q, 2])
-                        th += int(t[q, 0])
-                        n += 1
-                candidates.append(
-                    dict(
-                        scope=scope,
-                        weight=weight,
-                        threshold=threshold,
-                        chosen=n,
-                        gains=gains,
-                        harms=harms,
-                        confirmed_gains=cg,
-                        confirmed_harms=ch,
-                        terminal_gains=tg,
-                        terminal_harms=th,
-                    )
-                )
-        # Prefer validation terminal support with no large blind regression. All selection is
-        # on held source games; actual fresh full games still determine deployment.
-        valid = [z for z in candidates if z["gains"] > 2 * z["harms"] and z["confirmed_gains"] > z["confirmed_harms"]]
-        best = max(
-            valid or candidates,
-            key=lambda r: (
-                r["terminal_gains"] - 2 * r["terminal_harms"],
-                r["confirmed_gains"] - 2 * r["confirmed_harms"],
-                r["gains"] - 2 * r["harms"],
-                r["threshold"],
-            ),
-        )
-        reports[scope] = best
-        ck = dict(
-            mu=torch.tensor(mu),
-            sd=torch.tensor(sd),
-            members=members,
-            threshold=best["threshold"],
-            terminal_weight=best["weight"],
-            scope=scope,
-            metrics=best,
-            validation=candidates,
-        )
-        dest = Path(args.out)
-        if scope != "last_play_risk":
-            dest = dest.with_name(dest.stem + "_" + scope + dest.suffix)
-        tmp = dest.with_suffix(".tmp")
-        torch.save(ck, tmp)
-        tmp.replace(dest)
-    print(json.dumps(reports), flush=True)
+def act_arrays(arms):
+    a = np.asarray([m[0] for m in arms], np.int32)
+    p = np.full((len(arms), 5), -1, np.int32)
+    for j, m in enumerate(arms):
+        p[j, : len(m[1])] = m[1]
+    return a, p
 
 
 class BlindRanker:
@@ -372,9 +174,3 @@ class BlindRanker:
             p[j] = ap[q]
         self.changed += len(chosen)
         return a, p
-
-
-if __name__ == "__main__":
-    p = argparse.ArgumentParser()
-    p.add_argument("--out", default=str(BASE / "own_blind_ranker.pt"))
-    train(p.parse_args())

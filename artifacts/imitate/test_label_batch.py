@@ -11,7 +11,7 @@ import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv
 from antezero_agent.models import _make
-from label_journal import sha
+from computed import sha
 
 CONFIG = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
 PLAY = lb.NAMES.index("PLAY")
@@ -37,7 +37,9 @@ def setup(tmp_path_factory):
     path = tmp_path_factory.mktemp("model") / "tiny.pt"
     path.write_bytes(b"unused: the labeller is handed the model itself")
     receipt = exact.native_receipt_fields(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
-    return model, receipt, path
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(lb, "HARVEST_THREADS", 2)
+        yield model, receipt, path
 
 
 def test_last_hand_labels_match_the_known_answer(setup):
@@ -149,3 +151,12 @@ def test_race_finds_the_best_move_and_skips_dead_ones():
     left, seen, dull = lb.race({0: list(strength), 1: ["a", "b"]}, (8, 16, 32), play)
     assert left[0][0] == "best" and len(left[0]) == 2 and dull == {1}
     assert len(seen[0, "best"]) == 56 and len(seen[1, "a"]) == 8
+
+
+def test_labeller_rejects_unqualified_actor(setup, monkeypatch):
+    import successor_native_canary as canary
+
+    _, receipt, path = setup
+    monkeypatch.setattr(canary, "ACTOR_QUALIFICATION", (canary.ACTOR_QUALIFICATION[0], "0" * 64))
+    with pytest.raises(ValueError, match="qualified actor/native receipt differs"):
+        lb.Labeller([], 1, receipt=receipt, model_path=path)

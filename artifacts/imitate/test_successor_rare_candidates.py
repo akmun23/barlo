@@ -9,9 +9,8 @@ import json
 
 import antezero_sim as sim
 import pytest
-from mechanic_coverage_audit import INV, group
-from successor_mechanic_candidates import candidate_evidence
-from test_successor_final_boss_candidates import Board, PLAY, SELL, idx
+from successor_mechanic_candidates import INV, candidate_evidence, group
+from test_successor_final_boss_candidates import PLAY, SELL, Board, idx
 
 USE = idx("USE_CONS_0")
 DISCARD = idx("DISCARD")

@@ -4,8 +4,12 @@ RESEARCH ONLY: new inputs are a new observation contract. The added layers start
 them is exactly the old one until training finds a use for them.
 """
 
+import hashlib
+from pathlib import Path
+
 import numpy as np
 import torch
+from antezero_agent.env import ACTIONS
 from antezero_agent.models import _make
 from antezero_agent.models import hand_select as hs
 from order_proposal_features import action_delta, pack_table
@@ -23,20 +27,28 @@ GLOB, FOOL, ROWS, COLS, PLAYS = (
 )  # column FOOL of the whole-game values is an id: what The Fool would copy
 GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
 
-DIRECT_NATIVE_SHA = "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
-DIRECT_CONTRACT = "research-direct-scoring-v18-unpublished"
-RESIDUAL_CONTRACT = "research-action-residual-v18-unpublished"
-RESEARCH_CONTRACTS = (DIRECT_CONTRACT, RESIDUAL_CONTRACT)
-# V18 Stone hidden-rank observation/scoring defect; do not train or evaluate adapters.
-DIRECT_NATIVE_QUALIFIED = False
+
+def sha(path):
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def require_direct_native():
-    if not DIRECT_NATIVE_QUALIFIED:
-        raise ValueError("direct scoring native quarantined pending public-state correction")
-    from label_journal import require_clean_native
+def macro(a, p):
+    return int(a), tuple(int(s) for s in p)
 
-    require_clean_native(DIRECT_NATIVE_SHA)
+
+def canonical(m):
+    a, p = m
+    return ("PLAY" if ACTIONS[a].startswith("PLAY") else ACTIONS[a], tuple(p))
+
+
+def allowed(a, picks, mask, spec, vmap):
+    if not mask[a] or len(picks) > 5 or len(set(picks)) != len(picks) or any(p < 0 or p >= 24 for p in picks):
+        return False
+    vi = vmap[a]
+    if vi < 0 or spec[vi, 1] < 0:
+        return not picks
+    lo, hi, bits = map(int, spec[vi])
+    return lo <= len(picks) <= hi and all(bits & (1 << p) for p in picks)
 
 
 DIRECT_GLOB, DIRECT_ITEM = 61, 4
@@ -57,7 +69,6 @@ class DirectScoring(nn.Module):
         return self.glob(data[:, :DIRECT_GLOB]), self.item(data[:, DIRECT_GLOB:].reshape(-1, ROWS, DIRECT_ITEM))
 
 
-PUBLIC_HISTORY_CONTRACT = "research-public-history-v1-dormant"
 TAG_CONTEXT_SIZE, HISTORY_CONTEXT_SIZE, DISCARD_CONTEXT_SIZE = 96, 48, 53
 PUBLIC_HISTORY_SIZE = TAG_CONTEXT_SIZE + HISTORY_CONTEXT_SIZE + DISCARD_CONTEXT_SIZE + 3
 
@@ -122,23 +133,6 @@ class ActionResidual(nn.Module):
         return contrast * (p - d) * 0.5
 
 
-def research_adapter(model, contract):
-    if contract == DIRECT_CONTRACT:
-        model.computed.direct = DirectScoring(model.d)
-    elif contract == RESIDUAL_CONTRACT:
-        model.computed.residual = ActionResidual()
-    else:
-        raise ValueError("unsupported research adapter")
-
-
-def adapter_shapes(contract, d):
-    if contract == DIRECT_CONTRACT:
-        return {"computed.direct.glob.weight": (d, DIRECT_GLOB), "computed.direct.item.weight": (d, DIRECT_ITEM)}
-    if contract == RESIDUAL_CONTRACT:
-        return {"computed.residual.pick.weight": (1, N_STEP), "computed.residual.play.weight": (1, 8)}
-    raise ValueError("unsupported research adapter")
-
-
 def zero_last(*layers):
     nn.init.zeros_(layers[-1].weight)
     nn.init.zeros_(layers[-1].bias)
@@ -195,45 +189,15 @@ class WithTokens(PackedEncoder):
         return super().forward(self.add(x) if self.add is not None else x, src_key_padding_mask)
 
 
-def direct_checkpoint_contract(contract=DIRECT_CONTRACT):
-    from label_journal import CLEAN_NATIVE
-
-    if contract not in RESEARCH_CONTRACTS:
-        raise ValueError("unsupported research adapter")
-    return dict(
-        version=contract,
-        required_native=DIRECT_NATIVE_SHA,
-        label_native=CLEAN_NATIVE,
-        input_size=DIRECT_SIZE if contract == DIRECT_CONTRACT else N_STEP + 8,
-        published=False,
-    )
-
-
-def load_policy(path, groups, dev="cpu", *, direct=False):
+def load_policy(path, groups, dev="cpu"):
     ck = torch.load(path, map_location="cpu", weights_only=True)
     if "public_history_contract" in ck or any(k.startswith("computed.history.") for k in ck["model"]):
         raise ValueError("dormant public history contract requires independent qualification")
-    if direct:
-        require_direct_native()
-        from pathlib import Path
-
-        import antezero_sim
-        from label_journal import sha
-
-        if sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != DIRECT_NATIVE_SHA:
-            raise ValueError("direct scorer requires exact isolated native wheel")
-        contract = ck.get("direct_scoring_contract", {}).get("version")
-        if contract not in RESEARCH_CONTRACTS or ck.get("direct_scoring_contract") != direct_checkpoint_contract(
-            contract
-        ):
-            raise ValueError("unqualified direct-scoring tensor contract")
-    elif "direct_scoring_contract" in ck:
+    if "direct_scoring_contract" in ck:
         raise ValueError("direct-scoring checkpoint requires isolated research evaluator")
     m = _make(ck["config"], groups)
     if any(k.startswith("computed.") for k in ck["model"]):
         m.computed = Computed(m.d)
-        if direct:
-            research_adapter(m, contract)
     m.load_state_dict(ck["model"])
     return m.float().to(dev), ck["config"]
 

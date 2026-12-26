@@ -14,10 +14,12 @@ from collections import Counter
 import antezero_sim as sim
 import numpy as np
 import pytest
-from mechanic_coverage_audit import INV, group
-from mechanic_requirements import PLANET_HANDS
+from successor_mechanic_candidates import INV, group
 from test_successor_final_boss_candidates import PLAY, Board, idx
+from test_successor_planet_candidates import NORMAL, SECRET
 from test_successor_rare_candidates import inject_jokers, keys
+
+PLANETS = (NORMAL - {"c_black_hole"}) | {key for key, _ in SECRET}
 
 # Native injection families/indices, data_gen.rs ALL_TAROTS/ALL_SPECTRALS.
 TAROTS = tuple(
@@ -171,7 +173,7 @@ def test_cash_effect(item, cash, jokers):
     "item,allowed",
     [
         ("c_emperor", frozenset(TAROTS)),
-        ("c_high_priestess", frozenset(PLANET_HANDS)),
+        ("c_high_priestess", frozenset(PLANETS)),
         ("c_judgement", frozenset(k for k, r in RARITY.items() if 1 <= r <= 3)),
     ],
 )
@@ -300,7 +302,7 @@ def test_immolate_destroy_five_cash_and_cryptid_physical_copies():
 def test_consumable_inventory_no_unreviewed_native_items():
     # Distinct effects listed in this file plus the linked prior actual proofs.
     native = {key for key, _, _ in sim.centers() if key.startswith("c_")} - {"c_base"}
-    assert native == set(TAROTS) | set(SPECTRALS) | set(PLANET_HANDS)
+    assert native == set(TAROTS) | set(SPECTRALS) | set(PLANETS)
     covered = (
         PRIOR
         | {x[0] for x in TARGETED}

@@ -1,6 +1,7 @@
 """Run with `. artifacts/computed/env.sh` first; uses the CPU only."""
 
 import itertools
+from types import SimpleNamespace
 
 import experiment_multihorizon as mh
 import numpy as np
@@ -57,13 +58,6 @@ def draw(m, z):
         [m], [1.0], [o], c, r, a[r], vi[r], lo[r], hi[r], el[r], torch.from_numpy(z[3]).long()[r], z[3], sample=True
     )
     return a, pk, logp.index_add(0, r, e)
-
-
-def test_critic_split_does_not_correlate_with_sequential_deck_order():
-    from own_value_pretrain import partition
-
-    for deck in range(15):
-        assert {partition(77_000_000_000 + i) for i in range(deck, 3600, 15)} == set(range(5))
 
 
 def test_terminal_advantages_preserve_long_horizon_and_reset_boundary():
@@ -202,130 +196,6 @@ def test_action_residual_zero_and_masks():
     assert residual.play.weight.grad.abs().sum() > 0
 
 
-def test_ppo_complete_cohort_true_targets_and_state_visit_weight():
-    from ppo_complete_cohort import CompleteCohort, Start
-
-    starts = [Start(1, "A", 0, 0), Start(2, "B", 1, 3, "own-source")]
-    cohort = CompleteCohort(starts, "frozen-policy", 42, limit=2)
-    for t in range(5):
-        lanes = np.array([0, 1]) if t < 2 else np.array([1])
-        n = len(lanes)
-        obs = np.array([[t, i] for i in lanes], np.float32)
-        cohort.observe("frozen-policy", lanes, [obs], np.zeros(n, np.int32), np.full((n, 5), -1, np.int32),
-                       np.full(n, -0.5), np.full(n, 0.4))
-        obs.fill(-999)
-        if t == 1:
-            cohort.finish(0, terminated=True, truncated=False, won=False)
-            with pytest.raises(ValueError, match="complete cohort"):
-                cohort.pack()
-        if t == 4:
-            cohort.finish(1, terminated=True, truncated=False, won=True)
-    d = cohort.pack()
-    assert d["target"].tolist() == [0., 0., 1., 1.]
-    assert np.allclose(d["advantage"], [-.4, -.4, .6, .6])
-    assert np.allclose(d["actor_weight"], d["critic_weight"])
-    assert np.isclose(d["critic_weight"] @ d["target"], 5 / 7)
-    assert np.isclose(d["episode_weight"] @ d["target"], .5)
-    assert (d["inputs"][0] >= 0).all()
-    assert cohort.length.tolist() == [2, 5]
-    with pytest.raises(ValueError, match="independent complete-cohort"):
-        CompleteCohort([starts[0], Start(3, "A", 1, 0)], "frozen-policy", 42, 2)
-    c = CompleteCohort(starts[:1], "frozen-policy", 42, 1)
-    args = ([0], [np.zeros((1, 1))], np.zeros(1, np.int32), np.full((1, 5), -1), [-.5], [.5])
-    with pytest.raises(ValueError, match="mixed policy"):
-        c.observe("different-policy", *args)
-    c.observe("frozen-policy", *args)
-    c.finish(0, terminated=False, truncated=True, won=False)
-    with pytest.raises(ValueError, match="censored"):
-        c.pack()
-
-
-def test_ppo_critic_detach_and_post_update_kl():
-    from ppo_complete_cohort import final_policy_stats, terminal_logits
-    from torch import nn
-
-    class Actor(nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.encoder = nn.Linear(1, 1, bias=False)
-            self.actor = nn.Linear(1, 2, bias=False)
-            self.terminal_win = nn.Linear(1, 1, bias=False)
-
-    m = Actor()
-    with torch.no_grad():
-        m.encoder.weight.fill_(1.)
-        m.actor.weight.copy_(torch.tensor([[1.], [-1.]]))
-        m.terminal_win.weight.fill_(1.)
-    x = torch.ones(1, 1)
-    opt = torch.optim.SGD(m.parameters(), lr=.1)
-    old = m.actor(m.encoder(x)).log_softmax(1).detach().clone()
-    # V2: critic-only gradients modify actor probabilities through shared encoder.
-    m.terminal_win(m.encoder(x)).sum().backward()
-    opt.step()
-    opt.zero_grad()
-    changed = m.actor(m.encoder(x)).log_softmax(1).detach().clone()
-    assert not torch.equal(old, changed)
-    terminal_logits(m, m.encoder(x)).sum().backward()
-    assert m.encoder.weight.grad is None and m.terminal_win.weight.grad is not None
-    opt.step()
-    assert torch.equal(changed, m.actor(m.encoder(x)).log_softmax(1))
-    # Scalar loss weights do not proportionally scale a separate Adam step.
-    def adam_step(scale):
-        p = nn.Parameter(torch.tensor([1.]))
-        o = torch.optim.Adam([p], lr=.1)
-        (scale * p.square().sum()).backward()
-        o.step()
-        return p.detach()
-    assert torch.allclose(adam_step(.25), adam_step(1.), atol=1e-6)
-    args = (np.array([-2., -2.]), np.array([.5, .5]), np.array([0, 1]), np.array([0, 3]))
-    pre = final_policy_stats(args[0], args[0], *args[1:])
-    post = final_policy_stats(args[0], args[0] + np.log(2), *args[1:])
-    assert pre["all"]["kl"] == 0. and post["all"]["kl"] == pytest.approx(1 - np.log(2))
-    assert post["all"]["clip"] == 1. and set(post["by_start"]) == {"0:0", "1:3"}
-    with pytest.raises(ValueError, match="nonfinite"):
-        final_policy_stats(args[0], args[0] + 1000, *args[1:])
-
-
-def test_ppo_public_reseed_parity_checks_exact_lane_and_computed_bytes():
-    from types import SimpleNamespace
-
-    from ppo_complete_cohort import verify_reseed
-
-    fp = [(1, 2), (3, 4)]
-    core = SimpleNamespace(policy_fingerprints=lambda lanes, *buf: [fp[i] for i in lanes])
-    comp = [np.array([[0.], [1.]], np.float32)]
-    expected = [(fp[i], [comp[0][i].copy()]) for i in [1, 0]]
-    verify_reseed(core, [1, 0], [], [comp[0][[1, 0]]], expected)
-    with pytest.raises(ValueError, match="fingerprint"):
-        verify_reseed(core, [0, 1], [], comp, expected)
-    changed = comp[0][[1, 0]].copy()
-    changed[1, 0] = -0.
-    with pytest.raises(ValueError, match="computed"):
-        verify_reseed(core, [1, 0], [], [changed], expected)
-
-
-def test_ppo_value_sampling_and_stratified_independent_baseline():
-    from ppo_complete_cohort import held_value_deltas, value_cell_baseline, value_root_selected
-
-    roots = [dict(script=f"seed D0\nmove {i}", fingerprint=[i, 1], outcome={"won": False}) for i in range(100)]
-    before = [value_root_selected(r, .1) for r in roots[:20]]
-    for r in roots:
-        r["outcome"]["won"] = True
-    assert before == [value_root_selected(r, .1) for r in roots][:20]
-    assert 0 < sum(value_root_selected(r, .1) for r in roots) < len(roots)
-    d, a = np.array([0, 0, 1, 1]), np.array([1, 1, 7, 7])
-    y = np.array([0, 0, 1, 1])
-    baseline = value_cell_baseline(y, d, a, d, a)
-    assert baseline[0] < .5 < baseline[2]
-    better = np.array([.1, .1, .9, .9])
-    stats = held_value_deltas(better, baseline, y, d, a, np.arange(4))
-    assert stats["all"]["nll"]["ucb"] < 0 and stats["all"]["brier"]["ucb"] < 0
-    assert set(stats["by_cell"]) == {"0:1", "1:7"}
-    single = held_value_deltas(better, baseline, y, d, a, np.zeros(4, int))
-    assert single["all"]["nll"]["ucb"] is None
-
-
-
 def test_public_history_adapter_zero_parity_and_each_public_field():
     from computed import GLOB, PUBLIC_HISTORY_SIZE, ROWS, PublicHistoryAdapter, on_device, public_history_inputs
 
@@ -378,3 +248,173 @@ def test_public_history_adapter_zero_parity_and_each_public_field():
             assert torch.allclose(q[0, 1] - baseline[0, 1], torch.ones(16))
             assert torch.equal(q[:, 2:], baseline[:, 2:])
             assert torch.equal(q[1], baseline[1])
+
+
+def test_order_proposal_ordered_prefix_unknown_stop_and_zero_adapter():
+    import order_proposal_features as op
+
+    proposals = torch.tensor([[[0, 1, 2, -1, -1], [1, 0, 2, -1, -1], [0, 2, 1, -1, -1]]])
+    f = torch.tensor([[[.3, .1, 0., 0., 0., 0.], [.7, .2, 0., 0., 0., 0.], [.1, 0., 0., 0., 0., 0.]]])
+    valid = torch.tensor([[True, True, False]])
+    p = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1]]))
+    q = op.prefix_features(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert p[0, 2, 0] == f[0, 0, 0] and q[0, 2, 0] == f[0, 1, 0]
+    assert p[0, 2, -1] == q[0, 2, -1] == 1 and not p[0, 4].any()
+    stop = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1, 2]]))
+    assert stop[0, op.MAX_HAND, -1] == 1
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, 2]])).any()
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, -1]])).any()
+    assert not op.gate_features(f[:, :0], valid[:, :0]).any()
+    adapter = op.OrderProposalResidual()
+    baseline = torch.randn(1, op.MAX_HAND + 1)
+    assert torch.equal(baseline, baseline + adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]])))
+    gate = torch.randn(1)
+    assert torch.equal(gate, gate + adapter.gate_delta(f, valid))
+    with torch.no_grad():
+        adapter.pick.weight[0, 0] = 1.
+    a = adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]]))
+    b = adapter.pick_delta(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert a[0, 2] != b[0, 2] and a[0, 4] == b[0, 4] == 0
+
+
+def test_order_adapter_shared_macro_routes_and_legal_masks(monkeypatch):
+    import computed as comp
+    import numpy as np
+    import order_proposal_features as op
+    from puzzle_rollout_compute import action_logp
+    from torch import nn
+
+    n = 2
+    data = op.pack_table([
+        [([1, 0, -1, -1, -1], 1, [1., 0., 0., 0., 0., 0.]),
+         ([4, 0, -1, -1, -1], 1, [2., 0., 0., 0., 0., 0.])],
+        [([1, 0, -1, -1, -1], 1, [1., 0., 0., 0., 0., 0.])],
+    ])
+    c = {"order": tuple(torch.from_numpy(a) for a in data)}
+    with pytest.raises(ValueError, match="invalid order proposal"):
+        op.pack_table([[([1, 1, -1, -1, -1], 1, [0.] * op.ORDER_FEATURES)]])
+    state = SimpleNamespace(step=lambda *a: torch.zeros(n, 1, op.MAX_HAND + 1))
+    m = SimpleNamespace(
+        actions=["REORDER_JOKERS", "PLAY_HIGH_CARD", "JOKER_FRONT_0"], computed=state,
+        jmove_mask=torch.tensor([False, False, True]), jmove_gate=lambda r: torch.zeros(n, 1),
+        d=1, sel_verb_reorder_jokers=0, sel_ht=torch.full((2,), -1),
+        sel_q=lambda q: q[:, :1] * 0, sel_verb=nn.Embedding(2, 1), hand_emb=nn.Embedding(13, 1),
+        sel_k=nn.Identity(), sel_cond=nn.Identity(), sel_he=torch.zeros(2), sel_stop=torch.zeros(1),
+        _prep_hand_info=lambda info: None, _eval_hand=lambda chosen, prep: torch.full((n,), 12),
+        enc=nn.Identity(), card_off=0, card_rows=1, cf=1,
+    )
+    ro = torch.zeros(n, 1)
+    outputs = (torch.zeros(n, 3), None, torch.zeros(n, op.MAX_HAND, 1), ro,
+               (torch.zeros(n, 1), torch.zeros(n, 1)), torch.zeros(n, 20, 1))
+    m._rows = lambda *a: outputs
+    monkeypatch.setattr(comp, "host_token_lengths", lambda *a: np.ones(n, int))
+    monkeypatch.setattr(comp, "WithTokens", lambda *a: SimpleNamespace(configure=lambda *a: None))
+    monkeypatch.setattr(comp.hs, "HandMasker", lambda *a, **k: SimpleNamespace(
+        active=torch.zeros(n, dtype=torch.bool),
+        card_stop=lambda chosen: (torch.zeros_like(chosen), torch.zeros(n, dtype=torch.bool)),
+    ))
+    legal = torch.tensor([[True, True, False], [False, True, True]])
+    def actions():
+        out = comp.forward(m, ro, ro.numpy(), c, amp=False)
+        return action_logp(m, out[0], out[3], legal)
+
+    args = ([m], [1.], [outputs], c, torch.arange(n), torch.tensor([0, 1]), torch.tensor([0, 1]),
+            torch.full((n,), 2), torch.full((n,), 2), torch.full((n,), 7), torch.zeros(n, 1), None)
+    def routes():
+        greedy = comp.choose(*args)
+        torch.manual_seed(234)
+        sample, lp = comp.choose(*args, sample=True)
+        forced, ent = comp.choose(*args, order=sample)
+        return greedy, sample, lp, forced, ent
+
+    base_actions, base = actions(), routes()
+    m.computed.order_proposal = op.OrderProposalResidual()
+    assert torch.equal(actions(), base_actions)
+    assert all(torch.equal(a, b) for a, b in zip(base, routes(), strict=True))
+    with torch.no_grad():
+        m.computed.order_proposal.gate.weight[0, 0] = 3.
+        m.computed.order_proposal.pick.weight[0, 0] = 10.
+    a = actions()
+    assert a[0, 0] > base_actions[0, 0] and torch.equal(a[1], base_actions[1])
+    assert torch.equal(a[~legal], base_actions[~legal])
+    greedy, sample, lp, forced, _ = routes()
+    assert greedy[0, :2].tolist() == [1, 0] and torch.equal(greedy[1], base[0][1])
+    assert ((greedy == -1) | (greedy < 3)).all() and ((sample == -1) | (sample < 3)).all()
+    assert torch.allclose(lp, forced, atol=1e-6, rtol=0.)
+    unknown = torch.tensor([[2, 0, -1, -1, -1], [0, 1, -1, -1, -1]])
+    assert torch.isfinite(comp.choose(*args, order=unknown)[0]).all()
+
+def test_terminal_replay_keeps_exact_cross_rollout_inputs_and_drops_timeout():
+    import numpy as np
+    from selfplay_own import TerminalReplay
+
+    replay = TerminalReplay(2, 17, limit=3)
+    continuous = TerminalReplay(2, 17, limit=3)
+    for t in range(12):
+        rows = np.array([[t], [100 + t]], dtype=np.float32)
+        replay.observe([rows])
+        continuous.observe([rows])
+        rows.fill(-999)  # stored inputs must survive native buffer reuse
+        if t == 5:
+            replay.begin()  # current rollout resets, unfinished episode does not
+    replay.finish(0, True)
+    continuous.finish(0, True)
+    replay.finish(1, None)
+    assert replay.completed_count == 1 and len(replay.completed) == 1
+    assert replay.completed[0][1] is True
+    got = [int(x[0][0]) for x in replay.completed[0][0]]
+    expected = [int(x[0][0]) for x in continuous.completed[0][0]]
+    assert got == expected and len(set(got)) == 3 and all(0 <= i < 12 for i in got)
+    assert replay.completed[0][2] == sum(i < 6 for i in got)
+    assert replay.pending == [[], []] and not replay.seen.any()
+    replay.begin()
+    for i in range(9):
+        replay.observe([np.array([[i], [i]], dtype=np.float32)])
+        replay.finish(0, bool(i % 2))
+        replay.finish(1, None)
+    assert replay.completed_count == 9 and len(replay.completed) == 2
+    assert all(len(episode) == 1 and prior == 0 for episode, _, prior in replay.completed)
+
+
+def test_terminal_replay_reencodes_current_actor_and_updates_only_head(monkeypatch):
+    import numpy as np
+    import selfplay_own as ppo
+    import torch
+    from torch import nn
+
+    class Tiny(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = nn.Linear(1, 1, bias=False)
+            self.terminal_win = nn.Linear(1, 1)
+
+    torch.manual_seed(7)
+    model = Tiny()
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    # Existing actor momentum must not move any policy tensor during replay.
+    model.encoder(torch.ones(1, 1)).sum().backward()
+    optimizer.step()
+    optimizer.zero_grad()
+    actor_before = model.encoder.weight.detach().clone()
+    head_before = model.terminal_win.weight.detach().clone()
+    encoded = []
+
+    def forward_current(m, x, _obs, _c):
+        assert not torch.is_grad_enabled()
+        ro = m.encoder(x)
+        assert torch.equal(ro, x @ actor_before.T)
+        encoded.extend(x[:, 0].tolist())
+        return None, None, ro
+
+    monkeypatch.setattr(ppo, "on_device", lambda *_: None)
+    monkeypatch.setattr(ppo, "forward_dual", forward_current)
+
+    def row(x):
+        return (np.array([x], dtype=np.float32), *[np.zeros(1, np.float32)] * 3)
+
+    complete = [([row(1), row(2), row(3)], True, 2), ([row(10)], False, 0)]
+    count = ppo.replay_terminal_head(model, torch.device("cpu"), complete, optimizer, np.random.default_rng(42), 2)
+    assert count == 4 and sorted(encoded) == [1, 2, 3, 10]
+    assert torch.equal(model.encoder.weight, actor_before)
+    assert not torch.equal(model.terminal_win.weight, head_before)
+    assert all(p.grad is None for p in model.parameters())

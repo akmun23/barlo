@@ -24,7 +24,7 @@ import numpy as np
 import successor_actor as exact
 import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
-from label_journal import sha
+from computed import sha
 from own_terminal_teacher import SuccessorNative
 from successor_mechanic_candidates import VMAP, CandidateTargetShortage, successor_candidate_arms
 
@@ -32,6 +32,7 @@ NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
 WORLD_BASE = 95_000_000_000
 REJOIN_WORLDS = 2
+HARVEST_THREADS = 6
 
 
 def numpy_moves(result):
@@ -48,7 +49,7 @@ def root_at(b, a, p, packet, prints, j):
 @torch.no_grad()
 def harvest(model, dev, n, base, antes, wanted=None):
     """One sampled decision per game with at least two legal actions; `wanted(obs, packet, row)` narrows it."""
-    env = BalatroVecEnv(n, threads=6, **exact.exact_options({**mh.options(), "record": True}))
+    env = BalatroVecEnv(n, threads=HARVEST_THREADS, **exact.exact_options({**mh.options(), "record": True}))
     core, seen = env._core, exact.Buffers(env._core, n)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     rng, kinds = np.random.default_rng(base), list(PHASES)

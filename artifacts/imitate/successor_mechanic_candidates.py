@@ -1,4 +1,4 @@
-"""Dormant public-root nominations only. Keep all arms for independent comparison.
+"""Public alternatives to the recorded move for label_batch.
 
 Incomplete by design: no legacy Joker moves, exhaustive play/discard subsets,
 factorial orders, multi-step lines or inferred hidden identities. Ordinary
@@ -11,19 +11,147 @@ from collections import defaultdict
 from itertools import combinations
 from math import comb
 
+import antezero_sim as sim
 import numpy as np
 import successor_actor as s
 import torch
-from last_blind_rescue_teacher import successor_candidate_arms as rescue
-from mechanic_coverage_audit import INV, SETS, family, group
-from mechanic_terminal_teacher import successor_reorder_arms
-from nebula_loss_shop_teacher import ACTIONS, BUILD_ZONES, public_build_item
-from own_action_teacher import successor_legal_shape
+from antezero_agent.env import ACTIONS, IDS
+from computed import allowed, canonical, macro
 
 NAMES = s.CANONICAL_ACTIONS
 PLAY, DISCARD = map(NAMES.index, ("PLAY", "DISCARD"))
 DECLARED = tuple(i for i, name in enumerate(NAMES) if name.startswith("PLAY_"))
 VMAP = tuple(v for _, v in s.NATIVE_SELECTOR_MAP)
+
+
+INV = {k: {v + 1: n for n, v in d.items()} for k, d in IDS.items()}
+GROUPS = {name: (off, rows, cols) for name, off, rows, cols in sim.balatro_obs_layout()[0]}
+
+
+def family(name):
+    if name.startswith("PLAY_"):
+        return "PLAY"
+    verb, _, slot = name.rpartition("_")
+    return verb if slot.isdigit() else name
+
+
+def group(obs, name):
+    offset, rows, cols = GROUPS[name]
+    return obs[offset : offset + rows * cols].reshape(rows, cols)
+
+
+BUILD_ZONES = {
+    "BUY": "shop",
+    "BUY_USE": "shop",
+    "SELL_JOKER": "jokers",
+    "SELL_CONS": "consumables",
+    "USE_CONS": "consumables",
+    "REDEEM": "vouchers",
+    "OPEN": "boosters",
+    "PICK": "pack",
+}
+
+
+def public_build_item(obs, action):
+    """Identity from the public flat slot, never a hidden sampled card."""
+    name = NAMES[action]
+    verb = family(name)
+    zone = BUILD_ZONES.get(verb)
+    if zone is None:
+        return None, None
+    row = group(obs, zone)[int(name.rsplit("_", 1)[1])]
+    key = INV["center"].get(int(row[1]), "unknown") if row[0] and not row[7] else "unknown"
+    return key, row
+
+
+def successor_legal_shape(a, picks, mask, spec, vmap):
+    """Full-width candidate shape; actual ordered prefix/STOP proven at preflight."""
+    if not mask[a]:
+        return False
+    try:
+        s.pad_macro(a, picks)
+    except ValueError:
+        return False
+    vi = vmap[a]
+    if vi < 0 or spec[vi, 1] < 0:
+        return not picks
+    lo, hi, bits = map(int, spec[vi])
+    return lo <= len(picks) <= hi and all(bits & (1 << p) for p in picks)
+
+
+def successor_reorder_arms(mask, spec, vmap, packet=None, row=0):
+    """Complete *orders*, bounded material proposals, never a five-slot prefix."""
+    out = []
+    for a, v in ((s.JOKER_ACTION, s.JOKER_SELECTOR), (s.HAND_ACTION, s.HAND_SELECTOR)):
+        if not mask[a]:
+            continue
+        lo, hi, bits = map(int, spec[vmap[a]])
+        cards = tuple(i for i in range(s.WIDTH) if bits & (1 << i))
+        if not 2 <= len(cards) == lo == hi:
+            raise ValueError("successor reorder is not a full row specification")
+        proposals = [cards, cards[::-1]]
+        for k in range(len(cards) - 1):
+            order = list(cards)
+            order[k], order[k + 1] = order[k + 1], order[k]
+            proposals.append(tuple(order))
+        if packet is not None:
+            for k in np.flatnonzero(packet.order_valid[row] & (packet.order_selector[row] == v)):
+                proposals.append(tuple(int(x) for x in packet.order_picks[row, k] if x >= 0))
+        out.extend((a, p) for p in dict.fromkeys(proposals) if successor_legal_shape(a, p, mask, spec, vmap))
+    return out
+
+
+def candidate_arms(root, plays, values, mask, spec, vmap):
+    base = macro(root["action"], root["picks"])
+    if not allowed(*base, mask, spec, vmap):
+        return []
+    ranked = sorted((k for k, m in enumerate(plays) if m > 0), key=lambda k: (values[k, 1], values[k, 0]), reverse=True)
+    if not ranked:
+        return []
+
+    def action(k):
+        return macro(PLAY, [i for i in range(24) if int(plays[k]) & (1 << i)])
+
+    best = [action(k) for k in ranked[:2]]
+    worst = action(ranked[-1])
+    arms = [base, *best, worst]
+    # Preserve a good visible hand subset and discard the complement. Native
+    # legal selection bits prevent inventing cards or targets.
+    if mask[DISCARD]:
+        bits = int(spec[vmap[DISCARD], 2])
+        for k in ranked[:2]:
+            picks = [i for i in range(24) if bits & (1 << i) and not int(plays[k]) & (1 << i)][:5]
+            if picks:
+                arms.append(macro(DISCARD, picks))
+    unique = {}
+    for a in arms:
+        if allowed(*a, mask, spec, vmap):
+            unique.setdefault(canonical(a), a)
+    return list(unique.values())
+
+
+def round_arms(root, obs, plays, values, mask, spec, vmap, packet=None, packet_row=0):
+    """Include public boss counters and short Psychic plays."""
+    base = macro(root["action"], root["picks"])
+    if not successor_legal_shape(*base, mask, spec, vmap):
+        return []
+    arms = candidate_arms(root, plays, values, mask, spec, vmap) or [base]
+    arms.extend(successor_reorder_arms(mask, spec, vmap, packet, packet_row))
+    scalar = group(obs, "scalars")[0]
+    if scalar[18] and not scalar[19]:
+        for i, card in enumerate(group(obs, "jokers")):
+            if card[0] and (card[7] or (not card[6] and INV["center"].get(int(card[1])) == "j_luchador")):
+                arms.append(macro(ACTIONS.index(f"SELL_JOKER_{i}"), ()))
+        if INV["blind"].get(int(scalar[17])) == "bl_psychic":
+            # Matador's debuffed-hand payout and partial cycling are both
+            # material even though these plays score zero immediately.
+            if mask[PLAY]:
+                bits = int(spec[vmap[PLAY], 2])
+                arms.extend(macro(PLAY, (i,)) for i in range(24) if bits & (1 << i))
+                for m in plays[:2]:
+                    cards = [i for i in range(24) if int(m) > 0 and int(m) & (1 << i)]
+                    arms.extend(macro(PLAY, cards[:k]) for k in range(2, min(len(cards), 5)))
+    return list(dict.fromkeys(a for a in arms if successor_legal_shape(*a, mask, spec, vmap)))
 
 
 def _key(row):
@@ -74,7 +202,7 @@ def _contrasts(cards, hand, lo, hi, locked, features=None):
 
 # Even a 24-card hand's ordinary max-three targets fit individually (2324
 # distinct nonempty subsets). This diagnostic nomination budget guards
-# unusually large teacher catalogs, not game legality. Such roots remain
+# unusually large candidate sets, not game legality. Such roots remain
 # explicit shortages for future chunked/refined nomination, never partial
 # catalogs disguised as complete or discarded as game losses.
 MAX_EXACT_TARGETS_PER_ROOT = 8192
@@ -237,7 +365,7 @@ def _pointer_orders(a, orders, spec, ctx):
 
 
 def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=None, packet_row=0):
-    """Teacher API. Requires recorded native hctx and zone_counts or packet counts."""
+    """Requires recorded native hctx and zone_counts or packet counts."""
     if tuple(vmap) != VMAP or tuple(ACTIONS) != NAMES[: len(ACTIONS)]:
         raise ValueError("successor action/selector mismatch")
     counts = packet.zone_counts[packet_row] if packet is not None else root["zone_counts"]
@@ -280,7 +408,7 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
 
     add(*base)
     if (mask[PLAY] or mask[DISCARD]) and base[0] not in (s.HAND_ACTION, s.JOKER_ACTION):
-        for arm in rescue(root, obs, plays, values, mask, spec, vmap, packet, packet_row):
+        for arm in round_arms(root, obs, plays, values, mask, spec, vmap, packet, packet_row):
             add(*arm)
     else:
         for arm in successor_reorder_arms(mask, spec, vmap, packet, packet_row):
@@ -300,7 +428,7 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
         if a == s.JOKER_ACTION:
             for i in cards:
                 key = _key(jokers[i])
-                if key in SETS["copy"] and not jokers[i, 6]:
+                if key in ("j_blueprint", "j_brainstorm") and not jokers[i, 6]:
                     for j in cards:
                         if i != j:
                             add(a, _front(cards, (i, j) if key == "j_blueprint" else (j,)))
@@ -392,14 +520,9 @@ def candidate_evidence(obs, arm):
     name = NAMES[a]
     item = public_build_item(obs, a)[0] if family(name) in BUILD_ZONES else None
     jokers = group(obs, "jokers")
-    active = {key for row in jokers if (key := _key(row)) and not row[6]}
     return dict(
         action=name,
         item=item,
-        engines=sorted(active),
-        discard_engines=sorted(active & (SETS["scaling_discard"] | {"j_trading", "j_mail"})),
-        visible_consumables=[_key(row) for row in group(obs, "consumables") if row[0]],
-        mechanics=sorted(k for k, keys in SETS.items() if active & keys),
         targets=[_features(group(obs, "hand")[i]) for i in picks] if a != s.JOKER_ACTION else [],
         joker_order=[_key(jokers[i]) for i in picks] if a == s.JOKER_ACTION else [],
     )

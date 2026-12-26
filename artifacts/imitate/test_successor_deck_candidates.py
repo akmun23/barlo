@@ -13,9 +13,8 @@ import antezero_sim as sim
 import numpy as np
 import pytest
 import successor_actor as exact
-from mechanic_coverage_audit import INV, group
-from own_terminal_teacher import successor_terminal_status
-from successor_mechanic_candidates import VMAP, candidate_evidence, successor_candidate_arms
+from successor_mechanic_candidates import INV, VMAP, candidate_evidence, group, successor_candidate_arms
+from successor_native_canary import successor_terminal_status
 from test_successor_final_boss_candidates import Board, idx
 from test_successor_planet_candidates import setup_root
 

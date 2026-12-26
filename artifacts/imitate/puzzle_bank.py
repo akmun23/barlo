@@ -28,7 +28,7 @@ import numpy as np
 import successor_actor as exact
 import torch
 from antezero_agent.env import DECKS, IDS, BalatroVecEnv
-from label_journal import sha
+from computed import sha
 
 NAME = {k: {v + 1: n for n, v in d.items()} for k, d in IDS.items()}
 VOUCHERS = antezero_sim.balatro_voucher_keys()
@@ -210,7 +210,7 @@ def collect(model, dev, games, base, write, lanes=128, roles=()):
 
     With `roles`, every game goes after one of them instead of what is seen least.
     """
-    env = BalatroVecEnv(lanes, threads=6, **exact.exact_options({**mh.options(), "record": True}))
+    env = BalatroVecEnv(lanes, threads=lb.HARVEST_THREADS, **exact.exact_options({**mh.options(), "record": True}))
     core, seen = env._core, exact.Buffers(env._core, lanes)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     rng, have, every = np.random.default_rng(base), collections.Counter(), everything()

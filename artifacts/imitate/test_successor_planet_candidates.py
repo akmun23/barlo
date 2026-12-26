@@ -12,10 +12,8 @@ import antezero_sim as sim
 import numpy as np
 import pytest
 import successor_actor as exact
-from harvest_coverage import coverage_v3_legal, v3_public_items
-from mechanic_terminal_teacher import v3_nominate
-from own_terminal_teacher import successor_terminal_status
 from successor_mechanic_candidates import VMAP, candidate_evidence, successor_candidate_arms
+from successor_native_canary import successor_terminal_status
 
 # Exact legal action scripts (hand positions in StartPool's replay syntax).
 SCRIPTS = (
@@ -60,19 +58,16 @@ def qualify_choices(pool, sid, *, clean):
     core, active, buf = setup_root(pool, sid)
     obs, _, mask, spec, ctx = [b[0].copy() for b in buf]
     zone_counts = core.actor_zone_counts([0])[0]
-    legal = coverage_v3_legal(mask, spec)
     root = dict(
         family="planet_pack", ante=state["ante"], hctx=ctx.tolist(),
-        zone_counts=zone_counts, action=SKIP, picks=(), legal=legal,
-        public_items=v3_public_items(obs, legal),
+        zone_counts=zone_counts, action=SKIP, picks=(),
     )
     inputs = exact.Buffers(core, 1)
     if clean:
         assert core.public_history_complete([0]) == [True]
         packet = inputs.rows(active, [0])
-        entry = v3_nominate(root, obs, mask, spec, packet, 0)
-        arms = entry["actions"]
-        assert not entry["evidence"]["unrepresented_legal"]
+        arms = successor_candidate_arms(root, obs, packet.plays[0], packet.values[0], mask, spec, VMAP, packet)
+        assert {a for a, _ in arms} == set(np.flatnonzero(mask))
     else:
         # Never pass this staged diagnostic through the clean packet guard.
         assert core.public_history_complete([0]) == [False]
@@ -87,9 +82,6 @@ def qualify_choices(pool, sid, *, clean):
     assert len(arms) == len(set(arms)) and set(arms) == expected
     for i, key in enumerate(offered):
         assert candidate_evidence(obs, (PICK + i, ()))["item"] == key
-    # This is the same exact pointer/ordered macro validation and native
-    # checked-step status used by SuccessorNative.preflight_arms, without
-    # instantiating a model or a frozen/qualified terminal registry.
     for a, picks in arms:
         core.reset_active(np.ones(1, np.uint64), active, *buf)
         for actual, original in zip((buf[0][0], buf[2][0], buf[3][0], buf[4][0]),

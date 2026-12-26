@@ -12,8 +12,7 @@ import json
 import antezero_sim as sim
 import numpy as np
 import pytest
-from mechanic_coverage_audit import INV, group
-from mechanic_requirements import ITEM_EFFECTS
+from successor_mechanic_candidates import INV, group
 from test_successor_consumable_effects import SPECTRALS, TAROTS, hand, inject
 from test_successor_final_boss_candidates import PLAY, Board, idx
 from test_successor_rare_candidates import inject_jokers, keys
@@ -349,12 +348,6 @@ def test_guaranteed_lawful_oops_generation(joker):
         assert group(b.obs, "hand_levels")[11, 0] == old[11, 0] + 1
     else:
         assert len(keys(b, "consumables")) == 1 and keys(b, "consumables")[0] in TAROTS
-
-
-def test_native_joker_inventory_mapped_not_individual_proof_claim():
-    native = {key for key, _, rarity in sim.centers() if rarity}
-    mapped = {key for key in ITEM_EFFECTS if key.startswith("j_")}
-    assert native == mapped and len(native) == 150
 
 
 def test_fortune_teller_observed_tarot_use_then_real_score():

@@ -6,10 +6,8 @@ import antezero_sim as sim
 import numpy as np
 import pytest
 import successor_actor as exact
-from harvest_coverage import coverage_v3_legal, v3_public_items
-from mechanic_coverage_audit import INV, group
-from own_terminal_teacher import successor_terminal_status
-from successor_mechanic_candidates import VMAP, candidate_evidence, successor_candidate_arms
+from successor_mechanic_candidates import INV, VMAP, candidate_evidence, group, successor_candidate_arms
+from successor_native_canary import successor_terminal_status
 from test_successor_planet_candidates import setup_root
 
 idx=exact.CANONICAL_ACTIONS.index
@@ -61,10 +59,9 @@ class Board:
 
     def arms(self,base):
         obs,_,mask,spec,hctx=[a[0] for a in self.buf]
-        legal=coverage_v3_legal(mask,spec)
         self.core.computed(self.active,*self.inputs.base)
         root=dict(action=base[0],picks=base[1],ante=int(obs[10]),hctx=hctx.tolist(),
-                  zone_counts=self.core.actor_zone_counts([0])[0],legal=legal,public_items=v3_public_items(obs,legal))
+                  zone_counts=self.core.actor_zone_counts([0])[0])
         arms=successor_candidate_arms(root,obs,self.inputs.base[2][0],self.inputs.base[3][0],mask,spec,VMAP)
         assert base in arms
         return set(arms)

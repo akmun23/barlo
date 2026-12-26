@@ -7,12 +7,8 @@ Use native market/round actions and real effect contrasts rather than item lists
 import json
 
 import antezero_sim as sim
-import mechanic_economy_suffix as suffix
-import numpy as np
 import pytest
-import successor_actor as exact
-from mechanic_coverage_audit import INV, group
-from successor_mechanic_candidates import candidate_evidence
+from successor_mechanic_candidates import INV, candidate_evidence, group
 from test_successor_final_boss_candidates import PLAY, SELL, Board, idx
 
 BUY, REDEEM = idx("BUY_0"), idx("REDEEM_0")
@@ -71,66 +67,13 @@ def keys(b, zone):
     return [INV["center"][int(row[1])] for row in group(b.obs, zone) if row[0]]
 
 
-def staged_suffix(board, hold, sale):
-    """Raw snapshot, not clean evidence: same fixed Board reset, not a resampled world.
-
-    Reducer world is a domain binding. Hash binds raw public buffers, not a
-    production actor receipt. No caller history override or clean gate bypass.
-    """
-    arms = (hold, sale)
-    assert set(arms) <= board.arms(hold)
-    root = dict(
-        script="RAW-DIAGNOSTIC:" + suffix._digest(board.base),
-        ante=int(board.obs[10]),
-        family="blind" if hold[0] == SKIP else "hand",
-        action=hold[0],
-        picks=hold[1],
-    )
-    world = suffix.event_world(root)[1]
-    receipt = suffix._digest((np.array(["RAW-DIAGNOSTIC-NOT-ACTOR-RECEIPT"]), *board.base))
-    bound = []
-    for path in suffix.paths(root, arms):
-        board.reset()
-        chain, previous = [], ""
-        for i, arm in enumerate(path):
-            before = board.obs.copy()
-            context = exact.public_contexts(board.core, [0])
-            assert exact.context_view(context, "source_availability")[0, 1] == 0
-            counts = np.asarray(board.core.actor_zone_counts([0]), np.int32)
-            digest = suffix._digest((*board.buf, context, counts))
-            disposition = exact.decision_disposition(
-                board.buf[2],
-                board.buf[3],
-                board.buf[4],
-                counts,
-                np.array([arm[0]], np.int32),
-                exact.pad_macro(*arm)[None],
-            )[0]
-            info = board.step(arm)
-            step = suffix.bind_step(
-                root,
-                path[0],
-                i,
-                previous,
-                before,
-                context[0],
-                digest,
-                arm,
-                board.obs,
-                score=float(info["hand_score"][0]),
-                disposition=disposition,
-                world=world,
-            )
-            chain.append(step)
-            previous = step.event.binding.hex()
-        bound.append(tuple(chain))
-    return root, arms, bound, receipt, world
-
-
-def score_cash(chain):
-    return float(next((s.score for s in chain if s.event.arm[0] == PLAY), 0)), float(
-        np.frombuffer(chain[-1].event.after, np.float32)[12]
-    )
+def play_to_cashout(board, sale=None):
+    board.reset()
+    if sale:
+        board.step(sale)
+    score = board.step(SINGLE)["hand_score"][0]
+    board.step(CASHOUT)
+    return score, board.obs[12]
 
 
 def test_full_capacity_shop_sticker_buy_sell_choices():
@@ -409,18 +352,9 @@ def test_income_hold_or_sell_identical_clear_cashout(key, deck, boss, payout):
     sale = (SELL, ())
     assert keys(b, "jokers")[0] == key
     proceeds = group(b.obs, "jokers")[0, 10]
-    root, arms, branches, receipt, world = staged_suffix(b, SINGLE, sale)
-    held, sold = map(score_cash, branches)
+    assert {SINGLE, sale} <= b.arms(SINGLE)
+    held, sold = play_to_cashout(b), play_to_cashout(b, sale)
     assert held[0] == sold[0] and held[1] - sold[1] == payout - proceeds
-    if key == "j_satellite":
-        # Actual payout is witnessed, but raw history cannot prove planet IDs.
-        with pytest.raises(suffix.UnavailableEvent, match="planet-use history unavailable"):
-            suffix.measure(root, arms, *branches, receipt, world=world)
-    else:
-        evidence = suffix.measure(root, arms, *branches, receipt, world=world)
-        assert (evidence.item, evidence.kind, evidence.isolated_effect) == (key, "income", payout)
-        assert evidence.scores == (held[0], sold[0]) and evidence.final_cash == (held[1], sold[1])
-        assert evidence.comparison is None
 
 
 @pytest.mark.parametrize("key,growth", [("j_egg", 3), ("j_gift", 1)])
@@ -462,15 +396,15 @@ def test_combined_rental_and_expiry_or_eternal_lock(eternal):
         assert b.obs[12] == 27 and sale not in b.arms(CASHOUT)
         assert group(b.obs, "jokers")[1, 11] == 1
     else:
-        root, arms, branches, receipt, world = staged_suffix(b, SINGLE, sale)
-        evidence = suffix.measure(root, arms, *branches, receipt, world=world)
-        assert (evidence.item, evidence.kind, evidence.isolated_effect) == ("j_joker", "rental", -3)
-        assert evidence.pre_settlement == (27, 31) and evidence.scores[0] > evidence.scores[1] > 0
-        assert evidence.comparison is None
-        expired = np.frombuffer(branches[0][0].event.after, np.float32)
-        assert expired[21] == 6 and group(expired, "jokers")[1, 6] == 1
-        after_sale = np.frombuffer(branches[1][0].event.after, np.float32)
-        assert after_sale[21] == 5
+        held_score = b.step(SINGLE)["hand_score"][0]
+        assert b.obs[12] == 27 and b.obs[21] == 6 and group(b.obs, "jokers")[1, 6] == 1
+        b.step(CASHOUT)
+        b.reset()
+        b.step(sale)
+        assert b.obs[21] == 5
+        assert held_score > b.step(SINGLE)["hand_score"][0] > 0
+        assert b.obs[12] == 31
+        b.step(CASHOUT)
 
 
 def test_diet_cola_sale_creates_double_then_replicates_skip():
@@ -481,15 +415,14 @@ def test_diet_cola_sale_creates_double_then_replicates_skip():
     s["blind_tags"]["Small"] = "tag_skip"
     b = Board(json.dumps(s))
     sale, skip = (SELL, ()), (SKIP, ())
-    root, arms, branches, receipt, world = staged_suffix(b, skip, sale)
-    hold, sold = branches
-    sale_price = float(group(np.frombuffer(sold[0].before, np.float32), "jokers")[0, 10])
-    assert score_cash(hold) == (0, 15) and score_cash(sold) == (0, 20 + sale_price)
-    # Native Diet Cola/Skip reduction reaches registry admission, which must
-    # reject this raw diagnostic without a real replay script. Do not invent
-    # a native seed/source identity just to produce a Comparison.
-    with pytest.raises(ValueError, match="missing native seed"):
-        suffix.measure(root, arms, *branches, receipt, world=world)
+    assert {skip, sale} <= b.arms(skip)
+    sale_price = group(b.obs, "jokers")[0, 10]
+    b.step(skip)
+    assert b.obs[12] == 15
+    b.reset()
+    b.step(sale)
+    b.step(skip)
+    assert b.obs[12] == 20 + sale_price
 
 
 def test_campfire_sale_growth_and_boss_reset():

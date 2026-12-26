@@ -10,12 +10,20 @@ import antezero_sim as sim
 import numpy as np
 import pytest
 import successor_actor as exact
-from harvest_coverage import PHASES
-from mechanic_coverage_audit import INV, group
-from mechanic_requirements import RULES
-from successor_mechanic_candidates import candidate_evidence
+from successor_mechanic_candidates import INV, candidate_evidence, group
 from test_successor_final_boss_candidates import Board, idx
 
+PHASES = (
+    "blind",
+    "hand",
+    "cashout",
+    "shop",
+    "tarot_pack",
+    "planet_pack",
+    "spectral_pack",
+    "standard_pack",
+    "buffoon_pack",
+)
 PICK, SKIP = idx("PICK_0"), idx("SKIP_PACK")
 PASS = (SKIP, ())
 TAROTS = ("c_justice", "c_chariot", "c_lovers", "c_devil", "c_tower")
@@ -128,9 +136,6 @@ def test_pack_matrix(kind, base, size, extra, initial):
     continued = None
     for remaining in range(initial, 0, -1):
         count = total - initial + remaining
-        rule = RULES[f"p_{kind}_{size}:{remaining}"]
-        assert rule.pack == (total, initial, remaining)
-        assert f"p_{kind}_{size}_1" in rule.items
         b, arms = choices(g, remaining, count)
         assert b.obs[PHASES.index(phase)] == 1
         assert {a for a, _ in arms} == {*range(PICK, PICK + count), SKIP}

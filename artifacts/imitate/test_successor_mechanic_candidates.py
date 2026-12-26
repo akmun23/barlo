@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 import successor_mechanic_candidates as c
-from mechanic_coverage_audit import GROUPS, INV, group
+from successor_mechanic_candidates import GROUPS, INV, group
 
 idx = c.NAMES.index
 
@@ -357,3 +357,91 @@ def test_staged_native_same_pip_bonus_seal_order_and_locked_substitutions():
     control = Board(json.dumps(alternate))
     np.testing.assert_array_equal(control.obs, board.obs)
     assert control.arms(base) == arms
+
+
+def test_successor_material_round_arms():
+    import numpy as np
+    from antezero_agent.env import ACTIONS
+    from successor_mechanic_candidates import GROUPS, INV, PLAY, group, round_arms
+
+    obs = np.zeros(max(off + n * c for off, n, c in GROUPS.values()), np.float32)
+    scalars = group(obs, "scalars")[0]
+    scalars[17] = next(k for k, v in INV["blind"].items() if v == "bl_psychic")
+    scalars[18] = 1
+    jokers = group(obs, "jokers")
+    j = next(k for k, v in INV["center"].items() if v == "j_luchador")
+    jokers[:4, 0] = 1
+    jokers[[0, 2, 3], 1] = j
+    jokers[1, 7] = 1  # hidden sale candidate, not an inferred identity
+    jokers[3, 6] = 1  # visible debuffed Luchador cannot disable
+    sell = [ACTIONS.index(f"SELL_JOKER_{i}") for i in range(4)]
+    mask = np.zeros(len(ACTIONS), np.uint8)
+    mask[[PLAY, sell[0], sell[1], sell[3]]] = 1
+    vmap = np.full(len(ACTIONS), -1, np.int32)
+    vmap[PLAY] = 0
+    spec = np.array([[1, 5, 31]], np.int32)
+    root = dict(action=PLAY, picks=[0, 1, 2, 3, 4])
+
+    def arms():
+        return round_arms(root, obs, np.array([31]), np.array([[0.9, 0.0]]), mask, spec, vmap)
+
+    a = arms()
+    assert a[0] == (PLAY, (0, 1, 2, 3, 4))
+    assert (sell[0], ()) in a and (sell[1], ()) in a
+    assert (sell[2], ()) not in a and (sell[3], ()) not in a
+    assert all((PLAY, (i,)) in a for i in range(5))
+    spec[0, 0] = 5  # old native mask cannot produce the new legal short actions
+    assert all(len(p) == 5 for k, p in arms() if k == PLAY)
+    scalars[19] = 1
+    assert all(k not in sell for k, _ in arms())
+
+
+def test_long_order_and_terminal_status():
+    import numpy as np
+    from successor_actor import (
+        HAND_ACTION,
+        HAND_SELECTOR,
+        JOKER_ACTION,
+        JOKER_SELECTOR,
+        N_ACTIONS,
+        N_SELECTORS,
+        SEL_ACTIONS,
+    )
+    from successor_mechanic_candidates import successor_legal_shape
+    from successor_native_canary import successor_terminal_status
+
+    m = np.zeros((2, N_ACTIONS), np.uint8)
+    sp = np.zeros((2, N_SELECTORS, 3), np.int32)
+    sp[:, :, 1] = -1
+    m[0, JOKER_ACTION] = m[1, HAND_ACTION] = 1
+    sp[0, JOKER_SELECTOR] = [7, 7, 127]
+    sp[1, HAND_SELECTOR] = [8, 8, 255]
+    vm = np.full(N_ACTIONS, -1, np.int32)
+    vm[list(SEL_ACTIONS)] = np.arange(N_SELECTORS)
+    for row, a, n in ((0, JOKER_ACTION, 7), (1, HAND_ACTION, 8)):
+        arms = c.successor_reorder_arms(m[row], sp[row], vm)
+        assert (a, tuple(reversed(range(n)))) in arms
+        assert all(len(p) == n and successor_legal_shape(a, p, m[row], sp[row], vm) for a, p in arms)
+        assert not successor_legal_shape(a, tuple(range(5)), m[row], sp[row], vm)
+    active = np.ones(2, np.uint8)
+    info = dict(
+        illegal=np.zeros(2, np.uint8),
+        capacity_overflow=np.zeros(2, np.uint8),
+        unsupported_public_evidence=np.zeros(2, np.uint8),
+        truncated=np.zeros(2, np.uint8),
+        terminated=np.array([1, 0], np.uint8),
+        won=np.array([1, 0], np.uint8),
+        ante=np.array([9, 4], np.int32),
+    )
+    assert successor_terminal_status(info, active) == [(0, [True, 9])]
+    assert successor_terminal_status(
+        dict(info, won=np.zeros(2, np.uint8), ante=np.array([0, 4], np.int32)), active
+    ) == [(0, [False, 0])]
+    for flag in ("illegal", "capacity_overflow", "unsupported_public_evidence", "truncated"):
+        bad = dict(info, **{flag: np.array([0, 1], np.uint8)})
+        with pytest.raises(ValueError, match=flag):
+            successor_terminal_status(bad, active)
+    with pytest.raises(ValueError, match="unsupported_public_evidence"):
+        successor_terminal_status({k: v for k, v in info.items() if k != "unsupported_public_evidence"}, active)
+    with pytest.raises(ValueError, match="contradictory"):
+        successor_terminal_status(dict(info, won=np.ones(2, np.uint8)), active)
