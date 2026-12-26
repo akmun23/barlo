@@ -264,3 +264,121 @@ def test_native_event_route_is_gated_and_concealed_is_explicit_shortage():
     group(x, "hand")[0, 7] = 1
     with pytest.raises(m.UnavailableEvent, match="ambiguous or concealed"):
         pair(o, x, y, ("PLAY", (0,)), ("PLAY", (1,)))
+
+
+@pytest.mark.parametrize("joker,effect,ranks,suits,p,q,ha,hb,bonus", [
+    ("j_jolly","hand_activation",[2,2,4,5,6],[1,2,1,2,1],(0,1),(2,),"Pair","HighCard",(0,8,1)),
+    ("j_sly","hand_activation",[2,2,4,5,6],[1,2,1,2,1],(0,1),(2,),"Pair","HighCard",(50,0,1)),
+    ("j_duo","hand_activation",[2,2,4,5,6],[1,2,1,2,1],(0,1),(2,),"Pair","HighCard",(0,0,2)),
+    ("j_mad","hand_activation",[2,2,4,4,6],[1,2,1,2,1],(0,1,2,3),(4,),"TwoPair","HighCard",(0,10,1)),
+    ("j_half","hand_activation",[2,2,2,2,6],[1,2,3,4,1],(4,),(0,1,2,3),"HighCard","FourOfAKind",(0,20,1)),
+    ("j_card_sharp","repeat_hand_activation",[2,2,4,5,6],[1,2,1,2,1],(0,1),(2,),"Pair","HighCard",(0,0,3)),
+    ("j_blackboard","held_suit_activation",[2,3,4,5,6],[2,1,3,1,3],(0,),(1,),"HighCard","HighCard",(0,0,3)),
+    ("j_flower_pot","scoring_suit_activation",[2,2,2,2,6],[1,2,3,4,1],(0,1,2,3),(4,),"FourOfAKind","HighCard",(0,0,3)),
+    ("j_seeing_double","scoring_suit_activation",[2,2,4,5,6],[3,2,1,2,1],(0,1),(2,),"Pair","HighCard",(0,0,2)),
+    ("j_four_fingers","flush_recognition",[2,4,6,8,9],[1,1,1,1,2],(0,1,2,3),(4,),"Flush","HighCard",(0,0,1)),
+    ("j_shortcut","flush_recognition",[2,4,5,7,9],[1,2,3,4,1],(0,1,2,3,4),(0,),"Straight","HighCard",(0,0,1)),
+    ("j_splash","extra_scoring_cards",[2,2,4,5,6],[1,2,1,2,1],(0,1,2),(0,1),"Pair","Pair",(0,0,1)),
+])
+def test_exact_public_conditional_scoring_witness(joker,effect,ranks,suits,p,q,ha,hb,bonus):
+    o=state(joker=joker)
+    hand=group(o,"hand")[:5]
+    hand[:,2]=hand[:,16]=ranks
+    hand[:,3]=suits
+    group(o,"jokers")[0,15]=2 if joker=="j_duo" else 0
+    base={"HighCard":(5,1),"Pair":(10,2),"TwoPair":(20,2),"Straight":(30,4),"Flush":(35,4),"FourOfAKind":(60,7)}
+    for h,(chips,mult) in base.items():
+        group(o,"hand_levels")[m._HANDS.index(h),1:3]=chips,mult
+    if joker=="j_card_sharp":
+        group(o,"round_ctx")[0,16+m._HANDS.index(ha)]=1
+    def scored(picks,h,bonus):
+        t=o.copy()
+        remove(t,picks)
+        t[34]=1
+        chips,mult=base[h]
+        dc,dm,xm=bonus
+        chips+=sum(ranks[i] for i in picks)+dc
+        mult=(mult+dm)*xm
+        ctx=group(t,"round_ctx")[0]
+        ctx[:3]=np.log1p([chips*mult,chips,mult])
+        ctx[4+m._HANDS.index(h)]=1
+        return t
+    x,y=scored(p,ha,bonus),scored(q,hb,(0,0,1))
+    args=o,x,y,("PLAY",p),("PLAY",q)
+    assert (effect,joker) in pair(*args)
+    group(x,"round_ctx")[0,2]+=1
+    assert (effect,joker) not in pair(*args)
+
+
+@pytest.mark.parametrize('item,effect,delta_h,delta_d',[
+    ('j_turtle_bean','hand_size',5,0),('j_juggler','hand_size',1,0),('j_troubadour','hand_size',2,0),
+    ('j_stuntman','hand_size',-2,0),('j_drunkard','discard_capacity',0,1),('j_merry_andy','discard_capacity',-1,3),
+])
+def test_exact_immediate_public_capacity(item,effect,delta_h,delta_d):
+    o=state('shop')
+    o[20],o[14]=8,2
+    put(o,'shop',item)
+    x,y=o.copy(),o.copy()
+    put(x,'shop')
+    put(x,'jokers',item)
+    put(y,'shop')
+    y[3],y[0]=0,1
+    x[20]+=delta_h
+    x[14]+=delta_d
+    args=o,x,y,('BUY_0',()),('END_SHOP',())
+    assert (effect,item) in pair(*args)
+    x[20]+=1
+    assert (effect,item) not in pair(*args)
+
+
+@pytest.mark.parametrize('item,effect',[('j_marble','deck_addition'),('j_certificate','deck_addition'),
+    ('j_riff_raff','joker_generation'),('j_cartomancer','consumable_generation'),
+    ('j_madness','joker_destruction'),('j_ceremonial','joker_destruction')])
+def test_exact_ordinary_blind_lifecycle(item,effect):
+    o=state('blind',item)
+    o[26],o[21],o[22],o[29]=1,5,2,2
+    d=put(o,'deck','c_base','c_base')
+    d[:,2:4]=[[2,1],[3,2]]
+    d[:,16]=[2,3]
+    if effect=='joker_destruction':
+        j=put(o,'jokers',item,'j_joker')
+        j[0,15]=1
+        j[1,10]=3
+    x,y=o.copy(),o.copy()
+    x[0],x[1],x[17]=0,1,IDS['bl_small']
+    y[26],y[33]=2,1
+    if item in ('j_marble','j_certificate'):
+        h=put(x,'hand','m_stone' if item=='j_marble' else 'c_base')
+        h[0,16]=50 if item=='j_marble' else 4
+        if item=='j_certificate':
+            h[0,2:4]=4,3
+            h[0,5]=2
+        x[29]+=1
+    elif item=='j_riff_raff':
+        put(x,'jokers',item,'j_jolly','j_sly')
+    elif item=='j_cartomancer':
+        put(x,'consumables','c_empress')
+    else:
+        j=put(x,'jokers',item)
+        j[0,15]=1.5 if item=='j_madness' else 1
+        j[0,14]=6 if item=='j_ceremonial' else 0
+    args=o,x,y,('SELECT_BLIND',()),('SKIP_BLIND',())
+    assert (effect,item) in pair(*args)
+    y[33]=0
+    assert (effect,item) not in pair(*args)
+
+
+def test_first_single_card_dna_generation_is_distinct_from_control():
+    o=state(joker='j_dna')
+    x,y=o.copy(),o.copy()
+    remove(x,(0,))
+    remove(y,(1,2))
+    x[34]=y[34]=1
+    # The clone stays in hand and is visible, despite the played card leaving.
+    group(x,'hand')[4]=group(o,'hand')[0]
+    group(x,'counts')[0,0]=5
+    x[29]=o[29]+1
+    args=o,x,y,('PLAY',(0,)),('PLAY',(1,2))
+    assert ('generation','j_dna') in pair(*args)
+    x[29]=o[29]
+    assert ('generation','j_dna') not in pair(*args)

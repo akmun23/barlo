@@ -25,7 +25,7 @@ from itertools import combinations
 
 import numpy as np
 from mechanic_coverage_audit import GROUPS, INV, SPECTRALS, family, group
-from mechanic_evidence import NAMES, Comparison, _root_key, derive_comparisons, exact
+from mechanic_evidence import NAMES, Comparison, _all_score, _root_key, derive_comparisons, exact
 from mechanic_requirements import ITEM_EFFECTS, PLANET_HANDS, RULES, Evidence, Stage, admit
 
 _PHASES = "blind hand cashout shop tarot_pack planet_pack spectral_pack standard_pack buffoon_pack over".split()
@@ -263,6 +263,9 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                 reserve = False
             if verb == "USE_CONS" and item not in _keys(y, "consumables"):
                 reserve = False
+            if (reserve and item=="c_cryptid" and len(p)==1 and _target(obs,x,item,p)
+                    and y[29]==obs[29] and grows("j_hologram",.5,15)):
+                add("deck_size_scaling","j_hologram")
             if (
                 reserve
                 and not p
@@ -274,6 +277,10 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                 if item in PLANET_HANDS and grows("j_constellation", 0.1, 15):
                     add("consumable_scaling", "j_constellation")
 
+        if item and (verb=="BUY" and other=="END_SHOP" or verb=="PICK" and other=="SKIP_PACK"):
+            _capacity_event(obs,x,y,item,add)
+        if phase=="blind" and name=="SELECT_BLIND" and other=="SKIP_BLIND":
+            _blind_lifecycle_events(obs,x,y,jokers,add)
         if phase == "hand" and verb in ("PLAY", "DISCARD") and alt in ("PLAY", "DISCARD"):
             _hand_events(obs, x, y, verb, alt, p, q, hand, jokers, grows, add)
         if name == "REROLL" and other == "END_SHOP" and grows("j_flash", 2, 14) and x[3] and y[0] and x[12] == obs[12] - obs[23]:
@@ -305,6 +312,156 @@ _BOSSES = {k for k, v in ITEM_EFFECTS.items() if k.startswith("bl_") and v}
 _PLAYING = {"c_base"} | {"m_" + k for k in _ENHANCE.values()}
 
 
+# Common exact hand-Joker payoffs, mirrored from joker/scoring.rs hand_joker.
+_HAND_PAY = {
+    "j_jolly": ("Pair", 0, 8), "j_zany": ("ThreeOfAKind", 0, 12), "j_mad": ("TwoPair", 0, 10),
+    "j_crazy": ("Straight", 0, 12), "j_droll": ("Flush", 0, 10),
+    "j_sly": ("Pair", 50, 0), "j_wily": ("ThreeOfAKind", 100, 0), "j_clever": ("TwoPair", 80, 0),
+    "j_devious": ("Straight", 100, 0), "j_crafty": ("Flush", 80, 0),
+}
+_HAND_X = dict(zip("j_duo j_trio j_family j_order j_tribe".split(),
+                   "Pair ThreeOfAKind FourOfAKind Straight Flush".split(),strict=True))
+
+
+def _scored_hand(before,after):
+    # The native public last-hand one-hot proves what was actually recognized,
+    # not a guessed classifier or declaration. No stale/auto-reset replay.
+    ctx=group(after,"round_ctx")[0]
+    h=int(ctx[4:16].argmax())
+    if after[34]!=before[34]+1 or not np.array_equal(ctx[4:16],np.eye(12)[h]):
+        return None
+    if not np.array_equal(group(before,"hand_levels")[:,:3],group(after,"hand_levels")[:,:3]):
+        return None
+    return _HANDS[h]
+
+
+def _simple_score(before,after,picks,*,chips=0.,mult=0.,xmult=1.,all_scoring=False):
+    """Verify native visible arithmetic only for isolated plain-card/Joker context.
+
+    This is not a new game scorer: use observed native hand type and log score,
+    and exact base levels/visible chip values. Ambiguous compound effects stay
+    unqualified (bosses, Plasma, enhancements, seals, editions, other Jokers).
+    """
+    h=_scored_hand(before,after)
+    if h is None or before[18] or INV["center"].get(before[38])=="b_plasma" or _rows(before,"consumables").size:
+        return False
+    hand=_rows(before,"hand")
+    jr=_rows(before,"jokers")
+    if len(jr)!=1 or np.any(jr[:,4:8]) or any(INV["center"].get(r[1])!="c_base" or np.any(r[4:8]) for r in hand):
+        return False
+    if not picks or not (all_scoring or _all_score(hand,picks,set())):
+        return False
+    level=group(before,"hand_levels")[_HANDS.index(h)]
+    expected=(float(level[1])+sum(float(hand[i,16]) for i in picks)+chips,(float(level[2])+mult)*xmult)
+    if min(expected)<=0 or not np.isfinite(expected).all():
+        return False
+    logs=np.log1p(np.asarray((np.floor(expected[0]*expected[1]),*expected),np.float64)).astype(np.float32)
+    actual=group(after,"round_ctx")[0,:3]
+    return bool(np.all(np.abs(actual-logs)<=2*np.spacing(logs)))
+
+
+def _recognition_events(obs,x,y,p,q,hand,jokers,add):
+    if len(jokers)!=1 or not p or not q:
+        return
+    key=jokers[0]
+    h,k=_scored_hand(obs,x),_scored_hand(obs,y)
+    if h is None or k is None:
+        return
+    if key in _HAND_PAY:
+        expected,c,m=_HAND_PAY[key]
+        if h==expected and k=="HighCard" and _simple_score(obs,x,p,chips=c,mult=m) and _simple_score(obs,y,q):
+            add("hand_activation",key)
+    elif key in _HAND_X:
+        gain=float(group(obs,"jokers")[0,15])
+        if gain>1 and h==_HAND_X[key] and k=="HighCard" and _simple_score(obs,x,p,xmult=gain) and _simple_score(obs,y,q):
+            add("hand_activation",key)
+    elif key=="j_half" and len(p)<=3<len(q) and _simple_score(obs,x,p,mult=20) and _simple_score(obs,y,q):
+        add("hand_activation",key)
+    if key=="j_card_sharp":
+        prior=group(obs,"round_ctx")[0,16:28]
+        if prior[_HANDS.index(h)]>0 and not prior[_HANDS.index(k)] and _simple_score(obs,x,p,xmult=3) and _simple_score(obs,y,q):
+            add("repeat_hand_activation",key)
+    if key in ("j_blackboard","j_flower_pot","j_seeing_double"):
+        def activates(picks):
+            suits={hand[i][2] for i in picks}
+            if key=="j_blackboard":
+                return all(c[2] in (1,3) for i,c in enumerate(hand) if i not in picks)
+            if key=="j_flower_pot":
+                return len(suits)==4
+            return 3 in suits and len(suits)>1
+        if activates(p) and not activates(q) and _simple_score(obs,x,p,xmult=2 if key=="j_seeing_double" else 3) and _simple_score(obs,y,q):
+            add("held_suit_activation" if key=="j_blackboard" else "scoring_suit_activation",key)
+    ranks=sorted({hand[i][1] for i in p})
+    if key in ("j_four_fingers","j_shortcut") and k=="HighCard":
+        # Only unambiguous special recognition, excluding alternate ordinary
+        # five-card completions and Ace-wrap ambiguity in these witnesses.
+        if key=="j_four_fingers":
+            special=len(p)==4 and (h=="Flush" and len({hand[i][2] for i in p})==1 or h=="Straight" and len(ranks)==4 and ranks[-1]-ranks[0]==3)
+        else:
+            gaps=np.diff(ranks)
+            special=h=="Straight" and len(p)==len(ranks)==5 and max(ranks)<14 and np.all(gaps<=2) and np.any(gaps==2)
+        if special and _simple_score(obs,x,p,all_scoring=True) and _simple_score(obs,y,q):
+            add("flush_recognition",key)
+    if key=="j_splash" and h==k=="Pair" and len(p)==3 and len(q)==2 and set(q)<set(p):
+        if len(ranks)==2 and hand[q[0]][1]==hand[q[1]][1] and _simple_score(obs,x,p,all_scoring=True) and _simple_score(obs,y,q):
+            add("extra_scoring_cards",key)
+
+
+_HAND_CAPACITY={"j_turtle_bean":5,"j_juggler":1,"j_troubadour":2,"j_stuntman":-2}
+_DISCARD_CAPACITY={"j_drunkard":(1,0),"j_merry_andy":(3,-1)}
+
+
+def _capacity_event(obs,x,y,item,add):
+    old=_keys(obs,"jokers")
+    if item in old or _keys(x,"jokers")!=old+[item] or _keys(y,"jokers")!=old or group(x,"jokers")[len(old),6]:
+        return
+    if item in _HAND_CAPACITY and x[20]-obs[20]==_HAND_CAPACITY[item] and y[20]==obs[20]:
+        add("hand_size",item)
+    if item in _DISCARD_CAPACITY:
+        d,h=_DISCARD_CAPACITY[item]
+        if x[14]-obs[14]==d and x[20]-obs[20]==h and y[14]==obs[14] and y[20]==obs[20]:
+            add("discard_capacity",item)
+
+
+def _blind_lifecycle_events(obs,x,y,jokers,add):
+    # Only ordinary blind selection vs actual skip, no compound alternate
+    # selection or stale prior-round resources masquerading as base hands.
+    if (obs[26] not in (1,2) or not x[1] or x[18] or INV["blind"].get(x[17])!=("bl_small" if obs[26]==1 else "bl_big")
+            or x[33]!=obs[33] or y[33]!=obs[33]+1 or y[26]!=obs[26]+1):
+        return
+    old=_rows(obs,"jokers")
+    if not len(old) or np.any(old[:,6:8]) or len(set(jokers))!=len(jokers):
+        return
+    if len(jokers)==1:
+        item=jokers[0]
+        if item in ("j_marble","j_certificate") and x[29]==obs[29]+1 and y[29]==obs[29]:
+            def census(t):
+                return _cards(t)+_cards(t,"deck")
+            before,after,control=map(census,(obs,x,y))
+            new=Counter(after)-Counter(before)
+            if (len(before)==obs[29] and len(after)==x[29] and len(control)==y[29]
+                    and Counter(control)==Counter(before) and not Counter(before)-Counter(after) and sum(new.values())==1):
+                card=next(iter(new))
+                if item=="j_marble" and card[0]=="m_stone" or item=="j_certificate" and card[4] in (1,2,3,4):
+                    add("deck_addition",item)
+        if item=="j_riff_raff":
+            n=min(2,int(obs[21])-1)
+            added=_keys(x,"jokers")
+            if n>0 and len(added)==1+n and added[:1]==jokers and _keys(y,"jokers")==jokers:
+                add("joker_generation",item)
+        if item=="j_cartomancer" and len(_keys(obs,"consumables"))<obs[22]:
+            cons=_keys(obs,"consumables")
+            new=_keys(x,"consumables")
+            if new[:-1]==cons and new and new[-1] in _TAROTS and _keys(y,"consumables")==cons:
+                add("consumable_generation",item)
+    if len(jokers)==2 and jokers[0] in ("j_madness","j_ceremonial") and not old[1,11]:
+        key=jokers[0]
+        col,delta=(15,.5) if key=="j_madness" else (14,2*old[1,10])
+        if (delta>0 and _keys(x,"jokers")==[key] and _keys(y,"jokers")==jokers
+                and group(x,"jokers")[0,col]==old[0,col]+delta and group(y,"jokers")[0,col]==old[0,col]):
+            add("joker_destruction",key)
+
+
 def _hand_events(obs, x, y, verb, alt, p, q, hand, jokers, grows, add):
     if not p or not q or any(hand[i][5] or not hand[i][1] or hand.count(hand[i]) != 1 for i in p + q):
         return
@@ -313,6 +470,10 @@ def _hand_events(obs, x, y, verb, alt, p, q, hand, jokers, grows, add):
         for out, v in ((x, verb), (y, alt))
     ):
         return
+    if (jokers==["j_dna"] and verb==alt=="PLAY" and not obs[34] and len(p)==1<len(q)
+            and not group(obs,"jokers")[0,6] and x[29]==obs[29]+1 and y[29]==obs[29]):
+        # DNA deliberately leaves a copy of the played card in the hand.
+        add("generation","j_dna")
     for out, picks in ((x, p), (y, q)):
         remaining = _cards(out)
         if out[1] and (
@@ -327,6 +488,7 @@ def _hand_events(obs, x, y, verb, alt, p, q, hand, jokers, grows, add):
     ):
         add("scaling", "j_green_joker")
     if verb == "PLAY" and alt == "PLAY":
+        _recognition_events(obs,x,y,p,q,hand,jokers,add)
         if len(p) == 4 and len(q) != 4 and grows("j_square", 4, 22):
             add("scaling", "j_square")
         played = group(x, "hand_levels")[:, 3] - group(obs, "hand_levels")[:, 3]

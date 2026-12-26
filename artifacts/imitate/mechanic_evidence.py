@@ -86,13 +86,13 @@ def _all_score(hand,picks,active):
     if "j_splash" in active:
         return True
     ranks=[int(r[2]) for r in rows]
-    if len(set(ranks))==1:
+    if len(set(ranks))==1 or (len(rows)==4 and sorted(ranks.count(k) for k in set(ranks))==[2,2]):
         return True
     if len(rows)!=5 or active & {"j_four_fingers","j_shortcut"}:
         return False
     values=set(ranks)
     counts=sorted(ranks.count(k) for k in values)
-    return len({int(r[3]) for r in rows})==1 or counts==[2,3] or (len(values)==5 and (max(values)-min(values)==4 or values=={1,2,3,4,13}))
+    return len({int(r[3]) for r in rows})==1 or counts==[2,3] or (len(values)==5 and (max(values)-min(values)==4 or values=={14,2,3,4,5}))
 
 
 def derive_comparisons(root, obs, mask, spec, hctx, counts, context, arms, *, episode=None, packet=None, packet_row=0):
