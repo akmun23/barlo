@@ -27,13 +27,13 @@ DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5
 DIRECT_CONTRACT = "research-direct-scoring-v18-unpublished"
 RESIDUAL_CONTRACT = "research-action-residual-v18-unpublished"
 RESEARCH_CONTRACTS = (DIRECT_CONTRACT, RESIDUAL_CONTRACT)
-# V18 independently requalified public actor arrays and retains the direct sidecar.
-DIRECT_NATIVE_QUALIFIED = True
+# V18 Stone hidden-rank observation/scoring defect; do not train or evaluate adapters.
+DIRECT_NATIVE_QUALIFIED = False
 
 
 def require_direct_native():
     if not DIRECT_NATIVE_QUALIFIED:
-        raise ValueError("direct scoring native quarantined pending concealed-sale public-state correction")
+        raise ValueError("direct scoring native quarantined pending public-state correction")
     from pathlib import Path
 
     from label_journal import require_clean_native, sha

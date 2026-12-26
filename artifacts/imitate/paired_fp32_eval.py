@@ -376,7 +376,7 @@ def paired_eval(args):
     current = sha(wheel)
     if expected is not None and expected != current:
         raise ValueError("requested native wheel SHA does not match loaded simulator")
-    if clean or clean_pair:
+    if clean or clean_pair or current == SELECTED_CLEAN.native:
         require_clean_native(current)
     if clean and (
         not expected

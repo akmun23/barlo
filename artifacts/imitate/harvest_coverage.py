@@ -25,7 +25,7 @@ from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import Buffers, load_policy
 from imitate import cool, gpu
-from label_journal import PAUSE, require_clean_native, sha
+from label_journal import CLEAN_NATIVE, PAUSE, require_clean_native, sha
 from own_terminal_teacher import BASE, MODEL
 from paired_fp32_eval import CLEAN_HARVEST_COHORTS, CLEAN_HARVEST_SEED, clean_seed_guard
 
@@ -189,7 +189,7 @@ def main():
     clean = args.clean_native_sha is not None
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     native = sha(wheel)
-    if clean:
+    if clean or (native == CLEAN_NATIVE and not args.export_only):
         require_clean_native(native)
     if clean and (native != args.clean_native_sha or CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games):
         raise ValueError("clean harvest requires exact qualified wheel and predeclared seed/game cohort")

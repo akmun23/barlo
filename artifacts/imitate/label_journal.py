@@ -52,7 +52,7 @@ class CleanGeneration:
 
 
 # Old corrected-voucher V8 remains readable for provenance audit only.
-# The independently qualified V18 generation uses disjoint source and journal identities.
+# V18 retired pending independent Stone public-state correction; preserve exact identities.
 HISTORICAL_CLEAN = CleanGeneration(
     "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b",
     False,
@@ -64,7 +64,7 @@ HISTORICAL_CLEAN = CleanGeneration(
 )
 NEXT_CLEAN = CleanGeneration(
     "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01",
-    True,
+    False,
     ((80_240_000_000, 1800),),
     80_230_000_000,
     ((80_250_000_000, "actor-only"), (80_260_000_000, "matched-deployment")),

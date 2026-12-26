@@ -957,6 +957,8 @@ def main():
             build_clean_plan(args.clean_manifest)
         return
     if args.prepared:
+        if args.run and args.prepared in CLEAN_STEMS:
+            require_clean_native(sha(next(Path(sim.__file__).parent.glob("*.so"))))
         plan, rows, arms, stages, version = prepared_plan(args.prepared, args)
         print(
             json.dumps(

@@ -413,6 +413,8 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
     import torch
 
     monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", True)
+    monkeypatch.setattr(label_journal, "require_clean_native", lambda _: None)
+    monkeypatch.setattr(evaluate, "require_clean_native", lambda _: None)
     monkeypatch.setattr(evaluate, "OUT", tmp_path)
     monkeypatch.setattr(evaluate, "DIRECT_BASE_TENSORS", 1)
     monkeypatch.setattr(evaluate, "native_headers", lambda seeds: {int(s): f"D{s}" for s in seeds})
@@ -587,7 +589,7 @@ def test_retired_clean_generation_and_disjoint_next_registry():
 
     from label_journal import HISTORICAL_CLEAN, NEXT_CLEAN, SELECTED_CLEAN, require_clean_native
 
-    assert not HISTORICAL_CLEAN.qualified and NEXT_CLEAN.qualified
+    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified
     assert HISTORICAL_CLEAN.reserved_seeds().isdisjoint(NEXT_CLEAN.reserved_seeds())
     assert len(NEXT_CLEAN.reserved_seeds()) == 1980
     assert set(NEXT_CLEAN.main_stages + NEXT_CLEAN.opening_stages).isdisjoint(
@@ -595,7 +597,8 @@ def test_retired_clean_generation_and_disjoint_next_registry():
     )
     with pytest.raises(ValueError, match="retired or unqualified"):
         require_clean_native(HISTORICAL_CLEAN.native)
-    require_clean_native(NEXT_CLEAN.native)
+    with pytest.raises(ValueError, match="retired or unqualified"):
+        require_clean_native(NEXT_CLEAN.native)
     assert NEXT_CLEAN.native == "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
     synthetic = replace(NEXT_CLEAN, qualified=True)
     synthetic.require_native(NEXT_CLEAN.native)
