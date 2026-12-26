@@ -14,6 +14,21 @@ pub(crate) fn step(g: &mut Game, a: Action) -> Result<(), ActionError> {
 	Ok(())
 }
 
+/// [`step`] for a game that is thrown away after its outcome is read: the same
+/// events, without keeping up what the player can know of the cards. No rule
+/// reads that, but it costs more than the action itself.
+pub(crate) fn try_out(g: &mut Game, a: Action) -> Result<(), ActionError> {
+	g.check(a)?;
+	if g.areas.hidden_transition.is_some() {
+		// Draws update what is known of transformed face-down cards.
+		run(g, a);
+	} else {
+		execute(g, a, None);
+		crate::belief::transition::retire_settled(&mut g.areas);
+	}
+	Ok(())
+}
+
 /// [`step`] for `a` without its check: counts rearranges, queues the
 /// action's events and runs them.
 pub(crate) fn run(g: &mut Game, a: Action) {
@@ -37,11 +52,23 @@ fn run_selected_sale(g: &mut Game, a: Action, preview_invisible_target: Option<u
 	public.before_action(&g.areas, a, g.run.round, g.setup.unshimmed_steamodded());
 	g.areas.copy_history = public;
     g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
-	use Action as A;
 	let transition_before = crate::belief::transition::before(g, a);
 	let origin_before = crate::belief::transition::origin_before(g, a);
 	let birth_before = crate::belief::transition::birth_before(g, a);
+	execute(g, a, preview_invisible_target);
+	crate::belief::transition::origin_after(&mut g.areas, origin_before);
+	crate::belief::transition::birth_after(g, a, birth_before);
+	crate::belief::transition::after(g, a, transition_before);
+	crate::belief::transition::retire_settled(&mut g.areas);
+	let mut public = std::mem::take(&mut g.areas.copy_history);
+	public.sync(&g.areas, g.run.ante);
+	g.areas.copy_history = public;
+    g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
+}
 
+/// Queues the action's events and runs them: the rules alone.
+fn execute(g: &mut Game, a: Action, preview_invisible_target: Option<usize>) {
+	use Action as A;
 	let reorder = matches!(a, A::MoveJoker { .. } | A::MoveHand { .. } | A::SortHand(_));
 	g.flow.rearranges = if reorder {
 		g.flow.rearranges.saturating_add(1)
@@ -113,14 +140,6 @@ fn run_selected_sale(g: &mut Game, a: Action, preview_invisible_target: Option<u
 		A::SkipPack => shop::do_skip_pack(g),
 	}
 	event::run_queue(g);
-	crate::belief::transition::origin_after(&mut g.areas, origin_before);
-	crate::belief::transition::birth_after(g, a, birth_before);
-	crate::belief::transition::after(g, a, transition_before);
-	crate::belief::transition::retire_settled(&mut g.areas);
-	let mut public = std::mem::take(&mut g.areas.copy_history);
-	public.sync(&g.areas, g.run.ante);
-	g.areas.copy_history = public;
-    g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
 }
 
 /// [`step`] for `Action::Play(mask)` up to queueing the play.

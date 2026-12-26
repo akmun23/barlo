@@ -12,7 +12,7 @@
 
 use super::candidates::{PlayPreview, Scenarios, preview_in, reveals_stone_pips};
 use super::{OP_ORDER_GAIN, Op, OpKind, PREVIEW_SAMPLES, hidden_scoring_state, op};
-use crate::actions::Action;
+use crate::actions::{Action, try_out};
 use crate::balatro::{ACT_REORDER_HAND, ACT_REORDER_JOKERS, MAX_HAND, MAX_PICKS, MAX_REORDER_PICKS, ordered_front_moves, ordered_play_plan, sel_verb_index};
 use crate::card::{Card, CardFace, CardMask};
 use crate::joker::{Op as MultOp, order_role};
@@ -353,14 +353,14 @@ fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool
     worlds.iter().map(|world| {
         let q=scratch.copy(world,&world.rng);
         for &(from,to) in &moves {
-            q.step(if held {Action::MoveHand{from,to}} else {Action::MoveJoker{from,to}}).ok()?;
+            try_out(q,if held {Action::MoveHand{from,to}} else {Action::MoveJoker{from,to}}).ok()?;
         }
         let mask=if let Some((moves,n,mask))=plan {
-            for &(from,to) in &moves[..n] {q.step(Action::MoveHand{from,to}).ok()?;}
+            for &(from,to) in &moves[..n] {try_out(q,Action::MoveHand{from,to}).ok()?;}
             mask
         } else {mask};
         let (before,cleared,cash)=(q.round.chips,q.run.blinds_cleared,q.run.dollars);
-        q.step(Action::Play(mask)).ok()?;
+        try_out(q,Action::Play(mask)).ok()?;
         let clear=q.run.blinds_cleared>cleared;
         Some(Outcome{useful:if clear {1.0}else{((q.round.chips-before)/need).clamp(0.0,1.0)},
             clear:f64::from(u8::from(clear)),cash:q.run.dollars-cash,
