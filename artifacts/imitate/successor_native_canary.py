@@ -197,7 +197,7 @@ def capture_canary(expected_sha):
             entry=t.v3_nominate(root,rows[0][0],rows[2][0],rows[3][0],packet,0)
             arms=entry['actions']
             results[key]=dict(arms=len(arms),preflight=0,max_picks=max(len(p) for _,p in arms))
-            if len(arms)>128:
+            if len(arms)>192 or sum(r["preflight"] for r in results.values())+len(arms)>224:
                 continue
             replay.public_computed[0]=tuple(z[0].copy() for z in packet.arrays())
             if key=='pack':
@@ -212,9 +212,102 @@ def capture_canary(expected_sha):
                 replay_exact=True,malformed_rejected=3,candidates=results,terminal_labels=0)
 
 
+def death_canary(expected_sha):
+    """One pre-nominated TRAIN script only; fresh native evidence for both directions."""
+    import collections
+    import sqlite3
+    import zlib
+
+    import harvest_coverage as h
+    from mechanic_coverage_audit import group
+    from own_terminal_teacher import successor_terminal_status
+
+    binary=next(Path(native.__file__).parent.glob('*.so'))
+    with binary.open('rb') as f:
+        sha=hashlib.file_digest(f,'sha256').hexdigest()
+    if sha!=expected_sha or h.V3_HARVEST_NATIVE is not None:
+        raise ValueError('Death canary requires explicitly unqualified diagnostic binary')
+    # Exact pre-nominated public script, not a corpus scan; ignore every old
+    # observation, fingerprint, action, score, label and outcome.
+    source=Path('artifacts/imitate/clean_coverage_599cae91cb04e958_79900000000.sqlite3')
+    seed,deck=79900000464,'b_erratic'
+    expected_script='0a700333c47fa6b101127b9129d06e0dcf514e25230b556940724f88742e865a'
+    with sqlite3.connect(f'file:{source}?mode=ro',uri=True) as db:
+        (payload,)=db.execute('SELECT payload FROM games WHERE seed=? AND deck=?',(seed,deck)).fetchone()
+    scripts={r['script'] for r in json.loads(zlib.decompress(payload))['roots']}
+    script,= [q for q in scripts if hashlib.sha256(q.encode()).hexdigest()==expected_script]
+    if h.coverage_v3_partition(script)['split']!='train':
+        raise ValueError('Death diagnostic source not TRAIN')
+    pool=native.StartPool()
+    sid=pool.add(script,[len(script.splitlines())-1])[0]
+    core=native.BalatroCoreVecEnv(1,1,record=True,**s.exact_options({}))
+    core.set_start(0,pool,sid,False)
+    width=native.balatro_obs_layout()[1]
+    data=(np.zeros((1,width),np.float32),np.zeros((1,44),np.float32),np.zeros((1,153),np.uint8),
+          np.zeros((1,33,3),np.int32),np.zeros((1,32),np.int32))
+    live=np.ones(1,np.uint8)
+    buf=s.Buffers(core,1)
+    def reset():
+        core.reset_active(np.array([1],np.uint64),live,*data)
+        return buf.rows(live,[0])
+    packet=reset()
+    obs,_,mask,spec,hctx=data
+    legal=h.coverage_v3_legal(mask[0],spec[0])
+    items=h.v3_public_items(obs[0],legal)
+    actions=[(a,lo,hi,bits) for a,lo,hi,bits in legal if items.get(str(a))=='c_death' and lo==hi==2]
+    if not actions:
+        raise ValueError('fresh replay has no visible legal targeted Death')
+    a,lo,hi,bits=actions[0]
+    hand=group(obs[0],'hand')
+    # Copy identity in shown rank/suit/enhancement/edition/seal; ignore any
+    # hidden rows, latent identity, sell/score metadata or unobserved values.
+    def key(row):
+        return tuple(map(int,row[1:6]))
+    def counts():
+        return collections.Counter(key(row) for row in group(obs[0],'hand') if row[0] and not row[7])
+    targets=[i for i in range(s.WIDTH) if bits>>i&1 and hand[i,0] and not hand[i,7]]
+    pair=None
+    for i in targets:
+        for j in targets:
+            if i>=j or key(hand[i])==key(hand[j]):
+                continue
+            try:
+                for order in ((i,j),(j,i)):
+                    s.decision_disposition(mask,spec,hctx,packet.zone_counts,np.array([a],np.int32),s.pad_macro(a,order)[None])
+            except ValueError:
+                continue
+            pair=(i,j)
+            break
+        if pair is not None:
+            break
+    if pair is None:
+        raise ValueError('fresh Death lacks distinct public legal source/target pair')
+    before=counts()
+    source_keys=[key(hand[i]) for i in pair]
+    exact=[v.copy() for v in (*data,*packet.arrays())]
+    for order,ks in ((pair,source_keys),(pair[::-1],source_keys[::-1])):
+        p=reset()
+        for now,ref in zip((*data,*p.arrays()),exact,strict=True):
+            np.testing.assert_array_equal(now,ref)
+        pk=s.pad_macro(a,order)[None]
+        s.decision_disposition(mask,spec,hctx,p.zone_counts,np.array([a],np.int32),pk)
+        info=core.step_active(np.array([a],np.int32),pk,live,*data)
+        assert successor_terminal_status(info,live)==[]
+        expected=before.copy()
+        expected[ks[0]]+=1
+        expected[ks[1]]-=1
+        np.testing.assert_equal(counts(),+expected)
+    return dict(status='DIAGNOSTIC-ONLY-UNQUALIFIED',native=sha,source_script=expected_script,source_split='train',
+                action=s.CANONICAL_ACTIONS[a],ordered_arms=[list(pair),list(pair[::-1])],preflight=2,physical_copy_both=True,terminal_labels=0)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native-sha',required=True)
     parser.add_argument('--capture',action='store_true',help='bounded no-model native capture/replay diagnostic')
+    parser.add_argument('--death',action='store_true',help='exact pre-nominated TRAIN Death root replay')
     args = parser.parse_args()
-    print(json.dumps((capture_canary if args.capture else actor_canary)(args.native_sha),sort_keys=True))
+    if args.capture and args.death:
+        parser.error('choose one diagnostic')
+    fn=death_canary if args.death else capture_canary if args.capture else actor_canary
+    print(json.dumps(fn(args.native_sha),sort_keys=True))
