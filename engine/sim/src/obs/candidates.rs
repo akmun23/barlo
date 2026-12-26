@@ -269,9 +269,12 @@ pub struct Scenarios<'game> {
 	/// With something face down, each scenario's own world: face-down hand
 	/// cards redealt from the unseen pool, face-down jokers (which hide
 	/// only their order) spread evenly over the posterior of the scores and
-	/// money seen, or without one in a shuffle of a canonical order. Else
-	/// empty.
+	/// money seen, or without one in a shuffle of a canonical order. Against
+	/// The Hook, which picks its cards by their hidden creation order, the
+	/// hand counts as created from left to right. Else empty.
 	views: Vec<Game>,
+	/// Whether something is face down.
+	face_down: bool,
 }
 
 /// What the scenario seed hashes of a hand card: its face and debuff, or for
@@ -321,7 +324,8 @@ impl<'game> Scenarios<'game> {
 		// Evenly spaced shares from a random start: each scenario alone, the
 		// first one too, is a fair draw.
 		let share = Xorshift::new(rng::splitmix64(hand_id)).unit();
-		let views: Vec<Game> = if shuffled || hidden_hand {
+		let hook = g.blind.active(crate::data::BlindKind::Hook);
+		let views: Vec<Game> = if shuffled || hidden_hand || hook {
 			(0..samples)
 				.map(|i| {
 					let mut v = if shuffled {
@@ -347,33 +351,35 @@ impl<'game> Scenarios<'game> {
 							areas::resample_copy_history(&mut v.areas, pillar, seed);
 						}
 					}
+					if hook {
+						for (slot, c) in (0u32..).zip(&mut v.areas.hand.cards) {
+							c.hypothetical_birth_order = Some(slot);
+							c.hypothetical_rng_order = Some(u64::from(slot));
+						}
+					}
 					Ok(v)
 				})
 				.collect::<Result<Vec<_>, _>>()?
 		} else {
 			Vec::new()
 		};
-		Ok(Scenarios { g, alts, views })
+		Ok(Scenarios { g, alts, views, face_down: shuffled || hidden_hand })
 	}
 
 	/// Whether something is face down, so that every play is a chance play.
 	fn hidden(&self) -> bool {
-		!self.views.is_empty()
+		self.face_down
 	}
 
 	/// The game of scenario `i`.
 	///
 	/// # Panics
 	///
-	/// If something is face down and `i` is not below the `samples` given to
+	/// If there are own worlds and `i` is not below the `samples` given to
 	/// [`Scenarios::new`].
 	#[must_use]
 	pub fn view(&self, i: usize) -> &Game {
-		if self.hidden() {
-			&self.views[i]
-		} else {
-			self.g
-		}
+		if self.views.is_empty() { self.g } else { &self.views[i] }
 	}
 
 	/// The reseeded RNG of scenario `i`.

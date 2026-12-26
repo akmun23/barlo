@@ -329,18 +329,20 @@ pub fn public_copy_context_v1(g: &Game) -> [f32; PUBLIC_COPY_CONTEXT_V1_COLUMNS]
 	let mut groups = std::collections::BTreeMap::<_, (usize, usize, usize)>::new();
 	for (c, visible) in cards {
 		n += 1;
-		if pillar {
-			let (count, seen, marked) = groups.entry(CardFace::of(c)).or_default();
-			*count += 1;
-			*seen += usize::from(visible);
-			*marked += usize::from(visible && c.core.debuff);
-		} else {
-			let (p, known) = of(c, visible);
-			out[48] += crate::num::feat(p);
-			out[49] += f32::from(known);
-		}
+		let (count, seen, marked) = groups.entry(CardFace::of(c)).or_default();
+		*count += 1;
+		*seen += usize::from(visible);
+		*marked += usize::from(visible && c.core.debuff);
 	}
+	// Added up by face: a sum in deck order would round differently for each
+	// order of the hidden deck.
 	for (face, (count, seen, marked)) in groups {
+		if !pillar {
+			let (p, known) = g.areas.copy_history.probability(face);
+			out[48] += crate::num::feat(p * crate::num::float(count));
+			out[49] += if known { crate::num::feat(crate::num::float(count)) } else { 0.0 };
+			continue;
+		}
 		let (expected, known) = g.areas.copy_history.pillar_prior(face, count, seen, marked, g.run.round)
 			.map_or((0.5 * crate::num::float(count-seen), false), |weights| {
 				(weights.iter().enumerate().map(|(i, p)| crate::num::float(i) * p).sum::<f64>(), true)

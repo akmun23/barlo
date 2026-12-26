@@ -368,3 +368,25 @@ fn typed_sidecar_reuses_public_candidates_and_masks_concealed_types() {
     assert_eq!(obs::top_plays_typed_limited(&g, 64, 24, &mut typed), obs::top_plays_limited(&g, 64, 24));
     assert_eq!(typed, [[0.0; 5]; 12]);
 }
+
+/// The Hook discards two held cards chosen by their creation order, which the
+/// player cannot see: a held Steel card must not tell the preview.
+#[test]
+fn hook_previews_ignore_the_hidden_creation_order() {
+	let mut g = Game::new_run("HOOKED", Back::Red, Stake::White);
+	g.step(Action::SelectBlind).unwrap();
+	g.blind.kind = Some(BlindKind::Hook);
+	for c in &mut g.areas.hand.cards[..3] {
+		c.enhancement = Enhancement::Steel;
+	}
+	let mut other = g.clone();
+	let n = other.areas.hand.cards.len();
+	for i in 0..n / 2 {
+		let j = n - 1 - i;
+		let ids = (g.areas.hand.cards[i].core.id, g.areas.hand.cards[j].core.id);
+		(other.areas.hand.cards[j].core.id, other.areas.hand.cards[i].core.id) = ids;
+	}
+	let top = obs::top_plays(&g, 8);
+	assert!(top.iter().any(|c| c.min < c.max), "no play depends on the discarded cards");
+	assert_eq!(top, obs::top_plays(&other, 8));
+}

@@ -14,7 +14,7 @@ use std::hash::Hasher;
 use std::mem::size_of_val;
 use std::slice;
 use sim::card::{AnyCard, Card, CardMask, Kind, PlayingCard, SuitTest};
-use sim::data::{Enhancement, Suit, Tarot};
+use sim::data::{BlindKind, Enhancement, Suit, Tarot};
 use sim::game::{Game, Phase};
 use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, top_plays_typed_limited, unseen_pool};
 use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
@@ -149,8 +149,11 @@ fn facts(g: &Game, out: &mut [f32]) {
 	// With the cards discarded unseen: without them the counts would tell which those were.
 	let unseen = || unseen_pool(a);
 	let left = unseen().count().max(1) as f32;
-	let of = |c: &&PlayingCard, s: Suit| c.is_suit(s, SuitTest::Flush, flags.smeared);
-	let (held, more) = Suit::ALL.iter().map(|&s| (seen().filter(|c| of(c, s)).count(), unseen().filter(|c| of(c, s)).count()))
+	let of = |c: &PlayingCard, s: Suit| c.is_suit(s, SuitTest::Flush, flags.smeared);
+	// Which unseen cards The Pillar weakens does not show, and a weakened Wild card has one suit only.
+	let pillar = g.blind.active(BlindKind::Pillar);
+	let later = |c: &PlayingCard, s: Suit| of(c, s) || pillar && c.enhancement == Enhancement::Wild;
+	let (held, more) = Suit::ALL.iter().map(|&s| (seen().filter(|c| of(c, s)).count(), unseen().filter(|c| later(c, s)).count()))
 		.max().unwrap_or((0, 0));
 	let ranks = seen().filter(|c| c.enhancement != Enhancement::Stone).fold(0u32, |m, c| m | 1 << (c.rank as u32));
 	out[14] = held as f32 / 5.0;

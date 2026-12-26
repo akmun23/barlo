@@ -157,3 +157,32 @@ fn observed_duplicate_history_uses_public_subsets_not_secret_distinct_count() {
 		assert_eq!(marks(&a), marks(&b));
 	}
 }
+
+/// A sum in deck order would round differently for each hidden order.
+#[test]
+fn played_card_expectation_ignores_the_order_of_the_deck() {
+	use sim::obs::public_copy_context_v1;
+	use sim::data::Joker;
+	use sim::inject::Inject;
+	// Erratic decks hold three and more copies of a card, so thirds and fifths.
+	let mut g = Game::new_run("ROUNDING", Back::Erratic, Stake::White);
+	for _ in 0..5 {
+		g.inject(Inject::Joker { joker: Joker::Cavendish, edition: None, eternal: false });
+	}
+	for _ in 0..2 {
+		g.step_observed(Action::SelectBlind).unwrap();
+		while g.flow.phase == sim::game::Phase::Round {
+			g.step_observed(Action::Play((0usize..5).collect::<sim::CardMask>())).unwrap();
+		}
+		g.step_observed(Action::CashOut).unwrap();
+		g.step_observed(Action::EndShop).unwrap();
+	}
+	g.step_observed(Action::SelectBlind).unwrap();
+	let public = public_copy_context_v1(&g);
+	assert!(public[48] > 0.0);
+	for i in 0..200 {
+		let mut h = g.clone();
+		h.resample_hidden(&format!("ORDER-{i}")).expect("feasible test world");
+		assert_eq!(public_copy_context_v1(&h), public);
+	}
+}
