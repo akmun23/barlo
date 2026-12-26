@@ -265,3 +265,80 @@ def test_played_and_held_order_require_public_relevant_effect():
     packet=SimpleNamespace(order_valid=np.ones((1,1),bool),order_selector=np.array([[HAND_SELECTOR]]),order_masks=np.array([[3]]),
                            order_features=np.ones((1,1,6),np.float32),order_picks=np.array([[list(reversed(range(8)))+[-1]*(WIDTH-8)]]))
     assert any(p.evidence.mechanic=="held_order" and p.evidence.item=="j_raised_fist" for p in derive_comparisons(root,obs,*arrays,arms,packet=packet))
+
+
+def test_successor_journal_exact_panels_and_reader_weight_specification():
+    import sqlite3
+
+    import successor_actor as exact
+    import successor_journal as j
+    from label_journal import encode
+    from mechanic_terminal_teacher import V3_ROLE_STAGES
+
+    order=tuple(range(7))
+    aaa=(exact.JOKER_ACTION,order)
+    bbb=(exact.JOKER_ACTION,order[::-1])
+    ccc=(exact.JOKER_ACTION,(1,0,*order[2:]))
+    roots=[dict(script=f"seed {seed} deck b_red stake 8\n",deck="b_red",seed=seed,fingerprint=[seed,2],action=aaa[0],picks=list(aaa[1]),outcome=dict(won=False)) for seed in (1,0,4)]
+    plan=dict(coverage_version=3,continuation="exact-successor-actor",ranker_sha=None,source_role="build",stages=list(V3_ROLE_STAGES["build"]),
+              model_sha="a"*64,wheel_sha="b"*64,source_sha="c"*64,source_manifest_sha="d"*64,
+              roots=[dict(root=r,actions=[aaa,bbb,ccc] if i==0 else [aaa,bbb]) for i,r in enumerate(roots)])
+    receipt=dict(native="b"*64,version=exact.VERSION,action_table_sha=exact.ACTION_TABLE_SHA,picks=24,flags=6)
+    identity=j.generation_identity(encode(plan).encode(),receipt,native_sha="b"*64,model_sha="a"*64,device="cpu",slots=2)
+    with pytest.raises(ValueError,match="actor/native/model"):
+        j.generation_identity(encode(plan).encode(),dict(receipt,flags=5),native_sha="b"*64,model_sha="a"*64,device="cpu",slots=2)
+    db=sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE runs(name TEXT PRIMARY KEY,metadata TEXT NOT NULL)")
+    db.execute("CREATE TABLE results(name TEXT,task TEXT,value TEXT,PRIMARY KEY(name,task))")
+    for phase in ("discovery","confirm"):
+        prefix,meta,tasks=j.panel_identity(plan,identity,phase)
+        name=prefix+":"+sha256(meta.encode()).hexdigest()[:20]
+        db.execute("INSERT INTO runs VALUES (?,?)",(name,meta))
+        db.executemany("INSERT INTO results VALUES (?,?,?)",[(name,encode(t),encode([True,9] if t[1]==bbb else [False,0])) for t in tasks])
+    report=j.reconstruct_report(db,plan,identity)
+    r,p,t,c=j.signed_rows(report,identity)
+    assert len(p)==5 and not t and not c
+    assert p[0][1:3]==(aaa,bbb) and p[0][-3:]==(24,0,24)
+    assert p[1][3]==0 # zero-confidence tie, not removed
+    weights=j.reader_edge_weights(r,p)
+    assert len(weights)==2 and all(key[0]==0 for key in weights) # no held weight
+    assert weights[0,tuple(sorted((aaa,bbb)))]==p[0][3]/3
+    with pytest.raises(ValueError,match="retained edge"):
+        j.reader_edge_weights(r,[(*p[0][:3],0.5,*p[0][4:]),*p[1:]])
+    with pytest.raises(ValueError,match="complete retained"):
+        j.reader_edge_weights(r,[p[0],*p[2:]])
+    # Durable exact task keys and values, not caller report claims.
+    key=encode(tasks[0])
+    original=db.execute("SELECT value FROM results WHERE name=? AND task=?",(name,key)).fetchone()[0]
+    db.execute("UPDATE results SET value='null' WHERE name=? AND task=?",(name,key))
+    with pytest.raises(ValueError,match="terminal value"):
+        j.reconstruct_report(db,plan,identity)
+    db.execute("UPDATE results SET value=? WHERE name=? AND task=?",(original,name,key))
+    assert j.reconstruct_report(db,plan,identity)==report
+    db.execute("DELETE FROM results WHERE name=? AND task=?",(name,key))
+    with pytest.raises(ValueError,match="ordered tasks"):
+        j.reconstruct_report(db,plan,identity)
+    db.close()
+    with pytest.raises(ValueError,match="successor ordered-width"):
+        j.load_verified_reader(None,"synthetic.plan.json","synthetic.json","synthetic.sqlite3",device="cpu")
+
+
+def test_successor_writer_atomic_batch_and_resume_prefix(tmp_path):
+    from label_journal import Journal, encode
+    from successor_journal import _resume_prefix, _write_batch
+    tasks=[(i,(0,(0,)),i) for i in range(4)]
+    j=Journal(tmp_path/"synthetic-only.sqlite3","fixture",encode({"synthetic":True}))
+    try:
+        assert _resume_prefix(j,tasks,2)==0
+        _write_batch(j,tasks[:2],{t:[False,0] for t in tasks[:2]})
+        assert _resume_prefix(j,tasks,2)==2
+        for bad in ({tasks[2]:[True,9]}, {tasks[2]:[True,9],tasks[3]:None}, {tasks[2]:[True,9],tasks[3]:[False,-1]}):
+            with pytest.raises(ValueError):
+                _write_batch(j,tasks[2:],bad)
+            assert _resume_prefix(j,tasks,2)==2
+        # No accepting a hole or partial window from a forged predecessor.
+        j.write([tasks[3]],{tasks[3]:[False,0]})
+        with pytest.raises(ValueError,match="completed batch prefix"):
+            _resume_prefix(j,tasks,2)
+    finally:
+        j.close()

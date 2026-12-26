@@ -1,0 +1,419 @@
+"""Dormant strict successor terminal journal and learner receipt bridge.
+
+Distinct from historical prepared-2/3 journals. No actual generation admitted
+until the successor actor/native/source gate and exact model are qualified.
+No external labels, inferred hidden identities or score-as-win evidence.
+"""
+import fcntl
+import gzip
+import itertools
+import json
+import math
+import sqlite3
+import time
+from contextlib import closing, nullcontext
+from dataclasses import dataclass, replace
+from hashlib import sha256
+from pathlib import Path
+
+from label_journal import Journal, encode, sha, task_hash
+from mechanic_evidence import derive_comparisons
+from mechanic_requirements import Stage, source
+from own_terminal_teacher import worlds
+
+SCHEMA = "successor-terminal-v3-exact"
+
+
+def digest(value):
+    return sha256(encode(value).encode()).hexdigest()
+
+
+def ordered_arm(value):
+    from successor_actor import pad_macro
+    if not isinstance(value,(tuple,list)) or len(value)!=2 or type(value[0]) is not int or not isinstance(value[1],(tuple,list)) or any(type(p) is not int for p in value[1]):
+        raise ValueError("successor terminal exact ordered macro required")
+    arm=value[0],tuple(value[1])
+    pad_macro(*arm)
+    return arm
+
+
+def plan_arms(plan):
+    if plan.get("coverage_version")!=3 or plan.get("continuation")!="exact-successor-actor" or "ranker_sha" not in plan or plan["ranker_sha"] is not None:
+        raise ValueError("successor terminal continuation/source differs")
+    rows=[entry["root"] for entry in plan["roots"]]
+    arms={i:tuple(ordered_arm(a) for a in entry["actions"]) for i,entry in enumerate(plan["roots"])}
+    if not rows or len({source(r["script"])[0] for r in rows})!=len(rows) or len({tuple(r["fingerprint"]) for r in rows})!=len(rows):
+        raise ValueError("successor terminal missing/duplicate source lineage")
+    for i,rr in enumerate(rows):
+        aa=arms[i]
+        if len(aa)<2 or len(set(aa))!=len(aa) or aa[0]!=ordered_arm((rr["action"],rr["picks"])):
+            raise ValueError("successor terminal exact incumbent/comparison differs")
+    return rows,arms
+
+
+def writer_source_digest():
+    """Immutable implementation identity, not only model or task count."""
+    here=Path(__file__).parent
+    names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py")
+    return digest([(name,sha(here/name)) for name in names])
+
+
+def generation_identity(plan_bytes,actor_receipt,*,native_sha,model_sha,device,slots):
+    """Canonical structural identity; actual admission requires verified native below."""
+    from mechanic_terminal_teacher import V3_ROLE_STAGES
+    from successor_actor import ACTION_TABLE_SHA, VERSION
+    plan=json.loads(plan_bytes)
+    rows,_=plan_arms(plan)
+    if (device not in ("cpu","cuda") or type(slots) is not int or slots<=0 or type(actor_receipt) is not dict
+            or actor_receipt.get("native")!=native_sha or actor_receipt.get("version")!=VERSION
+            or actor_receipt.get("action_table_sha")!=ACTION_TABLE_SHA or actor_receipt.get("picks")!=24 or actor_receipt.get("flags")!=6
+            or plan.get("model_sha")!=model_sha or plan.get("wheel_sha")!=native_sha or tuple(plan.get("stages",()))!=V3_ROLE_STAGES.get(plan.get("source_role"))):
+        raise ValueError("successor terminal exact actor/native/model/stage identity differs")
+    for name in (native_sha,model_sha,plan.get("source_sha"),plan.get("source_manifest_sha")):
+        if not isinstance(name,str) or len(name)!=64 or set(name)-set("0123456789abcdef"):
+            raise ValueError("successor terminal SHA identity invalid")
+    return dict(schema=SCHEMA,plan_sha=sha256(plan_bytes).hexdigest(),roots_sha=digest(rows),source_manifest_sha=plan["source_manifest_sha"],source_sha=plan["source_sha"],
+                native=native_sha,model=model_sha,ranker=None,actor_receipt_sha=digest(actor_receipt),writer_sha=writer_source_digest(),
+                role=plan["source_role"],stages=plan["stages"],discovery=8,confirmation=24,precision=f"{device}-fp32",slots=slots,torch_threads=2,native_threads=2 if device=="cpu" else 6)
+
+
+def stem_for(identity):
+    return f"successor_v3_{identity['native'][:16]}_{identity['role']}"
+
+
+def panel_identity(plan,identity,phase):
+    """Shared future writer/reader signature, using the existing durable Journal."""
+    rows,arms=plan_arms(plan)
+    if phase not in ("discovery","confirm") or digest(rows)!=identity["roots_sha"] or plan["stages"]!=identity["stages"]:
+        raise ValueError("successor terminal panel identity differs")
+    stage,count=(identity["stages"][0],8) if phase=="discovery" else (identity["stages"][1],24)
+    tasks=[(i,a,seed) for i in range(len(rows)) for a in arms[i] for seed in worlds(i,stage,count)]
+    meta=dict(schema=SCHEMA,generation=identity,phase=phase,tasks=task_hash(tasks,rows),method="grade")
+    name=f"{stem_for(identity)}-{phase}"
+    return name,encode(meta),tasks
+
+
+def terminal_value(value):
+    if (not isinstance(value,list) or len(value)!=2 or type(value[0]) is not bool or type(value[1]) is not int or not 0<=value[1]<=9):
+        raise ValueError("successor terminal value must be actual won/raw ante, never missing, score or truncated")
+    return value
+
+
+def _panel(db,plan,identity,phase):
+    name,meta,tasks=panel_identity(plan,identity,phase)
+    exact=name+":"+sha256(meta.encode()).hexdigest()[:20]
+    runs=[(k,v) for k,v in db.execute("SELECT name,metadata FROM runs") if k.startswith(name+":")]
+    if runs!=[(exact,meta)]:
+        raise ValueError("successor terminal missing/conflicting journal generation")
+    raw=list(db.execute("SELECT task,value FROM results WHERE name=?",(exact,)))
+    bank=dict(raw)
+    keys=[encode(t) for t in tasks]
+    if len(bank)!=len(raw) or len(keys)!=len(set(keys)) or set(bank)!=set(keys):
+        raise ValueError("successor terminal missing/duplicate/extra ordered tasks")
+    values={t:terminal_value(json.loads(bank[k])) for t,k in zip(tasks,keys,strict=True)}
+    # Durable content digest covers every ordered task + actual terminal value.
+    return values,digest([meta,[(k,values[t]) for t,k in zip(tasks,keys,strict=True)]])
+
+
+def _expected_runs(plan,identity):
+    out={}
+    for phase in ("discovery","confirm"):
+        prefix,meta,_=panel_identity(plan,identity,phase)
+        out[prefix+":"+sha256(meta.encode()).hexdigest()[:20]]=meta
+    return out
+
+
+def reconstruct_report(db,plan,identity):
+    """Exact report reconstruction for the shared future terminal writer."""
+    expected=_expected_runs(plan,identity)
+    if dict(db.execute("SELECT name,metadata FROM runs"))!=expected or {name for name, in db.execute("SELECT DISTINCT name FROM results")}!=set(expected):
+        raise ValueError("successor terminal journal contains other or missing generations")
+    rows,arms=plan_arms(plan)
+    d,dh=_panel(db,plan,identity,"discovery")
+    c,ch=_panel(db,plan,identity,"confirm")
+    records=[]
+    for i,r in enumerate(rows):
+        dw,cw=worlds(i,identity["stages"][0],8),worlds(i,identity["stages"][1],24)
+        if set(dw)&set(cw) or len(set(dw))!=8 or len(set(cw))!=24:
+            raise ValueError("successor terminal independent panel namespace differs")
+        aa=arms[i]
+        records.append(dict(root_index=i,root=r,actions=aa,seeds=dw,discovery=[[d[i,a,w] for w in dw] for a in aa],
+                            confirmation_actions=aa,confirmation_seeds=cw,confirmation=[[c[i,a,w] for w in cw] for a in aa]))
+    return json.loads(encode(dict(roots=records,successor_receipt=dict(generation=identity,discovery_sha=dh,confirmation_sha=ch))))
+
+
+def _confidence(g,h,n):
+    if any(type(x) is not int for x in (g,h,n)) or n!=24 or min(g,h)<0 or g+h>n:
+        raise ValueError("successor invalid paired outcome counts")
+    discordant=g+h
+    p=sum(math.comb(discordant,k) for k in range(max(g,h),discordant+1))/2**discordant if discordant else 1.
+    return abs(g-h)/n*max(0.,1-2*p)
+
+
+def paired_terminal(x,y):
+    """Exact independent 24-world confirmation, signed terminal win confidence."""
+    if len(x)!=24 or len(y)!=24:
+        raise ValueError("successor terminal comparison missing confirmation worlds")
+    g=h=0
+    for a,b in zip(x,y,strict=True):
+        terminal_value(a)
+        terminal_value(b)
+        g+=bool(b[0] and not a[0])
+        h+=bool(a[0] and not b[0])
+    return g,h,24,_confidence(g,h,24)
+
+
+def signed_rows(report,identity):
+    """Every exact unordered arm pair retained, order within an arm immutable."""
+    stem=stem_for(identity)
+    tag=f"verified:{identity['precision']}:{identity['native']}"
+    roots,pref,controls=[],[],[]
+    for i,entry in enumerate(report["roots"]):
+        root=entry["root"]
+        aa=tuple(ordered_arm(x) for x in entry["confirmation_actions"])
+        if entry["root_index"]!=i or tuple(ordered_arm(x) for x in entry["actions"])!=aa or len(set(aa))!=len(aa) or len(entry["confirmation"])!=len(aa):
+            raise ValueError("successor terminal ordered report mismatch")
+        roots.append(root)
+        for a,b in itertools.combinations(range(len(aa)),2):
+            g,h,n,w=paired_terminal(entry["confirmation"][a],entry["confirmation"][b])
+            pref.append((i,aa[a],aa[b],w,stem,tag,g,h,n))
+        if root["outcome"]["won"]:
+            controls.append((i,aa[0]))
+    return roots,pref,[],controls
+
+
+def reader_edge_weights(roots,pref):
+    """Train-only exact edge weights, retain absolute confidence and root arity.
+
+    This is the future learner input specification, not proof the learner
+    has accepted/used these weights or a trained-model gain.
+    Zero-confidence controls remain in pref, never claim directional weight.
+    """
+    per={i:0 for i in range(len(roots))}
+    arms={i:set() for i in per}
+    seen=set()
+    for i,a,b,w,stem,tag,g,h,n in pref:
+        key=i,tuple(sorted((a,b)))
+        if i not in per or a==b or key in seen or not math.isfinite(w) or w!=_confidence(g,h,n):
+            raise ValueError("successor duplicate/invalid retained edge")
+        ordered_arm(a)
+        ordered_arm(b)
+        seen.add(key)
+        per[i]+=1
+        arms[i].update((a,b))
+    if any(k==0 or k!=len(arms[i])*(len(arms[i])-1)//2 for i,k in per.items()):
+        raise ValueError("successor reader missing complete retained comparison graph")
+    return {(i,tuple(sorted((a,b)))):w/per[i] for i,a,b,w,*_ in pref if source(roots[i]["script"])[1]=="train" and w>0}
+
+
+@dataclass(frozen=True)
+class SuccessorReaderReceipt:
+    model: object
+    rows: object
+    train_edges: dict
+    mechanic_evidence: tuple
+    identity: dict
+
+
+
+def require_aggregate_mechanic_prelabel():
+    # Build/fatal source roles cover complementary mechanics. The actual
+    # aggregate native-qualified comparison/fixture receipt verifier must
+    # precede expensive terminal labels; no caller digest or role-local bypass.
+    raise ValueError("successor aggregate mechanic prelabel receipt not yet qualified")
+
+
+def bound_files(native,plan_path,report_path,journal_path,device):
+    """One exact source/native/model/path admission for writer and reader."""
+    import antezero_sim as sim
+    from harvest_coverage import require_v3_actor_contract
+    from mechanic_terminal_teacher import BASE, clean_plan_source
+    from own_terminal_teacher import SuccessorNative
+    require_v3_actor_contract()
+    require_aggregate_mechanic_prelabel()
+    if not isinstance(native,SuccessorNative):
+        raise ValueError("successor journal requires qualified native generation")
+    plan_path,report_path,journal_path=map(Path,(plan_path,report_path,journal_path))
+    raw=plan_path.read_bytes()
+    plan=json.loads(raw)
+    actual_native=sha(next(Path(sim.__file__).parent.glob("*.so")))
+    identity=generation_identity(raw,native.receipt,native_sha=actual_native,model_sha=sha(native.model_path),device=str(device),slots=native.n)
+    stem=stem_for(identity)
+    if tuple(p.resolve() for p in (plan_path,report_path,journal_path))!=tuple(p.resolve() for p in (BASE/f"{stem}.plan.json",BASE/f"{stem}.json",BASE/f"{stem}.sqlite3")):
+        raise ValueError("successor terminal journal/source names differ")
+    manifest,source_path,_=clean_plan_source(plan,identity["model"],None,identity["native"])
+    if native.rows!=plan_arms(plan)[0]:
+        raise ValueError("successor native rows differ from bound plan")
+    return plan,identity,manifest,source_path,Path(report_path),Path(journal_path)
+
+
+def _check_generations(path,plan,identity):
+    if not path.exists():
+        return
+    with closing(sqlite3.connect(f"file:{path}?mode=ro",uri=True)) as db:
+        expected=_expected_runs(plan,identity)
+        runs=dict(db.execute("SELECT name,metadata FROM runs"))
+        if any(expected.get(name)!=meta for name,meta in runs.items()) or not {name for name, in db.execute("SELECT DISTINCT name FROM results")}<=set(runs):
+            raise ValueError("successor conflicting existing journal generation")
+
+
+def _resume_prefix(journal,tasks,slots):
+    raw=list(journal.db.execute("SELECT task,value FROM results WHERE name=?",(journal.name,)))
+    saved=dict(raw)
+    count=len(saved)
+    if (count!=len(raw) or count>len(tasks) or (count!=len(tasks) and count%slots)
+            or set(saved)!=set(encode(t) for t in tasks[:count])):
+        raise ValueError("successor terminal checkpoint not an exact completed batch prefix")
+    for value in saved.values():
+        terminal_value(json.loads(value))
+    return count
+
+
+def _write_batch(journal,batch,values):
+    if set(values)!=set(batch):
+        raise ValueError("successor terminal incomplete or extra batch outcomes")
+    for task in batch:
+        terminal_value(values[task])
+    journal.write(batch,values)
+
+
+def _grade_panel(native,model,plan,identity,path,phase,device):
+    import torch
+    from imitate import gpu
+    prefix,meta,tasks=panel_identity(plan,identity,phase)
+    _check_generations(path,plan,identity)
+    journal=Journal(path,prefix,meta)
+    try:
+        start=_resume_prefix(journal,tasks,native.n)
+        for offset in range(start,len(tasks),native.n):
+            while (path.parent/"pause_successor_labeling").exists():
+                time.sleep(2)
+            if writer_source_digest()!=identity["writer_sha"]:
+                raise ValueError("successor terminal writer source changed")
+            batch=tasks[offset:offset+native.n]
+            with gpu() if device=="cuda" else nullcontext():
+                model.to(device).eval()
+                try:
+                    with torch.autocast(device,enabled=False):
+                        values=native.grade(model,device,batch)
+                finally:
+                    model.to("cpu")
+                    if device=="cuda":
+                        torch.cuda.empty_cache()
+            # Native.checked_step rejects any unsupported/illegal/truncated
+            # transition. Only an exact full batch can reach durable storage.
+            _write_batch(journal,batch,values)
+    finally:
+        journal.close()
+
+
+def grade_successor_plan(native,plan_path,report_path,journal_path,*,device):
+    """Dormant strict actor-only writer, no historical clean journal path."""
+    import antezero_sim as sim
+    import torch
+    from imitate import cool
+    from mechanic_terminal_teacher import atomic, v3_plan_entries, validate_v3_plan
+    from successor_actor import load_successor
+    plan,identity,manifest,source_path,report_path,path=bound_files(native,plan_path,report_path,journal_path,device)
+    with path.with_suffix(".lock").open("a") as lease:
+        fcntl.flock(lease,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        _check_generations(path,plan,identity)
+        if report_path.exists() and json.loads(report_path.read_bytes()).get("successor_receipt",{}).get("generation")!=identity:
+            raise ValueError("successor existing terminal report generation differs")
+        entries=v3_plan_entries(native,identity["role"])
+        if encode(entries)!=encode(plan["roots"]):
+            raise ValueError("successor terminal immutable native nominations differ")
+        if device=="cuda":
+            cool()
+        torch.set_num_threads(2)
+        torch.set_float32_matmul_precision("highest")
+        torch.backends.cuda.matmul.allow_tf32=False
+        torch.backends.cudnn.allow_tf32=False
+        model,_=load_successor(native.model_path,native.env.groups,sim,native.receipt,dev="cpu")
+        if sha(native.model_path)!=identity["model"] or any(p.is_floating_point() and p.dtype!=torch.float32 for p in model.parameters()):
+            raise ValueError("successor terminal exact FP32 checkpoint changed")
+        for phase in ("discovery","confirm"):
+            _grade_panel(native,model,plan,identity,path,phase,device)
+        if (sha(plan_path)!=identity["plan_sha"] or sha(source_path)!=identity["source_sha"] or sha(native.model_path)!=identity["model"]
+                or sha(path.parent/plan["source_manifest"])!=identity["source_manifest_sha"] or writer_source_digest()!=identity["writer_sha"]):
+            raise ValueError("successor terminal bound artifact changed")
+        with closing(sqlite3.connect(f"file:{path}?mode=ro",uri=True)) as db:
+            db.execute("BEGIN")
+            report=reconstruct_report(db,plan,identity)
+        report["coverage_v3_receipt"]=validate_v3_plan(plan,manifest,report,raise_on_failure=False)
+        if report_path.exists() and json.loads(report_path.read_bytes())!=report:
+            raise ValueError("successor existing terminal report differs")
+        atomic(report_path,report)
+        if not report["coverage_v3_receipt"]["complete"]:
+            raise ValueError("successor terminal incomplete independent coverage; no learner admission")
+        return report
+
+
+def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
+    """Only exact durable source/panel/actor verification may reach the learner.
+
+    No synthetic receipt or caller-supplied weight enters this path. All
+    current production/fitting guards remain disabled until qualification.
+    """
+    import antezero_sim as sim
+    from mechanic_terminal_teacher import v3_root_key, validate_v3_plan
+    from own_unified_preferences import validate_successor
+    from successor_actor import load_successor
+    plan,identity,manifest,source_path,report_path,journal_path=bound_files(native,plan_path,report_path,journal_path,device)
+    with closing(sqlite3.connect(f"file:{journal_path}?mode=ro",uri=True)) as db:
+        db.execute("BEGIN")
+        if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+            raise ValueError("successor terminal journal integrity failed")
+        report=reconstruct_report(db,plan,identity)
+    supplied=json.loads(report_path.read_bytes())
+    if supplied.get("roots")!=report["roots"] or supplied.get("successor_receipt")!=report["successor_receipt"]:
+        raise ValueError("successor terminal report differs from exact durable panels")
+    gate=validate_v3_plan(plan,manifest,supplied)
+    if supplied.get("coverage_v3_receipt")!=gate:
+        raise ValueError("successor terminal coverage receipt differs")
+    roots,pref,ties,controls=signed_rows(report,identity)
+    # Load the exact bound own checkpoint, never trust a caller model object.
+    model,_=load_successor(native.model_path,native.env.groups,sim,native.receipt,dev="cpu")
+    if sha(native.model_path)!=identity["model"]:
+        raise ValueError("successor checkpoint changed during reader verification")
+    reader=validate_successor(native,model,roots,pref,ties,controls,native.receipt)
+    rr,data,pp,tt,cc=reader
+    if (rr,pp,tt,cc)!=(roots,pref,ties,controls):
+        raise ValueError("successor reader dropped/changed verified terminal evidence")
+    suggested=reader_edge_weights(rr,pp)
+    # Source was independently replayed above; bind selected roots to the
+    # exact immutable exported episodes for real pack-origin evidence.
+    if sha(source_path)!=identity["source_sha"]:
+        raise ValueError("successor source changed during receiver verification")
+    groups={source(r["script"])[0] for r in roots}
+    episodes={}
+    with gzip.open(source_path,"rt") as stream:
+        for line in stream:
+            ep=json.loads(line)
+            group=source(ep["final_script"])[0]
+            if group in groups:
+                episodes[group]=ep
+    if set(episodes)!=groups or sha(source_path)!=identity["source_sha"]:
+        raise ValueError("successor source replay identities incomplete")
+    edges={(i,tuple(sorted((a,b)))):w for i,a,b,w,*_ in pp}
+    mechanic=[]
+    _,all_arms=plan_arms(plan)
+    obs,_,mask,spec,hctx=data.native_inputs
+    for i,root in enumerate(roots):
+        ep=episodes[source(root["script"])[0]]
+        if v3_root_key(root) not in {v3_root_key(q) for q in ep["roots"]}:
+            raise ValueError("successor mechanic root not in verified source")
+        packet=data.packet
+        pairs=derive_comparisons(root,obs[i],mask[i],spec[i],hctx[i],packet.zone_counts[i],packet.history[i],all_arms[i],episode=ep,packet=packet,packet_row=i)
+        for p in pairs:
+            key=i,tuple(sorted((p.first,p.second)))
+            if key not in edges:
+                raise ValueError("successor mechanic pair absent from actual terminal reader")
+            # Only actual reader retention proven. No accepted learner
+            # weight receipt yet; never mark EFFECTIVE_WEIGHT here.
+            stage=Stage.TRAINING_RETAINED if key in suggested else Stage.INFORMATIVE if edges[key]>0 else Stage.TERMINAL_COMPLETE
+            mechanic.append(replace(p,evidence=replace(p.evidence,stage=stage)))
+    proof=dict(generation=identity,terminal_panels=report["successor_receipt"],report_sha=sha(report_path),
+               reader_edges_sha=digest(pp),suggested_train_edges_sha=digest(sorted(suggested.items())),learner_weight_receipt=None,
+               mechanic_pairs_sha=digest([(p.identity,int(p.evidence.stage),p.evidence.weight) for p in mechanic]))
+    return SuccessorReaderReceipt(model,reader,suggested,tuple(mechanic),proof)
