@@ -89,7 +89,7 @@ def forward(m, x, obs, c, amp=True):
     m.enc = enc = WithTokens(stock, add)
     enc.configure(lens, length, x.device)
     try:
-        with torch.autocast("cuda", torch.bfloat16, enabled=amp):
+        with torch.autocast("cuda", torch.bfloat16, enabled=amp and not getattr(m, "eval_fp32", False)):
             return m._rows(x, True, length)
     finally:
         m.enc = stock
