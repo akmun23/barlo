@@ -23,15 +23,17 @@ import json
 from pathlib import Path
 
 from barlo.models.contracts import (
-    BASELINE_CONTRACT,
-    FORMAT_V1,
+    ENV_SCHEMA_V1,
+    ENV_SCHEMA_V2,
+    FORMAT_CONTRACTS,
+    FORMAT_V2,
+    HAND_REORDER_PATCH_SHA256,
     ContractError,
+    validate_export_action_schema,
     validate_manifest,
     validate_policy_config,
     validate_safetensors_manifest,
 )
-
-FORMAT = FORMAT_V1
 
 
 def sha256_file(path: Path) -> str:
@@ -48,6 +50,7 @@ def export(
     model_id: str | None = None,
     source_name: str | None = None,
     min_client_version: str = "0.1.0",
+    env_schema: str = ENV_SCHEMA_V1,
 ) -> None:
     import torch
     from safetensors.torch import save_file
@@ -60,6 +63,8 @@ def export(
     config["value_range"] = list(config.get("value_range", (-2.0, 78.0)))
     try:
         validate_policy_config(config)
+        shapes = {name: list(t.shape) for name, t in state.items() if isinstance(t, torch.Tensor)}
+        model_format = validate_export_action_schema(shapes, env_schema, min_client_version)
     except ContractError as exc:
         raise SystemExit(f"{model_pt}: {exc}") from exc
 
@@ -75,9 +80,9 @@ def export(
     save_file(tensors, str(safetensors_path))
 
     manifest = {
-        "format": FORMAT,
+        "format": model_format,
         "min_client_version": min_client_version,
-        "contract": copy.deepcopy(BASELINE_CONTRACT),
+        "contract": copy.deepcopy(FORMAT_CONTRACTS[model_format]),
         "arch": config.get("arch", "policy"),
         "config": config,
         "source": {
@@ -95,6 +100,9 @@ def export(
             for name, t in tensors.items()
         },
     }
+    if model_format == FORMAT_V2:
+        manifest["source"]["env_schema"] = env_schema
+        manifest["source"]["env_patch_sha256"] = HAND_REORDER_PATCH_SHA256
     if model_id:
         manifest["model_id"] = model_id
     try:
@@ -119,9 +127,13 @@ def main() -> None:
         default="0.1.0",
         help="minimum released barlo-client version supporting this contract (CONTRACTS.md)",
     )
+    ap.add_argument(
+        "--env-schema", choices=(ENV_SCHEMA_V1, ENV_SCHEMA_V2), default=ENV_SCHEMA_V1,
+        help="training environment contract; explicitly attest v2 for unreleased local exports",
+    )
     args = ap.parse_args()
     out = args.out if args.out else args.model_pt.parent
-    export(args.model_pt, out, args.model_id, args.source_name, args.min_client_version)
+    export(args.model_pt, out, args.model_id, args.source_name, args.min_client_version, args.env_schema)
 
 
 if __name__ == "__main__":

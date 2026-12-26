@@ -1,7 +1,7 @@
 """Versioned model/client compatibility contracts.
 
 Canonical rules live in ``CONTRACTS.md`` §Model/client compatibility protocol.
-This module is the single source of truth for the v1 contract identifiers, the
+This module is the single source of truth for the contract identifiers, the
 released-client compatibility table, and manifest/registry validation used by
 the exporter, publish pipeline, CLI and eval tooling.
 
@@ -19,9 +19,14 @@ from pathlib import Path
 from typing import Any
 
 FORMAT_V1 = "barlo-safetensors-v1"
+FORMAT_V2 = "barlo-safetensors-v2"
 OBS_SCHEMA_V1 = "barlo-obs-v1"
 ACTION_SCHEMA_V1 = "barlo-actions-v1"
+ACTION_SCHEMA_V2 = "barlo-actions-v2"  # v1 + REORDER_HAND (action 152, selection verb 32)
 ENV_SCHEMA_V1 = "barlo-env-v1"
+# SIM_COMMIT with patches/antezero-env-v2.patch and the option hand_reorder on.
+ENV_SCHEMA_V2 = "barlo-env-v2"
+HAND_REORDER_PATCH_SHA256 = "ae304a3262f6ef0773b9c6cffe7dfed21d86737dc973a5597de946453301d743"
 SIM_COMMIT = "4475dadcdebca50653143f1a6d8185f82c69ddc3"
 ARCH_POLICY_V1 = {"id": "policy", "version": 1}
 RUNTIME_CANDLE_POLICY_V1 = "candle-policy-v1"
@@ -38,6 +43,19 @@ BASELINE_CONTRACT: dict[str, Any] = {
     "required_features": [],
     "optional_features": [],
 }
+
+HAND_REORDER_CONTRACT: dict[str, Any] = {
+    **copy.deepcopy(BASELINE_CONTRACT),
+    "action_schema": ACTION_SCHEMA_V2,
+    "env_schema": ENV_SCHEMA_V2,
+}
+
+# The contract of each defined format. The format is the gate that released
+# clients check, so a format never covers a second contract.
+FORMAT_CONTRACTS = {FORMAT_V1: BASELINE_CONTRACT, FORMAT_V2: HAND_REORDER_CONTRACT}
+
+# Selection verbs of each action schema: the rows of the sel_verb embedding.
+SELECTION_VERBS = {ACTION_SCHEMA_V1: 32, ACTION_SCHEMA_V2: 33}
 
 # Architecture configs supported by the currently shipped client for policy v1
 # (client policy.rs is not yet config-driven for other dimensions).
@@ -156,9 +174,10 @@ def normalize_contract(raw: Any, *, format: str) -> dict[str, Any]:
         "required_features": required,
         "optional_features": optional,
     }
-    if format == FORMAT_V1 and normalized != BASELINE_CONTRACT:
+    defined = FORMAT_CONTRACTS.get(format)
+    if defined is not None and normalized != defined:
         raise ContractError(
-            f"format {FORMAT_V1!r} only supports the v1 baseline contract; "
+            f"format {format!r} only supports its baseline contract; "
             "bump format (and min_client_version) for a changed contract"
         )
     return normalized
@@ -177,6 +196,36 @@ def validate_policy_config(config: Any) -> None:
                 f"policy v1 requires config.{key}={expected!r} (got {actual!r}); "
                 "smaller/newer configs need config-driven client support and a new contract"
             )
+
+
+def format_for_selection_verbs(rows: int) -> str:
+    """The format of a policy whose sel_verb embedding has this many rows."""
+    for format, contract in FORMAT_CONTRACTS.items():
+        if SELECTION_VERBS[contract["action_schema"]] == rows:
+            return format
+    raise ContractError(f"no action schema has {rows} selection verbs")
+
+
+def validate_export_action_schema(shapes: dict[str, list[int]], env_schema: str, min_client_version: str) -> str:
+    """Identify the export format and reject shape/environment conflicts.
+
+    A 33-row embedding alone does not establish that the policy was trained
+    with hand reordering. The producer must explicitly attest that environment.
+    """
+    verb_shape = shapes.get("sel_verb.weight", [])
+    if len(verb_shape) != 2 or verb_shape[1] != POLICY_V1_CONFIG["d_model"]:
+        raise ContractError("sel_verb.weight must be a two-dimensional policy v1 embedding")
+    format = format_for_selection_verbs(verb_shape[0])
+    if FORMAT_CONTRACTS[format]["env_schema"] != env_schema:
+        raise ContractError(f"checkpoint action schema requires {FORMAT_CONTRACTS[format]['env_schema']}")
+    if format == FORMAT_V2:
+        if shapes.get("glob_head.weight") != [22, POLICY_V1_CONFIG["d_model"]]:
+            raise ContractError("hand reorder requires a 22-row glob_head.weight")
+        if shapes.get("glob_head.bias") != [22]:
+            raise ContractError("hand reorder requires a 22-row glob_head.bias")
+        if _version_tuple(min_client_version) <= (1, 1, 0):
+            raise ContractError("unreleased hand reorder requires a client version newer than 1.1.0")
+    return format
 
 
 def _validate_tensor_manifest(tensors: Any) -> dict[str, dict[str, Any]]:
@@ -228,6 +277,23 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
         for name, meta in tensors.items():
             if meta["dtype"] != "float32":
                 raise ContractError(f"tensor {name!r} must be float32 for policy v1")
+    verbs = SELECTION_VERBS.get(contract["action_schema"])
+    shape = tensors.get("sel_verb.weight", {}).get("shape")
+    if verbs is not None and shape is not None and shape[:1] != [verbs]:
+        raise ContractError(
+            f"tensor 'sel_verb.weight' has shape {shape} but {contract['action_schema']} "
+            f"has {verbs} selection verbs"
+        )
+    if format == FORMAT_V2:
+        if not isinstance(source, dict) or source.get("env_schema") != ENV_SCHEMA_V2:
+            raise ContractError("hand reorder export must declare source.env_schema")
+        if source.get("env_patch_sha256") != HAND_REORDER_PATCH_SHA256:
+            raise ContractError("hand reorder export source.env_patch_sha256 is not the pinned patch")
+        validate_export_action_schema(
+            {name: meta["shape"] for name, meta in tensors.items()},
+            contract["env_schema"],
+            _nonempty_str(manifest.get("min_client_version"), "min_client_version"),
+        )
     return contract
 
 
