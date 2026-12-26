@@ -22,11 +22,11 @@ import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import (
-    DIRECT_CONTRACT,
-    DIRECT_GLOB,
-    DIRECT_ITEM,
     DIRECT_NATIVE_SHA,
     DIRECT_PATCH_SHA,
+    RESEARCH_CONTRACTS,
+    RESIDUAL_CONTRACT,
+    adapter_shapes,
     direct_checkpoint_contract,
     load_policy,
     require_direct_native,
@@ -42,6 +42,9 @@ CLEAN_HARVEST_COHORTS = dict(SELECTED_CLEAN.harvest_cohorts)
 CLEAN_PAIR_PANELS = dict(SELECTED_CLEAN.pair_panels)
 RETIRED_DIRECT_PAIR_SEED = 80_220_000_000
 DIRECT_PAIR_SEED = 80_270_000_000
+RESIDUAL_PAIR_SEED = 80_280_000_000
+ORDER_PAIR_SEED = 80_290_000_000
+CLEAN_PPO_RANGE = (80_300_000_000, 80_300_008_192)
 DIRECT_BASE_TENSORS = 157
 
 
@@ -202,6 +205,7 @@ def clean_candidate_receipt(args, current, mode):
     bounds = [cfg["seed_base"], cfg["seed_base"] + cfg["seed_count"]]
     if (
         receipt.get("seed_range") != bounds
+        or tuple(bounds) != CLEAN_PPO_RANGE
         or receipt.get("source_path") != source.name
         or receipt.get("source") != sha(source)
         or receipt.get("source_manifest") != sha(manifest)
@@ -254,7 +258,7 @@ def direct_candidate_receipt(args, current):
     """Independent, fail-closed receipt for the unpublished V18 adapter only."""
     from label_journal import CLEAN_NATIVE, CLEAN_STEM
     from own_curriculum import CLEAN_ACTOR, CLEAN_RANKER
-    from own_unified_preferences import Provenance, direct_label_receipt, load
+    from own_unified_preferences import UNCERTAINTY_OBJECTIVES, Provenance, direct_label_receipt, load
 
     require_direct_native()
     candidate = Path(args.candidate_model)
@@ -271,9 +275,11 @@ def direct_candidate_receipt(args, current):
         raise ValueError("direct deployment requires the same qualified ranker")
     ck = torch.load(candidate, map_location="cpu", weights_only=True)
     info = ck.get("distill", {})
+    contract = info.get("direct_scoring_contract")
     if (
-        ck.get("direct_scoring_contract") != direct_checkpoint_contract()
-        or info.get("direct_scoring_contract") != DIRECT_CONTRACT
+        contract not in RESEARCH_CONTRACTS
+        or ck.get("direct_scoring_contract") != direct_checkpoint_contract(contract)
+        or args.seed_base != (RESIDUAL_PAIR_SEED if contract == RESIDUAL_CONTRACT else DIRECT_PAIR_SEED)
         or info.get("native") != DIRECT_NATIVE_SHA
         or info.get("label_native") != CLEAN_NATIVE
         or info.get("direct_patch_sha") != DIRECT_PATCH_SHA
@@ -282,7 +288,8 @@ def direct_candidate_receipt(args, current):
         or info.get("qualified_native") != []
         or info.get("audit_only") is not False
         or info.get("selection") != "grouped"
-        or info.get("objective") not in ("relative", "absolute", "uncertainty")
+        or info.get("objective") not in ("relative", "absolute", *UNCERTAINTY_OBJECTIVES)
+        or (contract == RESIDUAL_CONTRACT and info.get("objective") != "uncertainty-relative")
         or info.get("selected_baseline") is not False
         or type(info.get("epoch")) is not int
         or info["epoch"] <= 0
@@ -295,7 +302,7 @@ def direct_candidate_receipt(args, current):
     base = torch.load(args.model, map_location="cpu", weights_only=True)
     original, fitted = base["model"], ck.get("model", {})
     d = base["config"]["d_model"]
-    additions = {"computed.direct.glob.weight": (d, DIRECT_GLOB), "computed.direct.item.weight": (d, DIRECT_ITEM)}
+    additions = adapter_shapes(contract, d)
     if (
         len(original) != DIRECT_BASE_TENSORS
         or ck.get("config") != base["config"]
@@ -310,7 +317,9 @@ def direct_candidate_receipt(args, current):
         raise ValueError("direct candidate actor tensors differ outside the two qualified adapter weights")
     proof = Provenance(CLEAN_ACTOR, CLEAN_NATIVE, CLEAN_RANKER)
     try:
-        _, pref, ties, controls, status, sources = load([CLEAN_STEM], proof, False, info["objective"] == "uncertainty")
+        _, pref, ties, controls, status, sources = load(
+            [CLEAN_STEM], proof, False, info["objective"] in UNCERTAINTY_OBJECTIVES
+        )
         receipt = direct_label_receipt(proof)
     finally:
         proof.close()
@@ -357,6 +366,9 @@ def paired_eval(args):
         | NEXT_CLEAN.reserved_seeds()
         | set(range(DIRECT_PAIR_SEED, DIRECT_PAIR_SEED + 60))
         | set(range(RETIRED_DIRECT_PAIR_SEED, RETIRED_DIRECT_PAIR_SEED + 60))
+        | set(range(RESIDUAL_PAIR_SEED, RESIDUAL_PAIR_SEED + 60))
+        | set(range(ORDER_PAIR_SEED, ORDER_PAIR_SEED + 60))
+        | set(range(*CLEAN_PPO_RANGE))
     )
     if not corrected and {s for _, s in todo} & reserved:
         raise ValueError("predeclared clean held panel requires its explicit clean mode")
@@ -385,7 +397,7 @@ def paired_eval(args):
         pair_receipt = clean_candidate_receipt(args, current, mode)
     if direct_pair:
         if (
-            args.seed_base != DIRECT_PAIR_SEED
+            args.seed_base not in (DIRECT_PAIR_SEED, RESIDUAL_PAIR_SEED)
             or args.games != 900
             or list(decks) != list(DECKS)
             or not args.candidate_model
@@ -433,7 +445,8 @@ def paired_eval(args):
             # Reserve the other predeclared panel too, and the explicit PPO
             # exclusion window in addition to all durable training receipts.
             extra.update(range(80_100_000_000 - 8192, 80_100_000_000 + 8192))
-            for base in (*CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED):
+            extra.update(range(*CLEAN_PPO_RANGE))
+            for base in (*CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED, RESIDUAL_PAIR_SEED, ORDER_PAIR_SEED):
                 if base != args.seed_base:
                     extra.update(range(base, base + 60))
         clean_seed_guard({s for _, s in todo}, own_panel=meta, extra_reserved=extra)

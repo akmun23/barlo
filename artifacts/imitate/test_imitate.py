@@ -178,3 +178,23 @@ def test_direct_scoring_adapter_zero_preserves_existing_tokens():
     assert torch.equal(before, after)
     after.sum().backward()
     assert m.direct.glob.weight.grad.abs().sum() > 0 and m.direct.item.weight.grad.abs().sum() > 0
+
+
+def test_action_residual_zero_and_masks():
+    from types import SimpleNamespace
+
+    from computed import GLOB, ActionResidual
+
+    model = SimpleNamespace(actions=["PLAY", "PLAY_PAIR", "DISCARD", "BUY_0"], part=lambda x, _: x[:, None])
+    residual = ActionResidual()
+    obs = torch.ones(2, 20)
+    ctx = {"glob": torch.ones(2, GLOB)}
+    ctx["glob"][1, 0] = 0  # no valid round preview
+    assert torch.equal(residual.action_logits(model, obs, ctx), torch.zeros(2, 4))
+    with torch.no_grad():
+        residual.play.weight.fill_(1.0)
+    logits = residual.action_logits(model, obs, ctx)
+    assert logits[0, 0] == logits[0, 1] == -logits[0, 2] > 0
+    assert logits[0, 3] == 0 and not logits[1].any()
+    logits[0, 0].backward()
+    assert residual.play.weight.grad.abs().sum() > 0

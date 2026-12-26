@@ -189,9 +189,21 @@ def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, m
         trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=HISTORICAL_CLEAN.native))
 
     args.direct_scoring = False
-    with pytest.raises(ValueError, match="explicit --direct-scoring"):
+    with pytest.raises(ValueError, match="explicit mode"):
         trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=trainer.CLEAN_NATIVE))
     args.out = tmp_path / "clean_normal_candidate.pt"
     normal = dict(model=CLEAN_ACTOR, native=trainer.CLEAN_NATIVE)
     assert trainer.direct_training_contract(args, normal) == trainer.CLEAN_NATIVE
     assert "direct_scoring_contract" not in normal
+
+
+def test_uncertainty_relative_signal_does_not_vanish_on_saturated_macros():
+    ref = torch.tensor([0.0, -40.0, -80.0])
+    current = ref.clone().requires_grad_()
+    u = [0.0, 0.1, -0.1]
+    loss = trainer.relative_utility_loss(current, ref, u)
+    loss.backward()
+    assert current.grad[1] < -0.2 and current.grad[2] > 0.2
+    assert abs(float(current.grad.sum())) < 1e-6
+    assert trainer.relative_utility_loss(ref + 100, ref, [0.0, 0.0, 0.0]) == 0
+    assert trainer.relative_utility_loss(ref + torch.tensor(u) * 8, ref, u) < 1e-10

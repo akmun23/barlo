@@ -29,10 +29,13 @@ from computed import (
     DIRECT_CONTRACT,
     DIRECT_NATIVE_SHA,
     DIRECT_PATCH_SHA,
-    DIRECT_SIZE,
+    RESEARCH_CONTRACTS,
+    RESIDUAL_CONTRACT,
     Buffers,
-    DirectScoring,
+    adapter_shapes,
+    direct_checkpoint_contract,
     load_policy,
+    research_adapter,
 )
 from imitate import cool, gpu
 from label_journal import (
@@ -723,6 +726,23 @@ def latent_utilities(pref):
     return result
 
 
+UNCERTAINTY_OBJECTIVES = ("uncertainty", "uncertainty-relative")
+
+
+def relative_utility_loss(logits, reference, utility):
+    """Learn posterior log-odds change even for saturated incumbent macros.
+
+    Fixed scale matches the existing KL-proximal target's 8× utility tilt.
+    Centering removes the irrelevant common logit shift; the posterior already
+    shrinks uncertain/tied comparisons toward zero. Smooth L1 bounds influence.
+    """
+    change = logits - reference
+    change = change - change.mean()
+    target = torch.as_tensor(utility, dtype=logits.dtype, device=logits.device)
+    target = 8 * (target - target.mean())
+    return torch.nn.functional.smooth_l1_loss(change, target)
+
+
 def control_kl(current, reference):
     """Exact binary KL of the recorded macro event versus frozen actor."""
     a, b = reference.clamp(-30, -1e-6), current.clamp(-30, -1e-6)
@@ -804,7 +824,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 else torch.empty(0, device=device)
             )
 
-    uncertain = objective == "uncertainty"
+    uncertain = objective in UNCERTAINTY_OBJECTIVES
     if uncertain and (selection != "grouped" or ties):
         raise ValueError("uncertainty uses grouped selection and all signed pairs, no tie anchors")
     rp = reference(pref, diff) if not uncertain else None
@@ -869,13 +889,12 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         "hand_emb.",
         "computed.pick.",
     )
-    direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
+    contract = metadata.get("direct_scoring_contract")
+    direct = contract in RESEARCH_CONTRACTS
+    expected = adapter_shapes(contract, model.d) if direct else {}
     for name, q in model.named_parameters():
-        q.requires_grad_(name.startswith("computed.direct.") if direct else name.startswith(heads))
-    if direct and {name for name, q in model.named_parameters() if q.requires_grad} != {
-        "computed.direct.glob.weight",
-        "computed.direct.item.weight",
-    }:
+        q.requires_grad_(name in expected if direct else name.startswith(heads))
+    if direct and {name for name, q in model.named_parameters() if q.requires_grad} != set(expected):
         raise ValueError("direct-feature training must freeze the entire original actor")
     opt = torch.optim.AdamW([q for q in model.parameters() if q.requires_grad], lr=args.lr, weight_decay=0.01)
 
@@ -1010,7 +1029,12 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 # set. A zero posterior utility leaves the baseline intact;
                 # no individual uncertain pair is an equality constraint.
                 loss = torch.stack(
-                    [-(targets[j] * z.log_softmax(0)).sum() for j, z in zip(q, root_logits(q), strict=True)]
+                    [
+                        relative_utility_loss(z, ref[j], latent[j][2])
+                        if objective == "uncertainty-relative"
+                        else -(targets[j] * z.log_softmax(0)).sum()
+                        for j, z in zip(q, root_logits(q), strict=True)
+                    ]
                 ).mean()
                 loss += control_kl(lp(controls, c, 1), rc[c]).mean()
             else:
@@ -1059,7 +1083,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     for k, v in best[1].items():
         current[k] = v.to(device)
     model.load_state_dict(current)
-    test = metrics("test")
+    test = None if objective == "uncertainty-relative" and best[2] == 0 else metrics("test")
     if not save:
         print(
             json.dumps(
@@ -1077,14 +1101,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     ck = torch.load(args.start, map_location="cpu", weights_only=True)
     ck["model"] = best[1]
     if direct:
-        ck["direct_scoring_contract"] = dict(
-            version=DIRECT_CONTRACT,
-            required_native=DIRECT_NATIVE_SHA,
-            label_native=CLEAN_NATIVE,
-            input_size=DIRECT_SIZE,
-            patch_sha=DIRECT_PATCH_SHA,
-            published=False,
-        )
+        ck["direct_scoring_contract"] = direct_checkpoint_contract(contract)
     ck["distill"] = {
         **metadata,
         "objective": objective,
@@ -1260,10 +1277,17 @@ def direct_training_contract(args, metadata):
     from computed import require_direct_native
     from own_curriculum import CLEAN_ACTOR
 
-    if not getattr(args, "direct_scoring", False):
-        if args.out.name.startswith("clean_direct_"):
-            raise ValueError("direct scoring candidate namespace requires explicit --direct-scoring")
+    direct = getattr(args, "direct_scoring", False)
+    residual = getattr(args, "action_residual", False)
+    if direct and residual:
+        raise ValueError("choose exactly one research adapter")
+    if not direct and not residual:
+        if args.out.name.startswith(("clean_direct_", "clean_residual_")):
+            raise ValueError("research adapter namespace requires its explicit mode")
         return metadata["native"]
+    contract = RESIDUAL_CONTRACT if residual else DIRECT_CONTRACT
+    if residual and getattr(args, "objective", None) != "uncertainty-relative":
+        raise ValueError("action residual requires the predeclared uncertainty-relative objective")
     if metadata["native"] != DIRECT_NATIVE_SHA:
         raise ValueError("direct scoring requires exact V18 native")
     require_direct_native()
@@ -1278,15 +1302,15 @@ def direct_training_contract(args, metadata):
     args.selection = "grouped"
     if args.run and (
         args.out.parent.resolve() != BASE.resolve()
-        or not args.out.name.startswith("clean_direct_")
+        or not args.out.name.startswith("clean_residual_" if residual else "clean_direct_")
         or args.out.exists()
     ):
         raise ValueError("direct scoring candidate must have a new isolated research checkpoint")
     metadata.update(
         label_native=CLEAN_NATIVE,
-        direct_scoring_contract=DIRECT_CONTRACT,
+        direct_scoring_contract=contract,
         direct_patch_sha=DIRECT_PATCH_SHA,
-        direct_input_size=DIRECT_SIZE,
+        direct_input_size=direct_checkpoint_contract(contract)["input_size"],
         training_parameters="zero-initialized direct adapter only; original b25 actor frozen",
     )
     return CLEAN_NATIVE
@@ -1300,11 +1324,12 @@ def main():
     p.add_argument("--out", type=Path, default=BASE / "own_unified_preferences.pt")
     p.add_argument("--slots", type=int, default=64)
     p.add_argument("--direct-scoring", action="store_true", help="unpublished V18 direct adapter tensor contract")
+    p.add_argument("--action-residual", action="store_true", help="unpublished V18 shared action/pointer residual")
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--lr", type=float, default=7e-5)
     p.add_argument(
         "--objective",
-        choices=("relative", "absolute", "uncertainty"),
+        choices=("relative", "absolute", *UNCERTAINTY_OBJECTIVES),
         default="relative",
         help="Research objective: relative/absolute pair ranking or uncertainty-aware root utility",
     )
@@ -1333,7 +1358,7 @@ def main():
         help="Additional native SHA-256 values explicitly qualified for matching action/obs/environment contracts; default exact wheel only",
     )
     args = p.parse_args()
-    if args.objective == "uncertainty":
+    if args.objective in UNCERTAINTY_OBJECTIVES:
         args.selection = "grouped"
     if args.run and args.smoke_train:
         raise ValueError("choose training or CPU smoke, not both")
@@ -1348,7 +1373,8 @@ def main():
     if any(len(x) != 64 or any(c not in "0123456789abcdef" for c in x) for x in args.qualified_native):
         raise ValueError("qualified native values must be full SHA-256 hashes")
     label_native = direct_training_contract(args, metadata)
-    direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
+    contract = metadata.get("direct_scoring_contract")
+    direct = contract in RESEARCH_CONTRACTS
     if label_native == CLEAN_NATIVE and (args.run or args.smoke_train):
         require_clean_native(label_native)
     if args.sources is None:
@@ -1361,7 +1387,7 @@ def main():
     proof = Provenance(metadata["model"], label_native, metadata["ranker"], args.qualified_native)
     try:
         roots, pref, ties, controls, status, source_hashes = load(
-            args.sources, proof, not args.run, args.objective == "uncertainty"
+            args.sources, proof, not args.run, args.objective in UNCERTAINTY_OBJECTIVES
         )
         if direct:
             receipt = direct_label_receipt(proof)
@@ -1382,7 +1408,7 @@ def main():
             torch.set_float32_matmul_precision("highest")
             torch.backends.cuda.matmul.allow_tf32 = False
             torch.backends.cudnn.allow_tf32 = False
-        if direct:
+        if contract == DIRECT_CONTRACT:
             native.computed = Buffers(native.core, native.n, direct=True)
         roots, data, pref, ties, controls = validate(native, model, roots, pref, ties, controls)
         if direct:
@@ -1393,7 +1419,7 @@ def main():
             arms = [a for _, a in sample]
             with torch.no_grad():
                 before = logps(model, torch.device("cpu"), data, ids, arms)
-                model.computed.direct = DirectScoring(model.d)
+                research_adapter(model, contract)
                 after = logps(model, torch.device("cpu"), data, ids, arms)
             if not torch.equal(before, after):
                 raise RuntimeError("zero direct-feature adapter changed initial actor choices")
@@ -1421,7 +1447,7 @@ def main():
         lb = logps(model, torch.device("cpu"), data, ids, [r[2] for r in sample])
         loss = (
             (lb - la).square().mean()
-            if args.objective == "uncertainty"
+            if args.objective in UNCERTAINTY_OBJECTIVES
             else torch.nn.functional.softplus(la - lb).mean()
         )
         loss.backward()

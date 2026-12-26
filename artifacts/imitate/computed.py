@@ -25,6 +25,8 @@ GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouc
 DIRECT_NATIVE_SHA = "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
 DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5aba1"
 DIRECT_CONTRACT = "research-direct-scoring-v18-unpublished"
+RESIDUAL_CONTRACT = "research-action-residual-v18-unpublished"
+RESEARCH_CONTRACTS = (DIRECT_CONTRACT, RESIDUAL_CONTRACT)
 # V18 independently requalified public actor arrays and retains the direct sidecar.
 DIRECT_NATIVE_QUALIFIED = True
 
@@ -57,6 +59,46 @@ class DirectScoring(nn.Module):
 
     def forward(self, data):
         return self.glob(data[:, :DIRECT_GLOB]), self.item(data[:, DIRECT_GLOB:].reshape(-1, ROWS, DIRECT_ITEM))
+
+
+class ActionResidual(nn.Module):
+    """Direct public pointer/PLAY-vs-DISCARD adjustment; exact zero baseline."""
+
+    def __init__(self):
+        super().__init__()
+        self.pick = nn.Linear(N_STEP, 1, bias=False)
+        self.play = nn.Linear(8, 1, bias=False)
+        nn.init.zeros_(self.pick.weight)
+        nn.init.zeros_(self.play.weight)
+
+    def action_logits(self, model, obs, c):
+        g = c["glob"]
+        hands_discards = model.part(obs, "scalars")[:, 0, 13:15].float() / 5.0
+        contrast = self.play(torch.cat([g[:, 1:7], hands_discards], -1)) * g[:, :1]
+        if not hasattr(model, "_kinds"):
+            model._kinds = (
+                torch.tensor([n.startswith("PLAY") for n in model.actions]),
+                torch.tensor([n == "DISCARD" for n in model.actions]),
+            )
+        p, d = (k.to(obs.device).float() for k in model._kinds)
+        return contrast * (p - d) * 0.5
+
+
+def research_adapter(model, contract):
+    if contract == DIRECT_CONTRACT:
+        model.computed.direct = DirectScoring(model.d)
+    elif contract == RESIDUAL_CONTRACT:
+        model.computed.residual = ActionResidual()
+    else:
+        raise ValueError("unsupported research adapter")
+
+
+def adapter_shapes(contract, d):
+    if contract == DIRECT_CONTRACT:
+        return {"computed.direct.glob.weight": (d, DIRECT_GLOB), "computed.direct.item.weight": (d, DIRECT_ITEM)}
+    if contract == RESIDUAL_CONTRACT:
+        return {"computed.residual.pick.weight": (1, N_STEP), "computed.residual.play.weight": (1, 8)}
+    raise ValueError("unsupported research adapter")
 
 
 def zero_last(*layers):
@@ -98,7 +140,10 @@ class Computed(nn.Module):
         """(R, P, 25) terms for the next pick after `chosen` (R, P, 24) at rows r."""
         f = step_features(chosen, c["forced"][r], c["plays"][r], c["values"][r, :, 0], c["values"][r, :, 1], play, toss)
         g = c["glob"][r][:, None, None].expand(*f.shape[:3], -1)
-        return self.pick(torch.cat([f, g], -1)).squeeze(-1) * (play + toss)[:, None, None]
+        logits = self.pick(torch.cat([f, g], -1)).squeeze(-1)
+        if hasattr(self, "residual"):
+            logits = logits + self.residual.pick(f).squeeze(-1)
+        return logits * (play + toss)[:, None, None]
 
 
 class WithTokens(PackedEncoder):
@@ -110,14 +155,16 @@ class WithTokens(PackedEncoder):
         return super().forward(self.add(x) if self.add is not None else x, src_key_padding_mask)
 
 
-def direct_checkpoint_contract():
+def direct_checkpoint_contract(contract=DIRECT_CONTRACT):
     from label_journal import CLEAN_NATIVE
 
+    if contract not in RESEARCH_CONTRACTS:
+        raise ValueError("unsupported research adapter")
     return dict(
-        version=DIRECT_CONTRACT,
+        version=contract,
         required_native=DIRECT_NATIVE_SHA,
         label_native=CLEAN_NATIVE,
-        input_size=DIRECT_SIZE,
+        input_size=DIRECT_SIZE if contract == DIRECT_CONTRACT else N_STEP + 8,
         patch_sha=DIRECT_PATCH_SHA,
         published=False,
     )
@@ -134,7 +181,10 @@ def load_policy(path, groups, dev="cpu", *, direct=False):
 
         if sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != DIRECT_NATIVE_SHA:
             raise ValueError("direct scorer requires exact isolated native wheel")
-        if ck.get("direct_scoring_contract") != direct_checkpoint_contract():
+        contract = ck.get("direct_scoring_contract", {}).get("version")
+        if contract not in RESEARCH_CONTRACTS or ck.get("direct_scoring_contract") != direct_checkpoint_contract(
+            contract
+        ):
             raise ValueError("unqualified direct-scoring tensor contract")
     elif "direct_scoring_contract" in ck:
         raise ValueError("direct-scoring checkpoint requires isolated research evaluator")
@@ -142,7 +192,7 @@ def load_policy(path, groups, dev="cpu", *, direct=False):
     if any(k.startswith("computed.") for k in ck["model"]):
         m.computed = Computed(m.d)
         if direct:
-            m.computed.direct = DirectScoring(m.d)
+            research_adapter(m, contract)
     m.load_state_dict(ck["model"])
     return m.float().to(dev), ck["config"]
 
@@ -160,7 +210,10 @@ def forward(m, x, obs, c, amp=True):
     enc.configure(lens, length, x.device)
     try:
         with torch.autocast("cuda", torch.bfloat16, enabled=amp and not getattr(m, "eval_fp32", False)):
-            return m._rows(x, True, length)
+            out = m._rows(x, True, length)
+        if comp is not None and hasattr(comp, "residual"):
+            out = (out[0] + comp.residual.action_logits(m, x, c), *out[1:])
+        return out
     finally:
         m.enc = stock
 

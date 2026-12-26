@@ -306,7 +306,7 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
         method="terminal-PPO-v1",
         source_games=1800,
         source_games_excluded=2,
-        seed_range=[80100000000, 80100008192],
+        seed_range=list(evaluate.CLEAN_PPO_RANGE),
         source_path=source.name,
         train_source_split=curriculum.CLEAN_VALUE_SPLIT,
     )
@@ -317,7 +317,7 @@ def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monke
         clean_source=str(source),
         critic=str(critic),
         start=str(actor),
-        seed_base=80100000000,
+        seed_base=evaluate.CLEAN_PPO_RANGE[0],
         seed_count=8192,
     )
     torch.save(dict(model={"w": torch.tensor([1.0])}, config={}, update=20, args=cfg, provenance=receipt), candidate)
@@ -404,7 +404,8 @@ def test_legacy_eval_cannot_consume_reserved_clean_panel():
         evaluate.paired_eval(args)
 
 
-def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_path, monkeypatch):
+@pytest.mark.parametrize("residual", [False, True])
+def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_path, monkeypatch, residual):
     import computed
     import label_journal
     import own_curriculum as curriculum
@@ -423,7 +424,8 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
     monkeypatch.setattr(curriculum, "CLEAN_RANKER", evaluate.sha(ranker))
     native = evaluate.sha(next(Path(evaluate.antezero_sim.__file__).parent.glob("*.so")))
     monkeypatch.setattr(evaluate, "DIRECT_NATIVE_SHA", native)
-    contract = evaluate.direct_checkpoint_contract()
+    kind = computed.RESIDUAL_CONTRACT if residual else computed.DIRECT_CONTRACT
+    contract = evaluate.direct_checkpoint_contract(kind)
     receipt = {"logical_journal_sha": "immutable", "source_manifest_sha": "fresh"}
     sources = {label_journal.CLEAN_STEM: "report", "clean_winner_retention": "retention"}
     status = {label_journal.CLEAN_STEM + "|verified": 3}
@@ -443,12 +445,11 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
         config={"d_model": 4},
         model={
             "w": torch.ones(1),
-            "computed.direct.glob.weight": torch.ones(4, 61),
-            "computed.direct.item.weight": torch.zeros(4, 4),
+            **{name: torch.ones(shape) for name, shape in computed.adapter_shapes(kind, 4).items()},
         },
         direct_scoring_contract=contract,
         distill=dict(
-            direct_scoring_contract=evaluate.DIRECT_CONTRACT,
+            direct_scoring_contract=kind,
             native=native,
             label_native=label_journal.CLEAN_NATIVE,
             direct_patch_sha=evaluate.DIRECT_PATCH_SHA,
@@ -457,7 +458,7 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
             qualified_native=[],
             audit_only=False,
             selection="grouped",
-            objective="uncertainty",
+            objective="uncertainty-relative" if residual else "uncertainty",
             selected_baseline=False,
             epoch=1,
             not_promoted=True,
@@ -477,7 +478,7 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
         ranker=str(ranker),
         base_ranker=None,
         decks=None,
-        seed_base=evaluate.DIRECT_PAIR_SEED,
+        seed_base=evaluate.RESIDUAL_PAIR_SEED if residual else evaluate.DIRECT_PAIR_SEED,
         games=900,
         slots=30,
         device="cpu",
@@ -509,6 +510,11 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
 
     ranker_path = ranker
     monkeypatch.setattr(evaluate, "games", games)
+    valid_seed = a.seed_base
+    a.seed_base = evaluate.DIRECT_PAIR_SEED if residual else evaluate.RESIDUAL_PAIR_SEED
+    with pytest.raises(ValueError, match="selected exact clean terminal fit"):
+        evaluate.paired_eval(a)
+    a.seed_base = valid_seed
     ck["model"]["w"] += 1
     torch.save(ck, candidate)
     a.candidate_sha = evaluate.sha(candidate)
@@ -648,7 +654,9 @@ def test_clean_value_and_ppo_exclude_both_terminal_plans(tmp_path, monkeypatch):
     source = tmp_path / "source.jsonl.gz"
     monkeypatch.setattr(teacher, "clean_plan_source", lambda *a: (None, source, None))
     for i, stem in enumerate(label_journal.CLEAN_STEMS):
-        (tmp_path / f"{stem}.plan.json").write_text(json.dumps({"stages": teacher.PREPARED[stem], "roots": [{"root": {"script": f"seed group{i}"}}]}))
+        (tmp_path / f"{stem}.plan.json").write_text(
+            json.dumps({"stages": teacher.PREPARED[stem], "roots": [{"root": {"script": f"seed group{i}"}}]})
+        )
     excluded, hashes = curriculum.clean_plan_exclusions(source)
     assert excluded == {"group0", "group1"}
     assert set(hashes) == set(label_journal.CLEAN_STEMS)

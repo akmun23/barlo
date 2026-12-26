@@ -251,7 +251,15 @@ def checkpoint(path, m, config, update, args):
 def clean_preflight(args):
     import antezero_sim
     from own_curriculum import CLEAN_VALUE_SPLIT, CLEAN_VALUE_VERSION, clean_games, clean_plan_exclusions
-    from paired_fp32_eval import clean_seed_guard, native_headers
+    from paired_fp32_eval import (
+        CLEAN_PAIR_PANELS,
+        CLEAN_PPO_RANGE,
+        DIRECT_PAIR_SEED,
+        ORDER_PAIR_SEED,
+        RESIDUAL_PAIR_SEED,
+        clean_seed_guard,
+        native_headers,
+    )
 
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     source = Path(args.clean_source)
@@ -291,7 +299,12 @@ def clean_preflight(args):
         reserved.update(range(*prior["seed_range"]))
     if reserved.intersection(range(start, end)):
         raise ValueError("clean self-play range overlaps prior reservation")
-    headers = clean_seed_guard(range(start, end))
+    if (start, end) != CLEAN_PPO_RANGE:
+        raise ValueError("clean PPO requires its predeclared independent V18 seed range")
+    panels = {
+        s for b in (*CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED, ORDER_PAIR_SEED, RESIDUAL_PAIR_SEED) for s in range(b, b + 60)
+    }
+    headers = clean_seed_guard(range(start, end), extra_reserved=panels)
     if set(headers.values()).intersection(native_headers(reserved).values()):
         raise ValueError("clean self-play lineage overlaps prior reservation")
     provenance = dict(
