@@ -507,3 +507,30 @@ def test_short_order_metrics_json_receipt(monkeypatch):
     assert type(logged["informative"]) is int and logged["informative"] == 2
     assert logged["conditional_gain"] == logged["actual_macro_gain"] == 0.
     assert json.loads(json.dumps(dict(baseline=baseline))) == dict(baseline=baseline)
+
+
+def test_order_proposal_ordered_prefix_unknown_stop_and_zero_adapter():
+    import order_proposal_features as op
+
+    proposals = torch.tensor([[[0, 1, 2, -1, -1], [1, 0, 2, -1, -1], [0, 2, 1, -1, -1]]])
+    f = torch.tensor([[[.3, .1, 0., 0., 0., 0.], [.7, .2, 0., 0., 0., 0.], [.1, 0., 0., 0., 0., 0.]]])
+    valid = torch.tensor([[True, True, False]])
+    p = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1]]))
+    q = op.prefix_features(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert p[0, 2, 0] == f[0, 0, 0] and q[0, 2, 0] == f[0, 1, 0]
+    assert p[0, 2, -1] == q[0, 2, -1] == 1 and not p[0, 4].any()
+    stop = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1, 2]]))
+    assert stop[0, op.MAX_HAND, -1] == 1
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, 2]])).any()
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, -1]])).any()
+    assert not op.gate_features(f[:, :0], valid[:, :0]).any()
+    adapter = op.OrderProposalResidual()
+    baseline = torch.randn(1, op.MAX_HAND + 1)
+    assert torch.equal(baseline, baseline + adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]])))
+    gate = torch.randn(1)
+    assert torch.equal(gate, gate + adapter.gate_delta(f, valid))
+    with torch.no_grad():
+        adapter.pick.weight[0, 0] = 1.
+    a = adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]]))
+    b = adapter.pick_delta(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert a[0, 2] != b[0, 2] and a[0, 4] == b[0, 4] == 0
