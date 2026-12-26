@@ -907,9 +907,9 @@ def test_broad_build_nomination_retains_unresolved_incumbent_packs_and_control(m
     monkeypatch.setattr(build, "broad_probe", proxy)
     plan = build.broad_nominate(None, root, obs, mask, spec, vmap, 8600)
     names = [ACTIONS[a] for a, _ in plan["actions"]]
-    assert names[:2] == ["OPEN_0", "BUY_0"] and names[-1] == "END_SHOP"
-    assert names[2].startswith("OPEN_") or names[2] == "REROLL"
-    assert len(set(names)) == 4 and not plan["evidence"]["incumbent_proxy_available"]
+    assert names[0] == "OPEN_0" and names[-1] == "END_SHOP"
+    assert set(names) == {"OPEN_0", "OPEN_1", "OPEN_2", "OPEN_3", "BUY_0", "SELL_JOKER_0", "END_SHOP", "REROLL"}
+    assert len(set(names)) == len(names) and not plan["evidence"]["incumbent_proxy_available"]
     assert plan["evidence"]["control_reason"] == "legal-exit"
     assert {e["kind"] for e in plan["evidence"]["alternatives"] if e["verb"] == "OPEN"} == {
         "buffoon",
@@ -929,8 +929,8 @@ def test_broad_build_nomination_retains_unresolved_incumbent_packs_and_control(m
     _, candidates, _ = build.broad_candidates(root, obs, mask, spec, vmap)
     assert candidates[(ACTIONS.index("OPEN_0"), ())]["kind"] == "celestial"
 
-    # The actual targeted incumbent is retained, but unrelated targeted PICKs
-    # are not fabricated as no-target alternatives.
+    # Both actual targeted and alternate targeted picks use the native spec,
+    # never a fabricated no-target version.
     root, obs, mask, spec, vmap = fixture("PICK_0", (2,))
     root["family"] = "spectral_pack"
     for i, card in enumerate(("c_aura", "c_black_hole", "c_talisman", "c_ankh")):
@@ -943,9 +943,23 @@ def test_broad_build_nomination_retains_unresolved_incumbent_packs_and_control(m
     present(obs, "jokers", 0, "j_rocket")
     plan = build.broad_nominate(None, root, obs, mask, spec, vmap, 8600)
     assert plan["actions"][0] == (ACTIONS.index("PICK_0"), (2,))
-    assert all(a != ACTIONS.index("PICK_2") for a, _ in plan["actions"])
-    assert len(set(plan["actions"])) == 4 and plan["actions"][-1][0] == ACTIONS.index("SKIP_PACK")
+    assert (ACTIONS.index("PICK_2"), (2,)) in plan["actions"]
+    assert (ACTIONS.index("PICK_2"), ()) not in plan["actions"]
+    assert len(set(plan["actions"])) == 6 and plan["actions"][-1][0] == ACTIONS.index("SKIP_PACK")
     assert not plan["evidence"]["incumbent_proxy_available"]
+
+    # A two-choice pack is still trainable; one legal choice gets explicit
+    # forced coverage, never a fake rival or a zero label.
+    root, obs, mask, spec, vmap = fixture("PICK_0")
+    root["family"] = "planet_pack"
+    present(obs, "pack", 0, "c_earth")
+    enable(mask, "PICK_0", "SKIP_PACK")
+    plan = build.broad_nominate(None, root, obs, mask, spec, vmap, 8600)
+    assert plan["actions"] == [(ACTIONS.index("PICK_0"), ()), (ACTIONS.index("SKIP_PACK"), ())]
+    mask[ACTIONS.index("SKIP_PACK")] = 0
+    _, candidates, _ = build.broad_candidates(root, obs, mask, spec, vmap)
+    assert build.build_coverage(candidates)[0]["reason"] == "forced"
+    assert build.broad_nominate(None, root, obs, mask, spec, vmap, 8600) is None
 
 
 def test_broad_build_source_exclusions_and_unresolved_proxy(monkeypatch):

@@ -198,3 +198,137 @@ def test_raw_common_world_covariance_and_partial_mask():
     assert paired_effects(base, partial) == {"complete": False, "common_valid": 23}
     with pytest.raises(ValueError, match="world IDs"):
         paired_effects(base, dict(alternative, world_ids=ids[::-1]))
+
+
+def synthetic_pack(seed, slot):
+    g = sim.Game(f"PACK-CURR{seed}", "b_red", 8)
+    g.inject("inject_dollars 100")
+    g.inject("inject_joker 0 3 0")
+    step_public(g, "select")
+    while g.phase == "round" and not g.is_terminal():
+        masks = [int(c.split()[1]) for c in g.legal_codes() if c.startswith("play ")]
+        scores = g.exact_ordered_play_outcomes([[]], [([], m) for m in masks], False)
+        step_public(g, f"play {masks[int(scores[0, :, 0].argmax())]}")
+    assert g.phase == "round_eval"
+    step_public(g, "cash_out")
+    step_public(g, f"open {slot}")
+    return g
+
+
+def test_build_catalog_targets_and_actual_pack_legal_macros():
+    """Five synthetic seed packs, no development/held rollout or model fitting."""
+    from antezero_agent.env import SEL_VERBS
+    from mechanic_coverage_audit import group
+    from nebula_loss_shop_teacher import broad_candidates, build_coverage, build_selections
+
+    vmap = np.array([SEL_VERBS.index(a) if a in SEL_VERBS else -1 for a in ACTIONS])
+    families = [
+        (0, 0, "buffoon_pack"),
+        (0, 1, "tarot_pack"),
+        (1, 1, "planet_pack"),
+        (3, 1, "standard_pack"),
+        (66, 1, "spectral_pack"),
+        (14, 1, "tarot_pack"),
+        (6, 1, "tarot_pack"),
+    ]
+    for seed, slot, family in families:
+        g = synthetic_pack(seed, slot)
+        # Visible held Death creates both directed actor actions in Arcana (no
+        # hand outside Tarot/Spectral). Actual pick contents are naturally drawn.
+        if family in ("tarot_pack", "spectral_pack"):
+            g.inject("inject_cons 0 13 0")
+        core, out = core_fixture([g])
+        obs, _, mask, spec, _ = [a[0].copy() for a in out]
+        root = dict(ante=1, family=family, action=ACTIONS.index("SKIP_PACK"), picks=[])
+        base, candidates, facts = broad_candidates(root, obs, mask, spec, vmap)
+        assert facts["pack_picks"] > 0 and base in candidates
+        native_verbs = set(ACTIONS[a] for a, _ in candidates)
+        for a in np.flatnonzero(mask):
+            if ACTIONS[a].startswith(("PICK_", "USE_CONS_", "SELL_")) or ACTIONS[a] == "SKIP_PACK":
+                assert ACTIONS[a] in native_verbs
+        assert sum(r["available"] for r in build_coverage(candidates)) == len(candidates)
+        assert all(r["labeled"] == 0 for r in build_coverage(candidates))
+        # Every catalogued macro is accepted by the exact actor, including
+        # forced target count, Aura eligibility and directed Death.
+        pool = sim.StartPool()
+        sid = pool.add_state(g.state_json())
+        live = np.ones(1, np.uint8)
+        for a, picks in candidates:
+            core.set_start(0, pool, sid, False)
+            core.reset_active(np.zeros(1, np.uint64), live, *out)
+            selected = np.full((1, 5), -1, np.int32)
+            selected[0, : len(picks)] = picks
+            info = core.step_active(np.array([a], np.int32), selected, live, *out)
+            assert not info["illegal"][0], (family, ACTIONS[a], picks)
+            if seed == 6 and ACTIONS[a] == "PICK_0" and picks in ((0, 3), (3, 0)):
+                # Independent exact native macro: source survives, target copies
+                # its public card properties; verify actor output byte-for-byte.
+                expected = g.clone()
+                for code in death_codes(0, *picks):
+                    step_public(expected, code.replace("use ", "pick "))
+                _, expected_out = core_fixture([expected])
+                # Stage auto-advance can differ for no more pack choices; hand
+                # and deck-visible card identities must still match exactly.
+                np.testing.assert_array_equal(group(out[0][0], "deck"), group(expected_out[0][0], "deck"))
+        if family in ("tarot_pack", "spectral_pack") and "USE_CONS_0" in native_verbs:
+            a = ACTIONS.index("USE_CONS_0")
+            picks = [p for act, p in candidates if act == a]
+            assert picks and all(p[::-1] in picks for p in picks)
+            assert len(picks) == len(build_selections(a, "c_death", mask, spec, vmap))
+        if family == "standard_pack":
+            assert all(
+                (d["details"]["rank"] or d["item"] == "m_stone") for d in candidates.values() if d["verb"] == "PICK"
+            )
+        if seed == 14:
+            # Mega pack continuation: first pick leaves the second real choice,
+            # whose updated legal offers are re-enumerated, not auto-skipped.
+            assert facts["pack_picks"] == 2
+            step_public(g, "pick 1 0")  # visible Temperance, no targets
+            _, after = core_fixture([g])
+            ob, _, ma, sp, _ = [a[0] for a in after]
+            _, later, facts2 = broad_candidates(root, ob, ma, sp, vmap)
+            assert facts2["pack_picks"] == 1 and any(ACTIONS[a].startswith("PICK_") for a, _ in later)
+        assert group(obs, "pack") is not None
+
+
+def test_build_catalog_every_consumable_native_spec():
+    from antezero_agent.env import SEL_VERBS
+    from nebula_loss_shop_teacher import broad_candidates
+
+    vmap = np.array([SEL_VERBS.index(a) if a in SEL_VERBS else -1 for a in ACTIONS])
+    use, sell = ACTIONS.index("USE_CONS_0"), ACTIONS.index("SELL_CONS_0")
+    parent = synthetic_pack(0, 1)
+    parent.inject("inject_joker 1 0 0")  # eligible uneditioned Joker for Wheel/Hex/Ectoplasm
+    # Create a publicly observed previous Planet use so Fool is legal.
+    parent.inject("inject_cons 1 0 0")
+    step_public(parent, "use 0 0")
+    roots = []
+    for kind, count in ((0, 22), (1, 12), (2, 18)):
+        for card in range(count):
+            g = parent.clone()
+            g.inject(f"inject_cons {kind} {card} 0")
+            roots.append(g)
+    core, out = core_fixture(roots)
+    pool = sim.StartPool()
+    ids = [pool.add_state(g.state_json()) for g in roots]
+    live = np.ones(1, np.uint8)
+    actual_uses = 0
+    for k, g in enumerate(roots):
+        obs, _, mask, spec, _ = [a[k].copy() for a in out]
+        root = dict(ante=1, family="tarot_pack", action=ACTIONS.index("SKIP_PACK"), picks=[])
+        _, catalog, _ = broad_candidates(root, obs, mask, spec, vmap)
+        assert (sell, ()) in catalog
+        uses = [arm for arm in catalog if arm[0] == use]
+        assert bool(uses) == bool(mask[use])
+        if not uses:
+            continue  # native public prerequisite not met, never fabricate use
+        actual_uses += 1
+        core1, b = core_fixture([g])
+        for arm in dict.fromkeys((uses[0], uses[-1], (sell, ()))):
+            core1.set_start(0, pool, ids[k], False)
+            core1.reset_active(np.zeros(1, np.uint64), live, *b)
+            picks = np.full((1, 5), -1, np.int32)
+            picks[0, : len(arm[1])] = arm[1]
+            info = core1.step_active(np.array([arm[0]], np.int32), picks, live, *b)
+            assert not info["illegal"][0], catalog[arm]
+    assert actual_uses == 52  # every consumable both sellable and legally usable here

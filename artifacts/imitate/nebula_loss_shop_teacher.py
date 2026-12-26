@@ -5,6 +5,7 @@ from __future__ import annotations
 import collections
 import gzip
 import hashlib
+import itertools
 import json
 from pathlib import Path
 
@@ -211,8 +212,22 @@ BUILD_EXITS = {"END_SHOP", "SKIP_PACK"}
 BUILD_SCALING = SETS["scaling_play"] | SETS["scaling_discard"] | SETS["scaling_shop"]
 
 
+def build_selections(a, item, mask, spec, vmap):
+    """Native non-hand selection: eligible bits and bounds, forced picks excluded.
+
+    Death is directed; every other consumable collapses order to a mask.
+    """
+    vi = vmap[a]
+    if vi < 0 or spec[vi, 1] < 0:
+        return [()]
+    lo, hi, bits = map(int, spec[vi])
+    eligible = [p for p in range(24) if bits & (1 << p)]
+    choices = itertools.permutations if item == "c_death" else itertools.combinations
+    return [p for n in range(lo, min(hi, 5) + 1) for p in choices(eligible, n) if allowed(a, p, mask, spec, vmap)]
+
+
 def broad_candidates(root, obs, mask, spec, vmap):
-    """Actor-legal no-target choices, plus the exact observed incumbent."""
+    """Public native-legal build actions, including every distinct target set."""
     if root["family"] not in BROAD_BUILD_FAMILIES or not 1 <= root["ante"] <= 4:
         return None
     base = macro(root["action"], root["picks"])
@@ -249,18 +264,47 @@ def broad_candidates(root, obs, mask, spec, vmap):
             kind = "playing-card"
         else:
             kind = "other"
-        return dict(verb=verb, kind=kind, item=key, price=price)
+        details = None
+        if zone is not None and key != "unknown":
+            details = dict(
+                edition=int(row[4]),
+                seal=int(row[5]),
+                rank=int(row[2]),
+                suit=int(row[3]),
+                eternal=bool(row[11]),
+                perishable=float(row[12]),
+                rental=bool(row[13]),
+                mult=float(row[14]),
+                xmult=float(row[15]),
+                extra=[float(row[17]), float(row[18])],
+            )
+        hand = group(obs, "hand")
+        targets = (
+            [
+                dict(slot=p, visible=not bool(hand[p, 7]), card=hand[p, 1:8].tolist() if not hand[p, 7] else None)
+                for p in arm[1]
+            ]
+            if verb in {"PICK", "USE_CONS", "BUY_USE"}
+            else []
+        )
+        return dict(verb=verb, kind=kind, item=key, price=price, details=details, targets=targets)
 
     candidates = {base: describe(base)}
     for a in np.flatnonzero(mask):
         name = ACTIONS[a]
         if family(name) not in BUILD_ZONES and name not in BUILD_EXITS | {"REROLL"}:
             continue
-        arm = macro(a, ())
-        if allowed(*arm, mask, spec, vmap):
-            candidates.setdefault(arm, describe(arm))
-    if len(candidates) < 4:
-        return None  # fewer than four distinct legal choices; never invent an arm
+        item = describe(macro(a, ()))["item"]
+        for picks in build_selections(a, item, mask, spec, vmap):
+            arm = macro(a, picks)
+            if allowed(*arm, mask, spec, vmap):
+                if a == base[0] and item != "c_death" and set(picks) == set(base[1]):
+                    continue  # native bit-mask equivalent of the observed ordering
+                candidates.setdefault(arm, describe(arm))
+    # Reordering before a pack choice can matter (e.g. copy/edition/sticker
+    # interactions). Reuse the existing native permutation candidate generator.
+    for arm in mech.reorder_arms(obs, mask, spec, vmap):
+        candidates.setdefault(arm, describe(arm))
     facts = dict(
         cash=float(obs[12]),
         hands_left=float(obs[13]),
@@ -269,6 +313,15 @@ def broad_candidates(root, obs, mask, spec, vmap):
         consumable_limit=float(obs[22]),
         joker_count=int(np.count_nonzero(group(obs, "jokers")[:, 0])),
         consumable_count=int(np.count_nonzero(group(obs, "consumables")[:, 0])),
+        pack_picks=int(obs[30]),
+        reroll_cost=float(obs[23]),
+        interest_cap=float(obs[24]),
+        hand_levels=group(obs, "hand_levels").tolist(),
+        tags=group(obs, "tags").tolist(),
+        blind_tags=group(obs, "blind_tags").tolist(),
+        order_scope="long-order-incomplete"
+        if mask[ACTIONS.index("REORDER_JOKERS")] and np.count_nonzero(group(obs, "jokers")[:, 0]) > 5
+        else "native-reorder-proposals",
     )
     return base, candidates, facts
 
@@ -312,16 +365,47 @@ def broad_probe(g, arm, world):
         return None
 
 
-def broad_nominate(g, root, obs, mask, spec, vmap, stage):
-    """Four arms with matched common-world probes and an explicit comparator.
+def build_coverage(candidates, selected=()):
+    """Catalog eligibility versus nomination; nothing is a label until grading."""
+    rows = collections.defaultdict(lambda: dict(available=0, nominated=0, qualified=0, labeled=0))
+    for arm, d in candidates.items():
+        row = rows[(ACTIONS[arm[0]], d["verb"], d["kind"], d["item"] or "-", len(arm[1]))]
+        row["available"] += 1
+        row["nominated"] += int(arm in selected)
+    return [
+        dict(
+            action=k[0],
+            verb=k[1],
+            kind=k[2],
+            item=k[3],
+            target_count=k[4],
+            **v,
+            reason="forced"
+            if len(candidates) == 1
+            else "await-native-preflight"
+            if v["nominated"]
+            else "not-nominated",
+        )
+        for k, v in rows.items()
+    ]
 
-    A missing/partial proxy never removes the actual incumbent, or becomes a
-    zero. Reserve a slot for a distinct unresolved option when available.
+
+def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
+    """Variable legal arms with matched common-world probes and comparator.
+
+    A missing/partial proxy never removes the actual incumbent or becomes a
+    zero. All distinct offered slots survive nomination.
     """
     proposal = broad_candidates(root, obs, mask, spec, vmap)
     if proposal is None:
+        if audit is not None:
+            audit.update(reason="no-legal-catalog", coverage=[])
         return None
     base, candidates, facts = proposal
+    if len(candidates) < 2:
+        if audit is not None:
+            audit.update(reason="forced", coverage=build_coverage(candidates))
+        return None  # forced choice: catalogued but not trainable
     worlds_ = [broad_world(root, stage, k) for k in range(2)]
     values = {a: [broad_probe(g, a, w) for w in worlds_] for a in candidates}
     scores = {a: float(np.mean(v)) for a, v in values.items() if all(x is not None and np.isfinite(x) for x in v)}
@@ -331,29 +415,46 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage):
     def tie(a):
         return hashlib.blake2b(repr((worlds_[0], a)).encode(), digest_size=8).digest()
 
-    def kind(a):
-        d = candidates[a]
-        return d["verb"], d["kind"]
-
     controls = [a for a in alternatives if ACTIONS[a[0]] in BUILD_EXITS]
-    ranked = sorted((a for a in alternatives if a in scores), key=lambda a: (-scores[a], tie(a)))
+    ranked = sorted((a for a in alternatives if a in scores), key=lambda a: (scores[a], tie(a)))
     if controls:
         control, control_reason = min(controls, key=tie), "legal-exit"
-    elif len(ranked) >= 2:
-        control, control_reason = ranked[-1], "lowest-scored-alternative"
+    elif ranked:
+        control, control_reason = ranked[0], "lowest-scored-alternative"
     else:
-        control = min((a for a in alternatives if a not in ranked), key=tie)
-        control_reason = "unscored-comparator"
-    remaining = [a for a in alternatives if a != control]
-    ranked = [a for a in ranked if a != control]
-    first = ranked[0] if ranked else min(remaining, key=lambda a: (kind(a) == kind(base), tie(a)))
-    remaining.remove(first)
-    # Cover missing pack/reroll proxies proactively, not by guessing a continuation.
-    second = min(
-        remaining, key=lambda a: (a in scores, kind(a) in (kind(first), kind(base)), -scores.get(a, 0.0), tie(a))
-    )
-    arms = [base, first, second, control]
-    assert len(set(arms)) == 4 and all(allowed(*a, mask, spec, vmap) for a in arms)
+        control, control_reason = min(alternatives, key=tie), "unscored-comparator"
+
+    # Every actual offered slot and legal target count is represented. Distinct
+    # target sets rotate by public root hash. Death's reverse is always paired.
+    buckets = collections.defaultdict(list)
+    for a in candidates:
+        buckets[a[0], len(a[1])].append(a)
+    arms = [base]
+    for bucket in buckets.values():
+        if base in bucket:
+            pick = base
+        elif control in bucket:
+            pick = control
+        else:
+            pick = min(bucket, key=lambda a: (a not in scores, -scores.get(a, 0.0), tie(a)))
+        if pick not in arms:
+            arms.append(pick)
+        reverse = macro(pick[0], pick[1][::-1])
+        if candidates[pick]["item"] == "c_death" and reverse in candidates and reverse not in arms:
+            arms.append(reverse)
+        # Same slot/count can still have multiple strategically distinct targets.
+        options = [a for a in bucket if a not in arms]
+        if options and pick[1] and candidates[pick]["item"] != "c_death":
+            arms.append(min(options, key=tie))
+    if control not in arms:
+        arms.append(control)
+    if len(arms) == 1:
+        arms.append(min(alternatives, key=tie))
+    # Explicit comparator stays last, even if it is also a nominated slot.
+    if control != base:
+        arms.remove(control)
+        arms.append(control)
+    assert 2 <= len(set(arms)) == len(arms) <= len(candidates) and all(allowed(*a, mask, spec, vmap) for a in arms)
     return dict(
         root=dict(root, focus="broad-build"),
         actions=arms,
@@ -362,6 +463,7 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage):
             alternatives=[dict(action=a, **candidates[a], proxy=values[a]) for a in candidates],
             proxy_worlds=worlds_,
             proxy_not_terminal_label=True,
+            coverage=build_coverage(candidates, arms),
             control=control,
             control_reason=control_reason,
             incumbent_proxy_available=base in scores,
@@ -369,11 +471,14 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage):
     )
 
 
-def broad_preflight(native, vmap, stage):
-    """For a future reserved source only: replay-prove roots and all four actor arms."""
+def broad_preflight(native, vmap, stage, audit=None):
+    """For a future reserved source only: replay-prove roots and all selected actor arms."""
     used, selected = set(), []
     for start in range(0, len(native.rows), native.n):
-        inds = [i for i in range(start, min(start + native.n, len(native.rows))) if native.ids[i] >= 0]
+        span = range(start, min(start + native.n, len(native.rows)))
+        inds = [i for i in span if native.ids[i] >= 0]
+        if audit is not None:
+            audit.update({i: dict(reason="snapshot-unavailable") for i in span if native.ids[i] < 0})
         if not inds:
             continue
         on, b, comp = native.input_rows(native.reset([(i, 0) for i in inds], False))
@@ -381,15 +486,36 @@ def broad_preflight(native, vmap, stage):
         for j, (i, ok) in enumerate(zip(inds, native.verify(on, inds), strict=True)):
             root = native.rows[i]
             if not ok or seed_group(root) in used:
+                if audit is not None:
+                    audit[i] = dict(reason="fingerprint-mismatch" if not ok else "lineage-already-selected")
                 continue
-            entry = broad_nominate(mech.visible_game(native, i), root, b[0][j], b[2][j], b[3][j], vmap, stage)
+            kwargs = {"audit": audit.setdefault(i, {})} if audit is not None else {}
+            entry = broad_nominate(mech.visible_game(native, i), root, b[0][j], b[2][j], b[3][j], vmap, stage, **kwargs)
             if entry is not None:
                 proposed[i] = entry
                 native.public_computed[i] = tuple(z[j].copy() for z in comp)
         verified = mech.actor_check(native, {i: e["actions"] for i, e in proposed.items()})
         for i, entry in proposed.items():
             lineage = seed_group(entry["root"])
-            if lineage not in used and all((i, a) in verified for a in entry["actions"]):
+            valid = all((i, a) in verified for a in entry["actions"])
+            admitted = lineage not in used and valid
+            matrix = entry.get("evidence", {}).get("coverage", [])
+            for row in matrix:
+                if admitted:
+                    row["qualified"] = row["nominated"]
+                    if row["qualified"]:
+                        row["reason"] = "await-terminal-grade"
+            if audit is not None:
+                audit[i] = dict(
+                    reason="native-rejected"
+                    if not valid
+                    else "lineage-already-selected"
+                    if lineage in used
+                    else "qualified",
+                    coverage=matrix,
+                    rejected=[a for a in entry["actions"] if (i, a) not in verified],
+                )
+            if admitted:
                 selected.append(entry)
                 used.add(lineage)
     return selected
