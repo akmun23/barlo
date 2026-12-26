@@ -416,6 +416,22 @@ challenges, which are not simulated.
   eval evidence, and recording the change here. Never modify the installed
   simulator in place (internal rule: changes use a named worktree + archived
   wheel).
+- **Candidate corrected simulator (2026-12-26, UNRELEASED):** barlo-internal
+  has vendored upstream `sim/` at `99512d0` and implemented twelve
+  public-information fixes (debuffed Smeared/Pareidolia, hidden hand-rule
+  jokers/Four Fingers/Shortcut, hidden Joker/Stone/Vampire previews, unseen
+  vouchers, reset/redeal/reorder snapshot state, hidden Idol/Mail-In/Ancient/
+  Castle target determinization, boss preview joker aging and Verdant Leaf
+  sell previews). Observation length (8,282) and action IDs are unchanged, but
+  observation values/masks, preview/determinization and replay semantics
+  change, so this is **not** compatible with `barlo-obs-v1`/`barlo-env-v1`/`v2`.
+  It requires its own `obs_schema`, `env_schema`, `sim_commit` (barlo-internal
+  fix commit + wheel hash), a new model `format`/`min_client_version`, and
+  released client support before any model trained on it can be published.
+  The pinned `4475dad` simulator and old wheels stay frozen for reproducing
+  and running existing published models. Internal experiments must record the
+  schema tuple in every eval result/`run.json` and never compare win rates
+  across old/fixed simulator schemas.
 
 ## C6 — Model artifact format (v1, `barlo-safetensors-v1`)
 
@@ -458,3 +474,4 @@ challenges, which are not simulated.
 | 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |
 | 2026-12-26 | C3, C6 | policy/2, `barlo-safetensors-v2`, `candle-policy-v2` | Added config-driven policy v2 with HL-Gauss categorical value head (`value_bins`/`value_range`), explicit contract block parsing, and client v1.2.0 support; first published model is community `antezero-16m` from happyPydog (format conversion, attributed). | `barlo-client` v1.2.0; `barlo` exporter/contracts/publisher + signed registry; old v1 clients reject format v2 before download. |
 | 2026-12-26 | C2, C5, C6 | actions v2, env v2, `barlo-safetensors-v3` | Added unreleased hand-reorder contract (append-only `REORDER_HAND`, pinned env patch); assigned format v3 to avoid colliding with published policy-v2 format v2. | `barlo` PR #4 adapted; `barlo-client` PR #1 adapted; no v3 model published. |
+| 2026-12-26 | C1, C5, C6 | candidate fixed simulator (unreleased) | Vendor + fix 12 public-information simulator issues in `barlo-internal/AnteZero-Simulator`; same obs/action lengths but changed obs values/masks, preview/determinization and replay semantics. Needs new obs/env schema ids, sim_commit/wheel hash, format/client support before publish; existing `4475dad` sim remains authoritative for published v1/v2/v3 models. | `barlo-internal` `AnteZero-Simulator/` + `docs/SIM-FIX-PLAN-2026-12-26.md`; no client/model release yet; run metadata fields added to `eval_master_canonical.py`. |
