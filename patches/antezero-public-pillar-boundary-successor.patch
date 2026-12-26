@@ -1,0 +1,462 @@
+diff --git a/sim/src/areas.rs b/sim/src/areas.rs
+--- a/sim/src/areas.rs
++++ b/sim/src/areas.rs
+@@ -686,6 +686,8 @@
+ 	complete: bool,
+ 	counts: std::collections::BTreeMap<card::CardFace, usize>,
+ 	played: std::collections::BTreeMap<card::CardFace, Vec<(i32, usize)>>,
++	current_round: Option<i32>,
++	current_played: std::collections::BTreeSet<u32>,
+ }
+ 
+ impl PublicCopyHistory {
+@@ -711,6 +713,16 @@
+ 	}
+ 
+ 	pub(crate) fn before_action(&mut self, areas: &Areas, action: crate::Action, round: i32, steamodded: bool) {
++		if self.current_round != Some(round) {
++			self.current_round = Some(round);
++			self.current_played.clear();
++		}
++		if let crate::Action::Play(mask) = action {
++			for i in mask.indices() {
++				let c = &areas.hand.cards[i];
++				if !c.core.face_down { self.current_played.insert(c.core.id); }
++			}
++		}
+ 		if !self.complete {
+ 			return;
+ 		}
+@@ -752,6 +764,41 @@
+ 		(1.0 - unplayed, true)
+ 	}
+ 
++	/// Public prior-round union size conditional on shown marked/unmarked copies.
++	/// Independent exchangeable round subsets; never reads actual physical marks.
++	pub(crate) fn pillar_prior(&self, face: card::CardFace, n: usize, seen: usize,
++		marked: usize, round: i32) -> Option<Vec<f64>> {
++		if !self.complete || self.counts.get(&face) != Some(&n) || marked > seen || seen > n {
++			return None;
++		}
++		fn choose(n: usize, k: usize) -> f64 {
++			if k > n { return 0.0; }
++			let k = k.min(n-k);
++			(1..=k).fold(1.0, |p, i| p * num::float(n-k+i) / num::float(i))
++		}
++		let mut union = vec![0.0; n+1];
++		union[0] = 1.0;
++		for &(r, count) in self.played.get(&face).into_iter().flatten() {
++			if r >= round { continue; }
++			let k = count.min(n);
++			let mut next = vec![0.0; n+1];
++			for (u, &p) in union.iter().enumerate().filter(|(_, p)| **p > 0.0) {
++				for overlap in k.saturating_sub(n-u)..=k.min(u) {
++					next[u+k-overlap] += p * choose(u, overlap) * choose(n-u, k-overlap) / choose(n, k);
++				}
++			}
++			union = next;
++		}
++		let mut weights = (0..=n-seen).map(|unknown| {
++			let u = unknown + marked;
++			union[u] * choose(n-seen, unknown) / choose(n, u)
++		}).collect::<Vec<_>>();
++		let total: f64 = weights.iter().sum();
++		if !total.is_finite() || total <= 0.0 { return None; }
++		for w in &mut weights { *w /= total; }
++		Some(weights)
++	}
++
+ 	/// Hash only the public evidence represented by this tracker (not raw marks).
+ 	pub(crate) fn public_digest(&self, h: &mut impl std::hash::Hasher) {
+ 		use std::hash::Hash;
+@@ -768,23 +815,52 @@
+ /// is the uncertain distinct marked count. Unknown history uses a documented
+ /// independent 1/2 prior rather than reading a secret physical mark count.
+ /// An active Pillar's visible debuff is exact public evidence.
+-pub(crate) fn resample_copy_history(areas: &mut Areas, active_pillar: bool, public_seed: u64) {
++pub(crate) fn resample_copy_history(areas: &mut Areas, active_pillar: Option<i32>, public_seed: u64) {
+ 	use crate::card::CardFace;
+ 	use crate::rng::{Xorshift, splitmix64};
+ 	use std::collections::BTreeMap;
+ 
+-	if active_pillar {
+-		for c in areas.playing_cards_mut() {
+-			c.played_this_ante = c.core.debuff;
+-		}
++	let history = areas.copy_history.clone();
++	let mut choice = Xorshift::new(splitmix64(public_seed ^ 0x434f_5059_4849_5354));
++	if let Some(round) = active_pillar {
++		let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
++		let cards = areas.deck.iter_mut().map(|c| (c, false))
++			.chain(areas.hand.cards.iter_mut().map(|c| { let shown = !c.core.face_down; (c, shown) }))
++			.chain(areas.play.iter_mut().map(|c| (c, true)))
++			.chain(areas.discard.iter_mut().map(|c| { let shown = !c.wheel_flipped; (c, shown) }));
++		for (c, shown) in cards {
++			groups.entry(CardFace::of(c)).or_default().push((c, shown));
++		}
++		for (face, mut cards) in groups {
++			let seen = cards.iter().filter(|(_, shown)| *shown).count();
++			let marked = cards.iter().filter(|(c, shown)| *shown && c.core.debuff).count();
++			let mut left = cards.len()-seen;
++			// Missing/ambiguous history uses an explicit independent prior.
++			let mut pick = history.pillar_prior(face, cards.len(), seen, marked, round).map(|weights| {
++				let draw = choice.unit();
++				let mut cumulative = 0.0;
++				weights.iter().position(|&w| { cumulative += w; draw < cumulative }).unwrap_or(weights.len()-1)
++			});
++			for (c, shown) in &mut cards {
++				if !*shown {
++					c.core.debuff = if let Some(k) = &mut pick {
++						let yes = *k == left || (*k > 0 && num::pick(choice.next_u64(), left) < *k);
++						*k -= usize::from(yes);
++						yes
++					} else { choice.next_u64() & 1 != 0 };
++					left -= 1;
++				}
++				c.played_this_ante = c.core.debuff || (*shown && history.current_round == Some(round)
++					&& history.current_played.contains(&c.core.id));
++			}
++		}
++		for c in &mut areas.play { c.played_this_ante = true; }
+ 		return;
+ 	}
+-	let history = areas.copy_history.clone();
+ 	let mut groups: BTreeMap<_, Vec<_>> = BTreeMap::new();
+ 	for c in areas.playing_cards_mut() {
+ 		groups.entry(CardFace::of(c)).or_default().push(c);
+ 	}
+-	let mut choice = Xorshift::new(splitmix64(public_seed ^ 0x434f_5059_4849_5354));
+ 	for (face, mut cards) in groups {
+ 		let n = cards.len();
+ 		let known = history.complete && history.counts.get(&face) == Some(&n);
+diff --git a/sim/src/run/hidden.rs b/sim/src/run/hidden.rs
+--- a/sim/src/run/hidden.rs
++++ b/sim/src/run/hidden.rs
+@@ -16,7 +16,11 @@
+ 	seed: &str,
+ ) -> Result<(), crate::belief::HiddenWorldError> {
+ 	rng.reseed(seed);
+-	let order = |c: &PlayingCard| (canon_key(c), c.core.id);
++	let order = |c: &PlayingCard| {
++		let mut key = canon_key(c);
++		key.played_this_ante = false;
++		(key, c.core.id)
++	};
+ 	// Off the game's streams, which a world without evidence then shares with
+ 	// one that has some.
+ 	let choices = rng.hashed_seed().to_bits();
+diff --git a/sim/src/game.rs b/sim/src/game.rs
+--- a/sim/src/game.rs
++++ b/sim/src/game.rs
+@@ -322,7 +322,7 @@
+ 			return Err(error);
+ 		}
+         self.round.resample_targets(&mut self.rng);
+-		let pillar = self.blind.active(crate::data::BlindKind::Pillar);
++		let pillar = self.blind.active(crate::data::BlindKind::Pillar).then_some(self.run.round);
+ 		let public_seed = self.rng.hashed_seed().to_bits();
+ 		crate::areas::resample_copy_history(&mut self.areas, pillar, public_seed);
+ 		if self.joker_belief.deals(&self.areas.jokers) {
+diff --git a/sim/src/obs/build_preview/capacity.rs b/sim/src/obs/build_preview/capacity.rs
+--- a/sim/src/obs/build_preview/capacity.rs
++++ b/sim/src/obs/build_preview/capacity.rs
+@@ -261,7 +261,7 @@
+ 	v.flow.scored = false;
+ 	age_round_limited_jokers(&mut v, blind);
+ 	flow::reset_round_counters(&mut v.round, &mut v.hands);
+-	let pillar = v.blind.active(BlindKind::Pillar);
++	let pillar = v.blind.active(BlindKind::Pillar).then_some(v.run.round);
+ 	areas::resample_copy_history(&mut v.areas, pillar, seed);
+ 	pool_into_deck(&mut v.areas, seed);
+ 	// Sorting multiple Stones in the hypothetical dealt hand must not use
+diff --git a/sim/src/balatro/obs.rs b/sim/src/balatro/obs.rs
+--- a/sim/src/balatro/obs.rs
++++ b/sim/src/balatro/obs.rs
+@@ -189,6 +189,7 @@
+ 	hide: bool,
+ 	// Public deck/shop rows show all visible features, but not a Stone's original pips.
+ 	hide_stone: bool,
++	hide_unseen_pillar: bool,
+ 	pareidolia: bool,
+ 	smeared: bool,
+ 	idol: bool,
+@@ -229,6 +230,7 @@
+ 	ObsCtx {
+ 		hide,
+ 		hide_stone: hide,
++		hide_unseen_pillar: false,
+ 		pareidolia,
+ 		smeared,
+ 		idol,
+@@ -260,22 +262,22 @@
+ 	debuff: bool, vampired: bool, locked: bool, perma_bonus: u64, times_played: u32,
+ }
+ impl DeckInput {
+-	fn new(c: &PlayingCard, hide_stone: bool) -> Self {
++	fn new(c: &PlayingCard, hide_stone: bool, hide_debuff: bool) -> Self {
+ 		let (rank, suit) = row_pips(c, hide_stone);
+ 		Self { rank, suit, enhancement: c.enhancement, edition: c.core.edition,
+-			seal: c.seal, debuff: c.core.debuff, vampired: c.vampired, locked: c.forced.is_locked(),
++			seal: c.seal, debuff: c.core.debuff && !hide_debuff, vampired: c.vampired, locked: c.forced.is_locked(),
+ 			perma_bonus: c.perma_bonus.to_bits(), times_played: if hide_stone { 0 } else { c.times_played } }
+ 	}
+ }
+ /// All context used by `playing_card_features` for Deck rows and their order.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ struct DeckContext {
+-	hide: bool, pareidolia: bool, smeared: bool, idol: bool, mail: bool, ancient: bool, castle: bool,
++	hide: bool, hide_unseen_pillar: bool, pareidolia: bool, smeared: bool, idol: bool, mail: bool, ancient: bool, castle: bool,
+ 	idol_id: u8, idol_suit: Suit, mail_id: u8, ancient_suit: Suit, castle_suit: Suit,
+ }
+ impl DeckContext {
+ 	fn new(hide: bool, x: &ObsCtx) -> Self {
+-		Self { hide, pareidolia: x.pareidolia, smeared: x.smeared, idol: x.idol, mail: x.mail,
++		Self { hide, hide_unseen_pillar: x.hide_unseen_pillar, pareidolia: x.pareidolia, smeared: x.smeared, idol: x.idol, mail: x.mail,
+ 			ancient: x.ancient, castle: x.castle, idol_id: x.idol_id, idol_suit: x.idol_suit,
+ 			mail_id: x.mail_id, ancient_suit: x.ancient_suit, castle_suit: x.castle_suit }
+ 	}
+@@ -311,6 +313,11 @@
+ 
+ fn playing_card_features(c: &PlayingCard, f: &mut [f32; CARD_F], x: &ObsCtx, zone: PlayingZone) {
+ 	let is_deck = zone == PlayingZone::Deck;
++	let public;
++	let c = if is_deck && x.hide_unseen_pillar {
++		public = PlayingCard { core: crate::card::CardCore { debuff: false, ..c.core }, ..*c };
++		&public
++	} else { c };
+ 	let pack_area = zone == PlayingZone::Pack;
+ 	if x.hide && c.core.face_down && !is_deck {
+ 		f[0] = 1.0;
+@@ -614,7 +621,8 @@
+ 	write_scalars(g, rest.take(SCALAR_F));
+ 
+ 	let live = JokerLive::new(&g.run, &g.history, &g.areas, &g.round);
+-	let ox = obs_ctx(&g.areas.jokers, &g.round, live, hide_face_down);
++	let mut ox = obs_ctx(&g.areas.jokers, &g.round, live, hide_face_down);
++	ox.hide_unseen_pillar = hide_face_down && g.blind.active(BlindKind::Pillar);
+ 	let mut ox_open = ox;
+ 	ox_open.hide = false;
+ 
+@@ -727,9 +735,9 @@
+ 	let ctx = DeckContext::new(ox.hide, ox_open);
+ 	deck_rows.current.clear();
+ 	if ox.hide {
+-		deck_rows.current.extend(unseen_pool(areas).map(|c| DeckInput::new(c, true)));
++		deck_rows.current.extend(unseen_pool(areas).map(|c| DeckInput::new(c, true, ox.hide_unseen_pillar)));
+ 	} else {
+-		deck_rows.current.extend(areas.deck.iter().map(|c| DeckInput::new(c, false)));
++		deck_rows.current.extend(areas.deck.iter().map(|c| DeckInput::new(c, false, false)));
+ 	}
+ 	if deck_rows.ctx == Some(ctx) && deck_rows.current == deck_rows.inputs {
+ 		for (&(_, i), f) in deck_rows.order.iter().zip(out) { *f = deck_rows.rows[i]; }
+diff --git a/sim/src/obs/tokens.rs b/sim/src/obs/tokens.rs
+--- a/sim/src/obs/tokens.rs
++++ b/sim/src/obs/tokens.rs
+@@ -461,13 +461,17 @@
+ /// and the cards discarded unseen, so their identities cannot be deduced.
+ /// Tokens are ordered by their whole content, so neither draw order nor
+ /// hidden state breaks ties.
+-pub(super) fn pile_tokens(toks: &mut TokenWriter, areas: &Areas) {
+-	pile(toks, Zone::Deck, unseen_pool(areas));
+-	pile(toks, Zone::Discard, seen_discards(areas));
+-}
+-
+-fn pile<'cards>(toks: &mut TokenWriter, z: Zone, cards: impl Iterator<Item = &'cards PlayingCard>) {
+-	let mut tokens: Vec<Token> = cards.map(|card| playing_token(z, 0, card)).collect();
++pub(super) fn pile_tokens(toks: &mut TokenWriter, g: &Game) {
++	pile(toks, Zone::Deck, unseen_pool(&g.areas), g.blind.active(crate::data::BlindKind::Pillar));
++	pile(toks, Zone::Discard, seen_discards(&g.areas), false);
++}
++
++fn pile<'cards>(toks: &mut TokenWriter, z: Zone, cards: impl Iterator<Item = &'cards PlayingCard>, hide_debuff: bool) {
++	let mut tokens: Vec<Token> = cards.map(|card| {
++		let mut token = playing_token(z, 0, card);
++		if hide_debuff { token.floats.debuff = 0.0; }
++		token
++	}).collect();
+ 	tokens.sort_by(|a, b| {
+ 		a.ints.cmp(&b.ints).then_with(|| {
+ 			a.floats
+diff --git a/sim/src/obs/encode.rs b/sim/src/obs/encode.rs
+--- a/sim/src/obs/encode.rs
++++ b/sim/src/obs/encode.rs
+@@ -77,7 +77,7 @@
+ 		"Layout::of disagrees with the encoding"
+ 	);
+ 	if deck_tokens {
+-		pile_tokens(&mut toks, &g.areas);
++		pile_tokens(&mut toks, g);
+ 	}
+ 	lay.n_tokens = toks.finish();
+ 	global_ints(g, o.glob_i);
+@@ -201,7 +201,7 @@
+ 		gf[G_DECK_SEAL + usize::from(Seal::id(card.seal))] += 0.1;
+ 		size += 1;
+ 		stone += usize::from(card.is_stone());
+-		debuffed += usize::from(card.core.debuff);
++		debuffed += usize::from(card.core.debuff && !g.blind.active(crate::data::BlindKind::Pillar));
+ 	}
+ 	gf[G_DECK_SIZE] = num::feat(num::float(size)) / 52.0;
+ 	gf[G_DECK_STONE] = num::feat(num::float(stone)) / 10.0;
+diff --git a/sim/src/obs/build_preview/digest.rs b/sim/src/obs/build_preview/digest.rs
+--- a/sim/src/obs/build_preview/digest.rs
++++ b/sim/src/obs/build_preview/digest.rs
+@@ -99,12 +99,14 @@
+ 	h.finish()
+ }
+ 
+-fn playing_card_hash(c: &PlayingCard) -> u64 {
++fn playing_card_hash(c: &PlayingCard, hide_debuff: bool) -> u64 {
+ 	let mut h = SipHasher13::new();
+ 	let mut key = canon_key(c);
+ 	// The mark count is hashed separately by public face, not by hidden slot.
+ 	key.played_this_ante = false;
+-	hash_parts(None, key, &c.core, &mut h);
++	let mut core = c.core;
++	if hide_debuff { core.debuff = false; }
++	hash_parts(None, key, &core, &mut h);
+ 	h.finish()
+ }
+ 
+@@ -202,7 +204,12 @@
+ 			hash_card(c, &mut h);
+ 		}
+ 	}
+-	multiset_hash(g.areas.playing_cards().map(playing_card_hash)).hash(&mut h);
++	let pillar = g.blind.active(crate::data::BlindKind::Pillar);
++	let unseen = crate::obs::unseen_pool(&g.areas).map(|c| playing_card_hash(c, pillar));
++	let seen = g.areas.hand.cards.iter().filter(|c| !c.core.face_down)
++		.chain(g.areas.play.iter()).chain(g.areas.discard.iter().filter(|c| !c.wheel_flipped))
++		.map(|c| playing_card_hash(c, false));
++	multiset_hash(unseen.chain(seen)).hash(&mut h);
+ 	g.areas.copy_history.public_digest(&mut h);
+ 	h.finish()
+ }
+diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
+--- a/sim/src/obs/budget_preview.rs
++++ b/sim/src/obs/budget_preview.rs
+@@ -303,18 +303,31 @@
+ 		}
+ 	}
+ 	let mut n = 0usize;
+-	// Do not grant the new context exact unseen-card debuff knowledge merely
+-	// because the simulator holds it. Known shown hand/discard effects remain
+-	// exact; unseen classes use the public history expectation.
+ 	let cards = g.areas.deck.iter().map(|c| (c, false))
+ 		.chain(g.areas.hand.cards.iter().map(|c| (c, !c.core.face_down)))
+ 		.chain(g.areas.play.iter().map(|c| (c, !c.core.face_down)))
+ 		.chain(g.areas.discard.iter().map(|c| (c, !c.wheel_flipped)));
++	let mut groups = std::collections::BTreeMap::<_, (usize, usize, usize)>::new();
+ 	for (c, visible) in cards {
+-		let (p, known) = of(c, visible);
+-		out[48] += crate::num::feat(p);
+-		out[49] += f32::from(known);
+ 		n += 1;
++		if pillar {
++			let (count, seen, marked) = groups.entry(CardFace::of(c)).or_default();
++			*count += 1;
++			*seen += usize::from(visible);
++			*marked += usize::from(visible && c.core.debuff);
++		} else {
++			let (p, known) = of(c, visible);
++			out[48] += crate::num::feat(p);
++			out[49] += f32::from(known);
++		}
++	}
++	for (face, (count, seen, marked)) in groups {
++		let (expected, known) = g.areas.copy_history.pillar_prior(face, count, seen, marked, g.run.round)
++			.map_or((0.5 * crate::num::float(count-seen), false), |weights| {
++				(weights.iter().enumerate().map(|(i, p)| crate::num::float(i) * p).sum::<f64>(), true)
++			});
++		out[48] += crate::num::feat(crate::num::float(marked) + expected);
++		out[49] += crate::num::feat(crate::num::float(if known { count } else { seen }));
+ 	}
+ 	out[49] /= crate::num::feat(crate::num::float(n.max(1)));
+ 	out
+diff --git a/sim/py/tests/test_hidden_belief.py b/sim/py/tests/test_hidden_belief.py
+--- a/sim/py/tests/test_hidden_belief.py
++++ b/sim/py/tests/test_hidden_belief.py
+@@ -630,6 +630,83 @@
+     return "public actor/token parity, 16 common reseeds, unknown copied history sampled without latent distinct-count oracle"
+ 
+ 
++def test_public_pillar_boundary(_opts):
++    """Same public duplicate lineage, then legal Chariot makes one face unique."""
++    import copy
++
++    seed = "DUPPLAY4"
++    def game(state=None):
++        g = sim.Game(seed, "b_red", 8, True)
++        if state is not None:
++            g.load_state(json.dumps(state))
++        return g
++
++    g = game()
++    d = json.loads(g.state_json())
++    d["blind_choices"]["Boss"] = "bl_pillar"
++    g = game(d)
++    for _ in range(4):
++        g.inject("inject_joker 60 0 0")
++    g.inject("inject_cons 0 13 0")  # Death
++    g.inject("inject_cons 0 7 0")  # Chariot
++    for action in ("select", "use 0 3", "play 1", "cash_out", "end_shop", "select"):
++        g.step(action)
++    a = json.loads(g.state_json())
++    b = copy.deepcopy(a)
++    hi = next(i for i, c in enumerate(a["hand"]) if c["card"] == "H_T")
++    di = next(i for i, c in enumerate(a["deck"]) if c["card"] == "H_T")
++    x, y = b["hand"][hi], b["deck"][di]
++    x["times_played"], y["times_played"] = 0, 1
++    x["ability"]["played_this_ante"], y["ability"]["played_this_ante"] = False, True
++    states = []
++    for state in (a, b):
++        t = game(state)
++        for action in (f"use 0 {1 << hi}", f"play {1 << (0 if hi != 0 else 1)}",
++                       "cash_out", "end_shop", "select"):
++            t.step(action)
++        states.append(json.loads(t.state_json()))
++
++    def target(state):
++        return next(c for c in state["deck"] if c["card"] == "H_T" and c["key"] == "c_base")
++
++    assert target(states[0])["debuff"] != target(states[1])["debuff"], "actual Pillar outcomes must stay distinct"
++    def public_arrays(worlds):
++        core, pool = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True), sim.StartPool()
++        live = np.ones(2, np.uint8)
++        out = [np.zeros((2, 8282), np.float32), np.zeros((2, 44), np.float32),
++               np.zeros((2, 153), np.uint8), np.zeros((2, 33, 3), np.int32),
++               np.zeros((2, 32), np.int32)]
++        for i, state in enumerate(worlds):
++            core.set_start(i, pool, pool.add_state(json.dumps(state), allow_history_loss=True), False)
++        core.reset_active(np.ones(2, np.uint64), live, *out)
++        computed = [np.zeros((2, 34), np.float32), np.zeros((2, 78, 4), np.float32),
++                    np.zeros((2, 64), np.int32), np.zeros((2, 64, 2), np.float32), np.zeros((2, 373), np.float32)]
++        core.computed(live, *computed)
++        assert all(np.array_equal(z[0], z[1]) for z in out + computed)
++        assert np.array_equal(*core.public_copy_contexts_v1([0, 1]))
++        left, right = [game(s).encode(play_candidates=8, deck_tokens=True, build_previews=True,
++                                     order_gain=True) for s in worlds]
++        assert all(np.array_equal(left[k], right[k]) for k in left)
++    public_arrays(states)
++    draws = set()
++    for i in range(24):
++        worlds = []
++        for state in states:
++            t = game(state)
++            shown = [(c["card"], c["debuff"]) for c in state["hand"]]
++            t.resample_hidden(f"PILLAR-PUBLIC-{i}")
++            world = json.loads(t.state_json())
++            assert [(c["card"], c["debuff"]) for c in world["hand"]] == shown
++            worlds.append(world)
++        left, right = worlds
++        assert [(c["card"], c["key"], c["debuff"]) for c in left["deck"]] == [
++            (c["card"], c["key"], c["debuff"]) for c in right["deck"]]
++        draws.add(target(left)["debuff"])
++        public_arrays(worlds)
++    assert draws == {False, True}
++    return "24 common public worlds, all ten actor buffers and token arrays equal, actual unseen truth distinct"
++
++
+ def main():
+     global sim
+     p = argparse.ArgumentParser()
