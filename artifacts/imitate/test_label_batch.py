@@ -66,21 +66,23 @@ def test_last_hand_labels_match_the_known_answer(setup):
         native.close()
 
 
-def test_short_puzzles_end_with_the_blind(setup):
+def test_short_puzzles_end_after_their_blinds(setup, monkeypatch):
     model, receipt, path = setup
-    roots = [r for r in lb.harvest(model, "cpu", 60, 93_300_000_000, (1, 2)) if r["kind"] == "play"]
+    # The tiny model rarely gets past an ante, so other decisions are judged by one blind here.
+    monkeypatch.setattr(lb, "SHORT", {"play": 1, "shop": 1, "pack": 1, "blind": 2})
+    roots = lb.harvest(model, "cpu", 60, 93_300_000_000, (1, 2))
     native = lb.Labeller(roots, 32, receipt=receipt, model_path=path, threads=2)
     try:
-        assert not any(v == "the blind is already safe" for v in native.arms(model, "cpu", 2).values())
+        assert not any(v == "the next blinds are already safe" for v in native.arms(model, "cpu", 2).values())
         tasks = [(i, (r["action"], tuple(r["picks"])), 1000 + w) for i, r in enumerate(roots) for w in range(8)]
         whole = native.play_out(model, "cpu", tasks)
         native.short = True
         short = native.play_out(model, "cpu", tasks)
-        # Same worlds: the short game must say exactly whether the whole one got past this blind.
+        # Same worlds: the short game must say exactly whether the whole one got past these blinds.
         known = [t for t in tasks if whole[t] is not None]
-        assert [short[t][0] for t in known] == [int(whole[t][2] > 0) for t in known]
-        assert {short[t][0] for t in known} == {0, 1}
-        safe = {i for i, v in native.arms(model, "cpu", 2).items() if v == "the blind is already safe"}
+        assert [short[t][0] for t in known] == [int(whole[t][2] >= lb.SHORT[roots[t[0]]["kind"]]) for t in known]
+        assert {short[t][0] for t in known} == {0, 1} and {roots[t[0]]["kind"] for t in known} > {"play"}
+        safe = {i for i, v in native.arms(model, "cpu", 2).items() if v == "the next blinds are already safe"}
         assert all(short[t] is None or short[t][0] for t in tasks if t[0] in safe)
     finally:
         native.close()
