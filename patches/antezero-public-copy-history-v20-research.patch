@@ -369,7 +369,7 @@ diff --git a/sim/src/game.rs b/sim/src/game.rs
 diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
 --- a/sim/src/obs/budget_preview.rs
 +++ b/sim/src/obs/budget_preview.rs
-@@ -279,3 +279,36 @@
+@@ -279,3 +279,43 @@
  	}
  	out
  }
@@ -385,20 +385,27 @@ diff --git a/sim/src/obs/budget_preview.rs b/sim/src/obs/budget_preview.rs
 +	use crate::data::BlindKind;
 +	let mut out = [0.0; PUBLIC_COPY_CONTEXT_V1_COLUMNS];
 +	let pillar = g.blind.active(BlindKind::Pillar);
-+	let of = |c: &crate::card::PlayingCard| {
-+		if pillar { (f64::from(u8::from(c.core.debuff)), true) }
++	let of = |c: &crate::card::PlayingCard, visible: bool| {
++		if pillar && visible { (f64::from(u8::from(c.core.debuff)), true) }
 +		else { g.areas.copy_history.probability(CardFace::of(c)) }
 +	};
 +	for (i, c) in g.areas.hand.cards.iter().take(24).enumerate() {
 +		if !c.core.face_down {
-+			let (p, known) = of(c);
++			let (p, known) = of(c, true);
 +			out[i] = crate::num::feat(p);
 +			out[24 + i] = f32::from(known);
 +		}
 +	}
 +	let mut n = 0usize;
-+	for c in g.areas.playing_cards() {
-+		let (p, known) = of(c);
++	// Do not grant the new context exact unseen-card debuff knowledge merely
++	// because the simulator holds it. Known shown hand/discard effects remain
++	// exact; unseen classes use the public history expectation.
++	let cards = g.areas.deck.iter().map(|c| (c, false))
++		.chain(g.areas.hand.cards.iter().map(|c| (c, !c.core.face_down)))
++		.chain(g.areas.play.iter().map(|c| (c, !c.core.face_down)))
++		.chain(g.areas.discard.iter().map(|c| (c, !c.wheel_flipped)));
++	for (c, visible) in cards {
++		let (p, known) = of(c, visible);
 +		out[48] += crate::num::feat(p);
 +		out[49] += f32::from(known);
 +		n += 1;
