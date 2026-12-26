@@ -468,3 +468,24 @@ def test_exact_order_train_freezes_discovery_nomination(monkeypatch):
     assert calls == [("discovery", (0, 1)), ("confirmation", (0, 1, 2, 3))]
     assert ev["positive"] and ev["adverse"]
     assert ev["score_probe_confirmation"][1][0][0] == 1
+
+
+def test_short_order_target_ties_and_adverse():
+    import fit_order_clean as fit
+
+    ref = torch.tensor([-1., -2., -3.])
+    target = fit.teacher_target(ref, [.2, .2, .2])
+    assert torch.allclose(target,ref.softmax(0))
+    changed=fit.teacher_target(ref,[.2,.7,-.3])
+    assert changed[1]/changed[0]>target[1]/target[0]
+    assert changed[2]/changed[0]<target[2]/target[0]
+    assert fit.reward([[20,0,0,0],[1,1,0,0],[20,0,0,1]],100).tolist()==[.2,1.25,-.8]
+
+
+def test_short_order_epoch_gate_preserves_zero_baseline():
+    import fit_order_clean as fit
+
+    good=dict(informative=3,conditional_gain=.02,actual_macro_gain=.001,worst_retention_rms=.1,quality=.01)
+    assert fit.admissible(good)
+    for key,value in (("informative",1),("conditional_gain",0),("actual_macro_gain",0),("worst_retention_rms",.31),("quality",0)):
+        assert not fit.admissible(good|{key:value})
