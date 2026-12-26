@@ -28,7 +28,15 @@ from computed import Buffers, load_policy
 from imitate import cool, gpu
 from label_journal import PAUSE, known_clean_native, require_clean_native, sha
 from own_terminal_teacher import BASE, MODEL
-from paired_fp32_eval import CLEAN_HARVEST_COHORTS, CLEAN_HARVEST_SEED, all_clean_reserved_seeds, clean_seed_guard
+from paired_fp32_eval import (
+    CLEAN_HARVEST_COHORTS,
+    CLEAN_HARVEST_SEED,
+    V3_HARVEST_GAMES,
+    V3_HARVEST_NATIVE,
+    V3_HARVEST_SEED,
+    all_clean_reserved_seeds,
+    clean_seed_guard,
+)
 
 PHASES = (
     "blind",
@@ -59,6 +67,20 @@ FAMILIES = (
 )
 ACTION_FAMILY = np.asarray([next((i for i, f in enumerate(FAMILIES) if a.startswith(f)), -1) for a in ACTIONS])
 FAMILY_MASK = np.asarray([ACTION_FAMILY == i for i in range(len(FAMILIES))], np.uint8)
+
+
+def coverage_v3_partition(script):
+    from own_unified_preferences import seed_group, split
+
+    root = {"script": script}
+    group = seed_group(root)
+    role = int.from_bytes(hashlib.blake2b(("coverage-v3-role:" + group).encode(), digest_size=8).digest(), "little") % 2
+    return {"source_group": group, "role": "fatal" if role == 0 else "build", "split": split(root)}
+
+
+def require_coverage_v3(native, base, games):
+    if V3_HARVEST_NATIVE is None or native != V3_HARVEST_NATIVE or (base, games) != (V3_HARVEST_SEED, V3_HARVEST_GAMES):
+        raise ValueError("coverage-v3 requires a qualified native and exact reserved cohort")
 
 
 class CoverageV3:
@@ -436,6 +458,8 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             for r in roots[i]:
                                 r["outcome"] = outcome
                             payload = dict(deck=deck, seed=seed, outcome=outcome, final_script=s, roots=roots[i])
+                            if v3:
+                                payload.update(coverage_v3_partition(s))
                             batch.append((group, deck, seed, zlib.compress(json.dumps(payload).encode(), 3)))
                             completed += 1
                         # One transaction over completed games; never replay completed games after interrupt.
@@ -460,6 +484,7 @@ def main():
     q.add_argument("--export-only", action="store_true")
     q.add_argument("--clean-native-sha", help="exact qualified public wheel; new isolated FP32 harvest")
     q.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
+    q.add_argument("--coverage-version", type=int, choices=(2, 3), default=2)
     args = q.parse_args()
     if args.games % 15 or args.shard < 15:
         raise ValueError("use deck-balanced games and shards")
@@ -469,7 +494,12 @@ def main():
     native = sha(wheel)
     if clean or (known_clean_native(native) and not args.export_only):
         require_clean_native(native)
-    if clean and (native != args.clean_native_sha or CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games):
+    v3 = args.coverage_version == 3
+    if v3:
+        require_coverage_v3(native, args.seed_base, args.games)
+        if not clean:
+            raise ValueError("coverage-v3 requires clean FP32 harvest")
+    if clean and (native != args.clean_native_sha or (not v3 and CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games)):
         raise ValueError("clean harvest requires exact qualified wheel and predeclared seed/game cohort")
     if not clean and args.device != "cuda":
         raise ValueError("CPU FP32 harvest is available only in clean mode")
@@ -485,8 +515,8 @@ def main():
         if args.seed_base != CLEAN_HARVEST_SEED:
             stem += f"_{args.seed_base}"
         meta.update(
-            coverage_version=2,
-            schema="clean-public-harvest-v1",
+            coverage_version=3 if v3 else 2,
+            schema="clean-public-harvest-v3" if v3 else "clean-public-harvest-v1",
             precision="FP32",
             device=args.device,
             games=args.games,
@@ -497,6 +527,8 @@ def main():
             native_threads=2 if args.device == "cpu" else 6,
             terminal_labels="none; only newly harvested public own roots",
         )
+        if v3:
+            meta["source_partition"] = "coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20"
         torch.set_float32_matmul_precision("highest")
         torch.backends.cuda.matmul.allow_tf32 = False
         torch.backends.cudnn.allow_tf32 = False
@@ -571,6 +603,7 @@ def main():
     counts = {}
     strata = collections.Counter()
     deck_games = collections.Counter()
+    role_groups = collections.Counter()
     expected = set(todo)
     with gzip.open(tmp, "wt") as f:
         for deck, seed, payload in db.execute(
@@ -590,6 +623,11 @@ def main():
                 ):
                     raise RuntimeError("unresolved or mismatched game in clean harvest")
                 deck_games[deck] += 1
+                if v3:
+                    partition = coverage_v3_partition(ep["final_script"])
+                    if any(ep.get(k) != v for k, v in partition.items()):
+                        raise ValueError("coverage-v3 source partition mismatch")
+                    role_groups[f"{deck}|{partition['role']}|{partition['split']}"] += 1
             for root in ep["roots"]:
                 if clean:
                     if (
@@ -599,6 +637,11 @@ def main():
                         or root["script"].splitlines()[0].split()[1] != headers[seed]
                     ):
                         raise RuntimeError("clean root public identity mismatch")
+                    if v3:
+                        copy = dict(root)
+                        CoverageV3.annotate(copy)
+                        if not ep["final_script"].startswith(root["script"]) or any(root.get(k) != copy[k] for k in ("blind_ordinal", "shop_visit", "pack_open")):
+                            raise ValueError("coverage-v3 root script/ordinal mismatch")
                     strata[f"{deck}|{root['ante']}|{root['family']}"] += 1
                 for k in root["opportunities"]:
                     counts[k] = counts.get(k, 0) + 1
@@ -615,6 +658,7 @@ def main():
                 root_strata=strata,
                 deck_games=deck_games,
                 source_groups=len(headers),
+                **({"role_groups": role_groups} if v3 else {}),
             ),
             sort_keys=True,
         )

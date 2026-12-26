@@ -54,11 +54,16 @@ RESEARCH_RESERVATIONS = {
 }
 DIRECT_PAIR_SEED, RESIDUAL_PAIR_SEED, ORDER_PAIR_SEED, CLEAN_PPO_RANGE = RESEARCH_RESERVATIONS[SELECTED_CLEAN.native]
 DIRECT_BASE_TENSORS = 157
+V3_HARVEST_SEED = 80_390_000_000
+V3_HARVEST_GAMES = 1800
+# Explicit qualification required before this reserved cohort can run.
+V3_HARVEST_NATIVE = None
 
 
 def all_clean_reserved_seeds():
     reserved = set().union(*(g.reserved_seeds() for g in CLEAN_GENERATIONS))
     reserved.update(range(RETIRED_DIRECT_PAIR_SEED, RETIRED_DIRECT_PAIR_SEED + 60))
+    reserved.update(range(V3_HARVEST_SEED, V3_HARVEST_SEED + V3_HARVEST_GAMES))
     for direct, residual, order, ppo in RESEARCH_RESERVATIONS.values():
         for seed in (direct, residual, order):
             reserved.update(range(seed, seed + 60))

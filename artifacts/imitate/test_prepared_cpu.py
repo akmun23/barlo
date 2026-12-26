@@ -752,3 +752,44 @@ def test_recovery_requests_and_ordered_inverse_skip_internal_and_auto_actions():
         recover_episode(ep, requests, source_sha="bad", source_manifest_sha="bad", probe_seeds=[1, 2])
     with pytest.raises(ValueError, match="two independent"):
         recover_episode(ep, requests, source_sha="a"*64, source_manifest_sha="b"*64, probe_seeds=[1, 1])
+
+
+def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
+    import zlib
+
+    import harvest_coverage as harvest
+    import numpy as np
+    from paired_fp32_eval import V3_HARVEST_GAMES, V3_HARVEST_SEED, all_clean_reserved_seeds
+
+    assert set(range(V3_HARVEST_SEED, V3_HARVEST_SEED + V3_HARVEST_GAMES)) <= all_clean_reserved_seeds()
+    monkeypatch.setattr(harvest, "V3_HARVEST_NATIVE", None)
+    with pytest.raises(ValueError, match="qualified native"):
+        harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
+    monkeypatch.setattr(harvest, "V3_HARVEST_NATIVE", "native")
+    harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
+    with pytest.raises(ValueError, match="exact reserved cohort"):
+        harvest.require_coverage_v3("native", V3_HARVEST_SEED + 1, V3_HARVEST_GAMES)
+
+    class Ranker:
+        def act(self, model, dev, obs, sel, mask, spec, hctx, comp, decks):
+            acts = np.zeros(len(obs), np.int32)
+            picks = np.full((len(obs), 5), -1, np.int32)
+            for i, row in enumerate(mask):
+                acts[i] = next(j for j in map(harvest.ACTIONS.index, ("SELECT_BLIND", "PLAY", "END_SHOP")) if row[j])
+                if harvest.ACTIONS[acts[i]] == "PLAY":
+                    picks[i, 0] = 0
+            return acts, picks
+
+    model = torch.nn.Identity()
+    with sqlite3.connect(":memory:") as con:
+        con.execute("CREATE TABLE games(run TEXT,deck TEXT,seed INTEGER,payload BLOB,PRIMARY KEY(run,deck,seed))")
+        group = json.dumps(dict(schema="clean-public-harvest-v3", coverage_version=3))
+        assert harvest.record_shard([("b_black", 85550099)], con, group, model, Ranker(), 1, "cpu") == 1
+        ep = json.loads(zlib.decompress(con.execute("SELECT payload FROM games").fetchone()[0]))
+    assert ep["outcome"] == dict(won=False, ante=1, terminated=True, truncated=False)
+    partition = harvest.coverage_v3_partition(ep["final_script"])
+    assert all(ep[k] == v for k, v in partition.items())
+    hand = [r for r in ep["roots"] if r["family"] == "hand"]
+    assert len(hand) == 2 and all(r["blind_ordinal"] == 1 for r in hand)
+    assert hand[-1]["script"] + "play 0\n" == ep["final_script"]
+    assert all(r["action"] == harvest.ACTIONS.index("PLAY") and r["picks"] == [0] for r in hand)
