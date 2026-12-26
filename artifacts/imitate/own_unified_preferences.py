@@ -2,7 +2,8 @@
 
 The exact current native actor is replayed for every root; no cached old model
 features enter training. Terminal wins, not blind clears/score, distinguish
-good and bad choices. Legacy reports without exact provenance are audit or
+good and bad choices. Optional ending-ante auxiliary evidence is isolated
+from win labels. Legacy reports without exact provenance are audit or
 candidate nomination only. Test split is untouched until validation selects an
 epoch; source RNG seed (including different decks) is held out as a unit.
 """
@@ -129,6 +130,20 @@ def paired(x, y):
     )
     weight = abs(gains - harms) / n * max(0.0, 1 - 2 * p)
     return gains, harms, n, weight
+
+
+def paired_survival(x, y):
+    """Ordinal ending-ante contrast only when both outcomes are true losses.
+
+    All paired terminal worlds count in the denominator, even wins and equal
+    losses. Integer sufficient statistics preserve exact evidence; the fixed
+    eight-ante scale avoids inflating late-root effects by shorter horizons.
+    Ending ante is not elapsed survival or cleared blinds (vouchers can reduce it).
+    """
+    if paired(x, y) is None:
+        return None
+    d = [b[1] - a[1] if not a[0] and not b[0] else 0 for a, b in zip(x, y, strict=True)]
+    return sum(d), sum(v * v for v in d), sum(not a[0] and not b[0] for a, b in zip(x, y, strict=True))
 
 
 def terminal(stem, r):
@@ -417,8 +432,10 @@ def clean_winner_controls(proof, excluded):
     }
 
 
-def load(stems, proof, audit, uncertainty=False):
+def load(stems, proof, audit, uncertainty=False, survival=False):
     clean = proof.native == CLEAN_NATIVE
+    if survival and (not uncertainty or not clean or proof.qualified != {proof.native}):
+        raise ValueError("ending-ante auxiliary requires exact current clean terminal evidence")
     if clean and (not stems or len(set(stems)) != len(stems) or not set(stems).issubset(CLEAN_STEMS)):
         raise ValueError("clean corrected training requires only its own terminal curriculum")
     if not clean and set(stems).intersection(CLEAN_STEMS):
@@ -492,7 +509,12 @@ def load(stems, proof, audit, uncertainty=False):
                     sign = 1 if x < y else -1
                     keep = []
                     for j, seed in enumerate(seeds):
-                        v = sign * (int(vals[b][j][0]) - int(vals[a][j][0]))
+                        if survival:
+                            # Exact ordered terminal outcomes, including ending
+                            # ante and the win bit, must match a repeated world.
+                            v = tuple(tuple(z) for z in (vals[a][j], vals[b][j])[::sign])
+                        else:
+                            v = sign * (int(vals[b][j][0]) - int(vals[a][j][0]))
                         if seed in bank:
                             if bank[seed] != v:
                                 raise ValueError("conflicting repeated terminal world")
@@ -505,7 +527,10 @@ def load(stems, proof, audit, uncertainty=False):
                     g, h, n, w = stat
                     # Preserve original orientation and every valid signed
                     # outcome, including discordant but inconclusive evidence.
-                    pref.append((i, x, y, w, stem, tag, g, h, n))
+                    row = (i, x, y, w, stem, tag, g, h, n)
+                    if survival:
+                        row += paired_survival([vals[a][j] for j in keep], [vals[b][j] for j in keep])
+                    pref.append(row)
                 elif w > 0:
                     lo, hi = (x, y) if g > h else (y, x)
                     pref.append((i, lo, hi, w, stem, tag, g, h, n))
@@ -692,7 +717,7 @@ def validation_change(val, objective, selection="legacy"):
     )
 
 
-def latent_utilities(pref):
+def latent_utilities(pref, survival=False):
     """Project paired terminal evidence onto coherent root action utilities.
 
     A symmetric Dirichlet(1/2,1/2,1/2) prior gives signed mean/variance.
@@ -715,8 +740,20 @@ def latent_utilities(pref):
             g, h, n = r[6:9]
             if min(g, h) < 0 or g + h > n or n < 8:
                 raise ValueError("invalid paired terminal counts")
-            mean = (g - h) / (n + 1.5)
-            variance = ((g + h + 1) / (n + 1.5) - mean**2) / (n + 2.5)
+            if survival:
+                d, dsq, losses = r[9:12]
+                if (
+                    len(r) != 12 or not 0 <= losses <= n - g - h or abs(d) > 8 * losses
+                    or not 0 <= dsq <= 64 * losses or d * d > dsq * losses
+                ):
+                    raise ValueError("invalid paired ending-ante moments")
+                total, squares = d / 8, dsq / 64
+            else:
+                total, squares = g - h, g + h
+            # Same conservative zero-centred pseudomoments as win utility;
+            # auxiliary posterior is estimated separately, never pooled as wins.
+            mean = total / (n + 1.5)
+            variance = ((squares + 1) / (n + 1.5) - mean**2) / (n + 2.5)
             y.append(mean)
             precision.append(1 / variance)
         # One root can be measured by multiple pair panels. Conservative
@@ -730,7 +767,9 @@ def latent_utilities(pref):
     return result
 
 
-UNCERTAINTY_OBJECTIVES = ("uncertainty", "uncertainty-relative")
+SURVIVAL_OBJECTIVE = "uncertainty-survival"
+SURVIVAL_WEIGHT = 0.1
+UNCERTAINTY_OBJECTIVES = ("uncertainty", "uncertainty-relative", SURVIVAL_OBJECTIVE)
 
 
 def relative_utility_loss(logits, reference, utility):
@@ -745,6 +784,26 @@ def relative_utility_loss(logits, reference, utility):
     target = torch.as_tensor(utility, dtype=logits.dtype, device=logits.device)
     target = 8 * (target - target.mean())
     return torch.nn.functional.smooth_l1_loss(change, target)
+
+
+def survival_utility_loss(logits, reference, terminal, survival):
+    """90% terminal-only target, 10% terminal plus ordinal progress target.
+
+    If auxiliary evidence is zero this is exactly the terminal objective, not
+    an extra equality anchor on the actor. Win utility retains its own scale.
+    """
+    primary = relative_utility_loss(logits, reference, terminal)
+    combined = relative_utility_loss(logits, reference, terminal + survival)
+    return primary + SURVIVAL_WEIGHT * (combined - primary)
+
+
+def survival_selection_quality(metrics):
+    """Auxiliary gains cannot compensate for negative terminal or retention quality."""
+    terminal = metrics["gain_lcb"] - max(v["kl"] for v in metrics["control_families"].values())
+    auxiliary = metrics["ending_ante_gain_lcb"]
+    if not math.isfinite(terminal) or not math.isfinite(auxiliary) or terminal < 0 or auxiliary <= 0:
+        return None
+    return terminal + SURVIVAL_WEIGHT * auxiliary
 
 
 def control_kl(current, reference):
@@ -831,6 +890,9 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             )
 
     uncertain = objective in UNCERTAINTY_OBJECTIVES
+    survival = objective == SURVIVAL_OBJECTIVE
+    if survival and metadata.get("native") != CLEAN_NATIVE:
+        raise ValueError("ending-ante auxiliary requires exact current clean native")
     if uncertain and (selection != "grouped" or ties):
         raise ValueError("uncertainty uses grouped selection and all signed pairs, no tie anchors")
     rp = reference(pref, diff) if not uncertain else None
@@ -839,6 +901,18 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     bygroup = collections.defaultdict(list)
     if uncertain:
         latent = latent_utilities(pref)
+        progress = {}
+
+        def progress_for(part):
+            expected = [(i, a) for i, a, *_ in latent if cohort[i] == part]
+            rows = latent_utilities([r for r in pref if cohort[r[0]] == part], survival=True)
+            if expected != [(i, a) for i, a, *_ in rows]:
+                raise ValueError("ending-ante and win action sets differ")
+            progress.update({r[0]: r for r in rows})
+
+        if survival:
+            progress_for("train")
+            progress_for("val")
         flat = [(i, a) for i, arms, _, _ in latent for a in arms]
         sizes = np.array([len(r[1]) for r in latent])
         starts = np.concatenate(([0], np.cumsum(sizes)))
@@ -906,9 +980,13 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
 
     def metrics(part):
         if uncertain:
+            if survival and part == "test":
+                progress_for(part)
             q = np.array([j for j, (i, *_) in enumerate(latent) if cohort[i] == part], int)
             cc = ix(controls, part)
             groups = collections.defaultdict(list)
+            progress_groups = collections.defaultdict(list)
+            progress_bands = collections.defaultdict(lambda: collections.defaultdict(list))
             kl_groups = collections.defaultdict(list)
             family_kl = collections.defaultdict(list)
             target_kl = collections.defaultdict(list)
@@ -920,6 +998,13 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                         delta = (logits.softmax(0) - ref[j].softmax(0)).cpu().numpy()
                         seed = seed_group(roots[i])
                         groups[seed].append((float(delta @ u), float(np.sqrt(max(0.0, delta @ cov @ delta)))))
+                        if survival:
+                            _, _, pu, pc = progress[i]
+                            effect = (float(delta @ pu), float(np.sqrt(max(0.0, delta @ pc @ delta))))
+                            progress_groups[seed].append(effect)
+                            ante = roots[i]["ante"]
+                            band = "1-3" if ante <= 3 else "4-6" if ante <= 6 else "7-8"
+                            progress_bands[band][seed].append(effect)
                         target_kl[seed].append(
                             float((targets[j] * (targets[j].clamp_min(1e-30).log() - logits.log_softmax(0))).sum())
                         )
@@ -929,7 +1014,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                     family_kl[family(controls[j][1][0]) or "unknown"].append(k)
             mean, lcb = uncertainty_gain(groups)
             retention = float(np.mean([np.mean(x) for x in kl_groups.values()]))
-            return dict(
+            result = dict(
                 roots=len(q),
                 seed_groups=len(groups),
                 expected_gain=mean,
@@ -938,6 +1023,14 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 control_kl=retention,
                 control_families={k: dict(n=len(v), kl=float(np.mean(v))) for k, v in family_kl.items()},
             )
+            if survival:
+                am, al = uncertainty_gain(progress_groups)
+                # Display normalized ordinal effect separately from win probability.
+                result.update(ending_ante_gain=am, ending_ante_gain_lcb=al, ending_ante_by_start={
+                    k: dict(seed_groups=len(v), mean=uncertainty_gain(v)[0], lcb=uncertainty_gain(v)[1])
+                    for k, v in progress_bands.items()
+                })
+            return result
         pp = ix(pref, part)
         cc = ix(controls, part)
         tt = ix(ties, part)
@@ -1036,9 +1129,9 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 # no individual uncertain pair is an equality constraint.
                 loss = torch.stack(
                     [
-                        relative_utility_loss(z, ref[j], latent[j][2])
-                        if objective == "uncertainty-relative"
-                        else -(targets[j] * z.log_softmax(0)).sum()
+                        survival_utility_loss(z, ref[j], latent[j][2], progress[latent[j][0]][2])
+                        if survival else relative_utility_loss(z, ref[j], latent[j][2])
+                        if objective == "uncertainty-relative" else -(targets[j] * z.log_softmax(0)).sum()
                         for j, z in zip(q, root_logits(q), strict=True)
                     ]
                 ).mean()
@@ -1055,14 +1148,16 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             opt.step()
         val = metrics("val")
-        if uncertain:
+        if survival:
+            quality = survival_selection_quality(val)
+        elif uncertain:
             quality = val["gain_lcb"] - max(v["kl"] for v in val["control_families"].values())
         else:
             macro_change = validation_change(val, objective, selection)
             prefix = "grouped_" if selection == "grouped" else ""
             quality = -macro_change - 0.8 * val[prefix + "retention_rms"] - 0.4 * val[prefix + "tie_rms"]
         print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
-        if best is None or quality > best[0]:
+        if quality is not None and (best is None or quality > best[0]):
             best = (
                 float(quality),
                 actor_state(),
@@ -1089,7 +1184,8 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     for k, v in best[1].items():
         current[k] = v.to(device)
     model.load_state_dict(current)
-    test = None if objective == "uncertainty-relative" and best[2] == 0 else metrics("test")
+    test = None if objective in ("uncertainty-relative", SURVIVAL_OBJECTIVE) and best[2] == 0 else metrics("test")
+    survival_held_gate = not survival or (test is not None and survival_selection_quality(test) is not None)
     if not save:
         print(
             json.dumps(
@@ -1105,21 +1201,28 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         )
         return
     ck = torch.load(args.start, map_location="cpu", weights_only=True)
-    ck["model"] = best[1]
+    # A failed auxiliary held gate cannot leave an altered deployable actor.
+    # Retain the original checkpoint exactly and record the attempted epoch.
+    if survival_held_gate:
+        ck["model"] = best[1]
     if direct:
         ck["direct_scoring_contract"] = direct_checkpoint_contract(contract)
     ck["distill"] = {
         **metadata,
         "objective": objective,
         "selection": selection,
-        "selected_baseline": best[2] == 0,
-        "epoch": best[2],
+        "selected_baseline": best[2] == 0 or not survival_held_gate,
+        "epoch": best[2] if survival_held_gate else 0,
         "baseline_validation": base_val,
         "validation": best[3],
         "test": test,
         "not_promoted": True,
         "requires_independent_fresh_gold_eval": True,
     }
+    if survival:
+        ck["distill"].update(ending_ante_weight=SURVIVAL_WEIGHT, attempted_epoch=best[2],
+            ending_ante_held_gate_passed=survival_held_gate,
+            requires_matched_terminal_only_noninferiority=True)
     durable_save(ck, args.out)
     # Partial states have no `model` or config fields and are not loadable as
     # policy checkpoints. Remove resume state only after the final artifact
@@ -1366,6 +1469,8 @@ def main():
     args = p.parse_args()
     if args.objective in UNCERTAINTY_OBJECTIVES:
         args.selection = "grouped"
+    if args.objective == SURVIVAL_OBJECTIVE and (args.direct_scoring or args.action_residual or args.qualified_native):
+        raise ValueError("ending-ante auxiliary uses only exact current clean actor/native evidence")
     if args.run and args.smoke_train:
         raise ValueError("choose training or CPU smoke, not both")
     torch.set_num_threads(2)
@@ -1392,10 +1497,14 @@ def main():
     metadata["audit_only"] = not args.run
     if args.run:
         metadata["training_device"] = args.device
+    if args.objective == SURVIVAL_OBJECTIVE:
+        metadata["ending_ante_auxiliary"] = dict(weight=SURVIVAL_WEIGHT, denominator=8,
+            definition="both losses only, all paired worlds retained; ending ante is ordinal not cleared blinds")
     proof = Provenance(metadata["model"], label_native, metadata["ranker"], args.qualified_native)
     try:
+        options = {"survival": True} if args.objective == SURVIVAL_OBJECTIVE else {}
         roots, pref, ties, controls, status, source_hashes = load(
-            args.sources, proof, not args.run, args.objective in UNCERTAINTY_OBJECTIVES
+            args.sources, proof, not args.run, args.objective in UNCERTAINTY_OBJECTIVES, **options
         )
         if direct:
             receipt = direct_label_receipt(proof)
