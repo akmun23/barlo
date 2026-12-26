@@ -18,7 +18,7 @@ import numpy as np
 import torch
 from computed import load_policy, on_device
 from imitate import cool, gpu
-from label_journal import CLEAN_NATIVE, Journal, encode, sha
+from label_journal import CLEAN_NATIVE, Journal, encode, require_clean_native, sha
 from own_curriculum import CLEAN_ACTOR, clean_games, partition
 from own_terminal_teacher import BASE, Native
 from selfplay_own import add_win_head, forward_dual
@@ -54,7 +54,7 @@ def extract(args, rows):
     tasks = [(i,) for i in range(len(rows))]
     if meta["model"] != CLEAN_ACTOR or meta["native"] != CLEAN_NATIVE:
         raise ValueError("clean critic requires exact b25 actor and corrected wheel")
-    journal = Journal(BASE / "clean_value_features_599cae91.sqlite3", "critic-readout", encode(meta))
+    journal = Journal(BASE / f"clean_value_features_{CLEAN_NATIVE[:8]}.sqlite3", "critic-readout", encode(meta))
     dev = torch.device(args.device)
     model = None
     if dev.type == "cuda":
@@ -155,6 +155,7 @@ def main():
     torch.set_float32_matmul_precision("highest")
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.allow_tf32 = False
+    require_clean_native(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
     rows = examples(args.source, args.roots_per_game)
     x, y, split, head, meta = extract(args, rows)
     tr, va, te = split >= 2, split == 1, split == 0

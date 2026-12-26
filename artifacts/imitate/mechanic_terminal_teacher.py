@@ -35,9 +35,11 @@ from label_journal import (
     CLEAN_STEM,
     CLEAN_STEMS,
     JOURNAL,
+    SELECTED_CLEAN,
     encode,
     journal_path,
     journal_version,
+    require_clean_native,
     run_batched,
     sha,
     signature,
@@ -321,8 +323,8 @@ PREPARED = {
     "scaling_terminal_teacher": (8410, 8411),
     "chance_consumable_teacher": (8420, 8421),
     "last_blind_rescue_teacher": (8430, 8431),
-    CLEAN_STEM: (8480, 8481),
-    CLEAN_OPENING_STEM: (8490, 8491),
+    CLEAN_STEM: SELECTED_CLEAN.main_stages,
+    CLEAN_OPENING_STEM: SELECTED_CLEAN.opening_stages,
 }
 
 
@@ -492,7 +494,10 @@ def clean_episodes(manifest, source, journal):
     """Stream exact exported own roots; compare byte-for-byte to durable payload."""
     generation = json.dumps(manifest["meta"], sort_keys=True)
     groups = set()
-    with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db, gzip.open(source, "rb") as stream:
+    with (
+        contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db,
+        gzip.open(source, "rb") as stream,
+    ):
         records = db.execute("SELECT deck,seed,payload FROM games WHERE run=? ORDER BY seed,deck", (generation,))
         for (deck, seed, payload), line in zip(records, stream, strict=True):
             raw = zlib.decompress(payload)
@@ -502,15 +507,21 @@ def clean_episodes(manifest, source, journal):
             outcome = ep["outcome"]
             lineage = ep["final_script"].splitlines()[0].split()[1]
             if (
-                ep["deck"] != deck or ep["seed"] != seed or not outcome["terminated"]
-                or outcome["truncated"] or lineage in groups
+                ep["deck"] != deck
+                or ep["seed"] != seed
+                or not outcome["terminated"]
+                or outcome["truncated"]
+                or lineage in groups
             ):
                 raise ValueError("clean game identity or termination differs")
             groups.add(lineage)
             for r in ep["roots"]:
                 if (
-                    r["seed"] != seed or r["deck"] != deck or r["outcome"] != outcome
-                    or r["script"].splitlines()[0].split()[1] != lineage or len(r["fingerprint"]) != 2
+                    r["seed"] != seed
+                    or r["deck"] != deck
+                    or r["outcome"] != outcome
+                    or r["script"].splitlines()[0].split()[1] != lineage
+                    or len(r["fingerprint"]) != 2
                 ):
                     raise ValueError("clean public root identity differs")
             yield ep
@@ -548,7 +559,7 @@ def clean_candidates(episodes):
     """Bounded public loss-root pool, round-robin by deck, mode and split."""
     from own_unified_preferences import split
 
-    rng = np.random.default_rng(8480)
+    rng = np.random.default_rng(PREPARED[CLEAN_STEM][0])
     buckets = collections.defaultdict(list)
     counts = collections.Counter()
     weak = {"b_black", "b_painted", "b_plasma", "b_nebula", "b_erratic"}
@@ -556,18 +567,29 @@ def clean_candidates(episodes):
         if ep["outcome"]["won"]:
             continue
         rescue = [
-            r for r in ep["roots"] if r["family"] == "hand" and r["ante"] == ep["outcome"]["ante"]
+            r
+            for r in ep["roots"]
+            if r["family"] == "hand"
+            and r["ante"] == ep["outcome"]["ante"]
             and (ACTIONS[r["action"]].startswith("PLAY") or ACTIONS[r["action"]] == "DISCARD")
         ]
         shops = [
-            r for r in ep["roots"] if 1 <= r["ante"] <= 4 and r["family"] in ("shop", "planet_pack")
-            and any(k in r["opportunities"] for k in ("BUY", "BUY_USE", "OPEN", "USE_CONS", "SELL", "REDEEM", "REROLL", "PICK"))
+            r
+            for r in ep["roots"]
+            if 1 <= r["ante"] <= 4
+            and r["family"] in ("shop", "planet_pack")
+            and any(
+                k in r["opportunities"]
+                for k in ("BUY", "BUY_USE", "OPEN", "USE_CONS", "SELL", "REDEEM", "REROLL", "PICK")
+            )
         ]
         for mode, rows in (("rescue", rescue), ("build", shops)):
             if not rows:
                 continue
-            root = max(rows, key=lambda r: len(r["script"])) if mode == "rescue" else max(
-                rows, key=lambda r: (len(r["opportunities"]), r["ante"] in (2, 3), -len(r["script"]))
+            root = (
+                max(rows, key=lambda r: len(r["script"]))
+                if mode == "rescue"
+                else max(rows, key=lambda r: (len(r["opportunities"]), r["ante"] in (2, 3), -len(r["script"])))
             )
             key = (root["deck"], mode, split(root), root["ante"] in (5, 6))
             counts[key] += 1
@@ -606,10 +628,13 @@ def select_clean_curriculum(possible, limit=96):
         d, part = r["deck"], split(r)
         positive = evidence.get("proxy_positive", evidence.get("probe_delta", 0) > 0)
         return (
-            decks[d] != 0, modes[mode] / 0.5,
-            splits[part] / split_targets[part], decks[d] / (2 if d in weak else 1),
+            decks[d] != 0,
+            modes[mode] / 0.5,
+            splits[part] / split_targets[part],
+            decks[d] / (2 if d in weak else 1),
             mode == "rescue" and r["ante"] not in (5, 6),
-            not positive, r["seed"],
+            not positive,
+            r["seed"],
         )
 
     while bank and len(out) < limit:
@@ -656,7 +681,7 @@ def build_clean_plan(manifest_path):
                 continue
             on, b, c = native.input_rows(native.reset([(i, 0) for i in inds], False))
             for j, i in enumerate(inds):
-                if not native.verify(on[j:j+1], [i])[0]:
+                if not native.verify(on[j : j + 1], [i])[0]:
                     continue
                 mode, root = batch[i]
                 g = visible_game(native, i)
@@ -669,7 +694,7 @@ def build_clean_plan(manifest_path):
                     arms, evidence = result
                 else:
                     facts = shop_visible(g, material=True)
-                    result = shop_nominate(g, root, facts, start+i) if facts else None
+                    result = shop_nominate(g, root, facts, start + i) if facts else None
                     if result is None:
                         continue
                     arms, gain, evidence = result
@@ -680,7 +705,11 @@ def build_clean_plan(manifest_path):
                     checked[mode] += 1
         finally:
             native.close()
-        if len(possible) >= 210 and {e["root"]["deck"] for e in possible} == set(DECKS) and min(checked["rescue"], checked["build"]) >= 55:
+        if (
+            len(possible) >= 210
+            and {e["root"]["deck"] for e in possible} == set(DECKS)
+            and min(checked["rescue"], checked["build"]) >= 55
+        ):
             break
     if not possible:
         raise RuntimeError("no replay-verified material rescue/build alternatives")
@@ -692,13 +721,27 @@ def build_clean_plan(manifest_path):
     finally:
         native.close()
     out, decks, splits, modes = select_clean_curriculum(eligible)
-    if len(out) < 75 or set(decks) != set(DECKS) or min(splits["val"], splits["test"]) < 8 or min(modes["rescue"], modes["build"]) < 20:
+    if (
+        len(out) < 75
+        or set(decks) != set(DECKS)
+        or min(splits["val"], splits["test"]) < 8
+        or min(modes["rescue"], modes["build"]) < 20
+    ):
         raise RuntimeError(f"insufficient independent clean curriculum: {len(out)}, {decks}, {splits}, {modes}")
     plan = {
-        "source_manifest": manifest_path.name, "source_manifest_sha": sha(manifest_path),
-        "source_sha": manifest["source_sha"], "source_path": source.name,
-        "stages": PREPARED[CLEAN_STEM], "model_sha": model_hash, "ranker_sha": ranker_hash, "wheel_sha": native_hash,
-        "roots": out, "candidate_roots": len(candidates), "decks": decks, "splits": splits, "modes": modes,
+        "source_manifest": manifest_path.name,
+        "source_manifest_sha": sha(manifest_path),
+        "source_sha": manifest["source_sha"],
+        "source_path": source.name,
+        "stages": PREPARED[CLEAN_STEM],
+        "model_sha": model_hash,
+        "ranker_sha": ranker_hash,
+        "wheel_sha": native_hash,
+        "roots": out,
+        "candidate_roots": len(candidates),
+        "decks": decks,
+        "splits": splits,
+        "modes": modes,
     }
     path = BASE / f"{CLEAN_STEM}.plan.json"
     if path.exists():
@@ -777,7 +820,11 @@ def prepared_plan(stem, args):
 
 def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
     """Reject incompatible restart and partial/non-prefix batch checkpoints."""
-    journal = (journal_path(name) if any(name.startswith(stem + "-") for stem in CLEAN_STEMS) else JOURNAL) if journal is None else journal
+    journal = (
+        (journal_path(name) if any(name.startswith(stem + "-") for stem in CLEAN_STEMS) else JOURNAL)
+        if journal is None
+        else journal
+    )
     if not journal.exists():
         return
     meta = signature(tasks, native.rows, MODEL, RANKER, "grade", journal_version(version, dev))
@@ -889,7 +936,9 @@ def main():
     p.add_argument(
         "--device", choices=("cuda", "cpu"), default="cuda", help="prepared execution precision: CUDA BF16 or CPU FP32"
     )
-    p.add_argument("--clean-manifest", type=Path, help="prepare corrected terminal curriculum from a completed clean manifest")
+    p.add_argument(
+        "--clean-manifest", type=Path, help="prepare corrected terminal curriculum from a completed clean manifest"
+    )
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
@@ -899,6 +948,7 @@ def main():
     if args.clean_manifest is not None:
         if args.prepared not in CLEAN_STEMS or args.run:
             raise ValueError("clean manifest is for explicit clean plan preparation only; grade separately")
+        require_clean_native(sha(next(Path(sim.__file__).parent.glob("*.so"))))
         if args.prepared == CLEAN_OPENING_STEM:
             from opening_clean_plan import plan
 

@@ -33,12 +33,13 @@ from computed import (
 )
 from fresh_eval import games, sha, summary
 from imitate import cool, gpu
+from label_journal import HISTORICAL_CLEAN, NEXT_CLEAN, SELECTED_CLEAN, require_clean_native
 
 OUT = Path("artifacts/imitate")
-CLEAN_BASELINE_SEED = 79_760_000_000
-CLEAN_HARVEST_SEED = 79_800_000_000
-CLEAN_HARVEST_COHORTS = {CLEAN_HARVEST_SEED: 3600, 79_900_000_000: 1800}
-CLEAN_PAIR_PANELS = {80_200_000_000: "actor-only", 80_210_000_000: "matched-deployment"}
+CLEAN_BASELINE_SEED = SELECTED_CLEAN.baseline_seed
+CLEAN_HARVEST_SEED = SELECTED_CLEAN.harvest_cohorts[0][0]
+CLEAN_HARVEST_COHORTS = dict(SELECTED_CLEAN.harvest_cohorts)
+CLEAN_PAIR_PANELS = dict(SELECTED_CLEAN.pair_panels)
 DIRECT_PAIR_SEED = 80_220_000_000
 DIRECT_BASE_TENSORS = 157
 
@@ -347,13 +348,19 @@ def paired_eval(args):
         raise ValueError("choose one clean baseline or candidate pair contract")
     matched = clean_pair or direct_pair
     corrected = clean or matched
-    reserved = {s for b in (CLEAN_BASELINE_SEED, *CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED) for s in range(b, b + 60)}
+    reserved = (
+        HISTORICAL_CLEAN.reserved_seeds()
+        | NEXT_CLEAN.reserved_seeds()
+        | set(range(DIRECT_PAIR_SEED, DIRECT_PAIR_SEED + 60))
+    )
     if not corrected and {s for _, s in todo} & reserved:
         raise ValueError("predeclared clean held panel requires its explicit clean mode")
     expected = getattr(args, "native_sha", None)
     current = sha(wheel)
     if expected is not None and expected != current:
         raise ValueError("requested native wheel SHA does not match loaded simulator")
+    if clean or clean_pair:
+        require_clean_native(current)
     if clean and (
         not expected
         or args.seed_base != CLEAN_BASELINE_SEED

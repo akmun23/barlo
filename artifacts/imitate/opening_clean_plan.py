@@ -119,7 +119,7 @@ def source_candidates(episodes, excluded):
             mode = "opening-build"
             root = max(rows, key=lambda r: (len(r["opportunities"]), -r["ante"], -len(r["script"])))
         buckets[deck, split(root), outcome["won"]].append((mode, root))
-    rng = np.random.default_rng(8490)
+    rng = np.random.default_rng(mech.PREPARED[CLEAN_OPENING_STEM][0])
     for xs in buckets.values():
         rng.shuffle(xs)
     keys = sorted(buckets)
@@ -199,7 +199,11 @@ def plan(manifest_path):
                 base = macro(root["action"], root["picks"])
                 if mode == "opening-hand":
                     arms = candidate_arms(root, c[2][j], c[3][j], b[2][j], b[3][j], vmap)
-                    q = nominate(g, arms, "CLEAN-OPENING-8490-" + seed_group(root)) if len(arms) >= 2 else None
+                    q = (
+                        nominate(g, arms, f"CLEAN-OPENING-{mech.PREPARED[CLEAN_OPENING_STEM][0]}-" + seed_group(root))
+                        if len(arms) >= 2
+                        else None
+                    )
                     if q is None:
                         continue
                     arms, ev = q
@@ -212,7 +216,11 @@ def plan(manifest_path):
                     )
                 else:
                     facts = shop_visible(g, material=True)
-                    q = shop_nominate(g, root, facts, 849000 + start + i) if facts else None
+                    q = (
+                        shop_nominate(g, root, facts, 100 * mech.PREPARED[CLEAN_OPENING_STEM][0] + start + i)
+                        if facts
+                        else None
+                    )
                     if q is None:
                         continue
                     _, gain, ev = q

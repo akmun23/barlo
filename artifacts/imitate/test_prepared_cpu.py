@@ -331,6 +331,7 @@ def test_clean_manifest_source_and_receiver(tmp_path, monkeypatch):
 def test_clean_prepared_exact_modality_journal(device, tmp_path, monkeypatch):
     import contextlib
 
+    monkeypatch.setattr(journal, "require_clean_native", lambda _: None)
     monkeypatch.setattr(journal, "ROOT", tmp_path)
     old = tmp_path / "historical.sqlite3"
     old.write_bytes(b"do not open")

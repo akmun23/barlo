@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import antezero_sim
@@ -16,18 +17,79 @@ from imitate import gpu
 ROOT = Path("artifacts/imitate")
 JOURNAL = ROOT / "label_journal.sqlite3"
 PAUSE = ROOT / "pause_labeling"
-CLEAN_NATIVE = "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b"
-CLEAN_STEM = "clean_terminal_teacher_599cae91"
+
+
+@dataclass(frozen=True)
+class CleanGeneration:
+    native: str | None
+    qualified: bool
+    harvest_cohorts: tuple[tuple[int, int], ...]
+    baseline_seed: int
+    pair_panels: tuple[tuple[int, str], ...]
+    main_stages: tuple[int, int]
+    opening_stages: tuple[int, int]
+
+    @property
+    def stem(self):
+        if self.native is None:
+            raise ValueError("unqualified clean generation has no native identity")
+        return f"clean_terminal_teacher_{self.native[:8]}"
+
+    @property
+    def journal(self):
+        if self.native is None:
+            raise ValueError("unqualified clean generation has no journal identity")
+        return f"clean_label_journal_{self.native[:8]}.sqlite3"
+
+    def require_native(self, native):
+        if not self.qualified or self.native is None or native != self.native:
+            raise ValueError("clean generation retired or unqualified; no new training/evaluation/labels")
+
+    def reserved_seeds(self):
+        return {s for base, count in self.harvest_cohorts for s in range(base, base + count)} | {
+            s for base in (self.baseline_seed, *(b for b, _ in self.pair_panels)) for s in range(base, base + 60)
+        }
+
+
+# Old corrected-voucher V8 remains readable for provenance audit only.
+# Switch SELECTED_CLEAN to an explicitly qualified replacement after native proof.
+HISTORICAL_CLEAN = CleanGeneration(
+    "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b",
+    False,
+    ((79_800_000_000, 3600), (79_900_000_000, 1800)),
+    79_760_000_000,
+    ((80_200_000_000, "actor-only"), (80_210_000_000, "matched-deployment")),
+    (8480, 8481),
+    (8490, 8491),
+)
+NEXT_CLEAN = CleanGeneration(
+    "027992fe9084288c8cfd7075959a254c55fd12b7ca64761992bd4a200f79acef",
+    False,
+    ((80_240_000_000, 1800),),
+    80_230_000_000,
+    ((80_250_000_000, "actor-only"), (80_260_000_000, "matched-deployment")),
+    (8500, 8501),
+    (8510, 8511),
+)
+SELECTED_CLEAN = HISTORICAL_CLEAN
+CLEAN_NATIVE = SELECTED_CLEAN.native
+CLEAN_STEM = SELECTED_CLEAN.stem
 CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
 CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 
+def require_clean_native(native):
+    SELECTED_CLEAN.require_native(native)
+
+
 def is_clean_stage(name):
-    return name in CLEAN_STEMS or any(name == f"{stem}-{phase}" for stem in CLEAN_STEMS for phase in ("discovery", "confirm"))
+    return name in CLEAN_STEMS or any(
+        name == f"{stem}-{phase}" for stem in CLEAN_STEMS for phase in ("discovery", "confirm")
+    )
 
 
 def journal_path(name):
-    return ROOT / "clean_label_journal_599cae91.sqlite3" if is_clean_stage(name) else JOURNAL
+    return ROOT / SELECTED_CLEAN.journal if is_clean_stage(name) else JOURNAL
 
 
 def pause_path(name):
@@ -137,6 +199,8 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
         or any(p.is_floating_point() and p.dtype != torch.float32 for p in model.parameters())
     ):
         raise ValueError("prepared FP32 requires explicit FP32 actor and highest matmul precision")
+    if clean:
+        require_clean_native(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
     if clean and (
         sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))) != CLEAN_NATIVE
         or torch.get_num_threads() != 2
@@ -162,7 +226,11 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
             with gpu() if cuda else contextlib.nullcontext():
                 model.to(dev).eval()
                 try:
-                    with torch.autocast(torch.device(dev).type, enabled=False) if prepared_fp32 else contextlib.nullcontext():
+                    with (
+                        torch.autocast(torch.device(dev).type, enabled=False)
+                        if prepared_fp32
+                        else contextlib.nullcontext()
+                    ):
                         values = getattr(native, method)(model, dev, batch, *extra)
                 finally:
                     model.to("cpu")

@@ -19,7 +19,7 @@ from antezero_agent.algorithms.optim import build_optimizer
 from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import Buffers, choose, forward, load_policy, on_device
 from imitate import cool, gpu
-from label_journal import CLEAN_NATIVE, sha
+from label_journal import CLEAN_NATIVE, require_clean_native, sha
 from own_curriculum import CLEAN_ACTOR, OwnCurriculum
 from puzzle_rollout_compute import action_logp
 from selfplay import spec_rows
@@ -256,6 +256,7 @@ def clean_preflight(args):
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     source = Path(args.clean_source)
     manifest = source.with_suffix("").with_suffix(".manifest.json")
+    require_clean_native(sha(wheel))
     if sha(args.start) != CLEAN_ACTOR or sha(wheel) != CLEAN_NATIVE:
         raise ValueError("clean self-play requires exact own b25 actor and corrected wheel")
     # Fully consume the validated generator before any training or reservations.

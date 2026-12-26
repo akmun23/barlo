@@ -35,7 +35,17 @@ from computed import (
     load_policy,
 )
 from imitate import cool, gpu
-from label_journal import CLEAN_NATIVE, CLEAN_STEM, CLEAN_STEMS, JOURNAL, encode, journal_path, sha, task_hash
+from label_journal import (
+    CLEAN_NATIVE,
+    CLEAN_STEM,
+    CLEAN_STEMS,
+    JOURNAL,
+    encode,
+    journal_path,
+    require_clean_native,
+    sha,
+    task_hash,
+)
 from mechanic_terminal_teacher import PREPARED, check_plan_collisions, clean_episodes, clean_plan_source, stage_tasks
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
@@ -768,6 +778,8 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
 def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
+    if metadata.get("label_native", metadata.get("native")) == CLEAN_NATIVE:
+        require_clean_native(CLEAN_NATIVE)
     objective = getattr(args, "objective", "relative")
     selection = getattr(args, "selection", "legacy")
     cohort = [split(r) for r in roots]
@@ -1332,6 +1344,8 @@ def main():
         raise ValueError("qualified native values must be full SHA-256 hashes")
     label_native = direct_training_contract(args, metadata)
     direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
+    if label_native == CLEAN_NATIVE and (args.run or args.smoke_train):
+        require_clean_native(label_native)
     if args.sources is None:
         args.sources = [CLEAN_STEM] if label_native == CLEAN_NATIVE else [s for s in STEMS if s not in CLEAN_STEMS]
     metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
