@@ -486,6 +486,8 @@ def v3_catalog(entry):
         if a not in legal:
             raise ValueError("coverage-v3 catalog action outside actor mask")
         lo, hi, bits = legal[a]
+        if (str(a) in root["public_items"] or catalog[a,picks].get("item") == "c_death") and catalog[a,picks].get("item") != root["public_items"].get(str(a)):
+            raise ValueError("coverage-v3 catalog item differs from native public slot")
         if (hi < 0 and picks) or (hi >= 0 and not (lo <= len(picks) <= hi and len(set(picks)) == len(picks) and all(0 <= p < 24 and bits & (1 << p) for p in picks))):
             raise ValueError("coverage-v3 catalog target outside native spec")
     missing = set(legal) - {a for a, _ in catalog}
@@ -498,7 +500,7 @@ def v3_catalog(entry):
                 if a not in {a0 for a0, _ in arms}:
                     raise ValueError("coverage-v3 offered pack slot not nominated")
     for a in arms:
-        if catalog[a].get("item") == "c_death" and a[1] and (a[0], a[1][::-1]) not in arms:
+        if root["public_items"].get(str(a[0])) == "c_death" and a[1] and (a[0], a[1][::-1]) not in arms:
             raise ValueError("coverage-v3 directed Death has no reverse comparison")
     if evidence.get("visible", {}).get("order_scope", evidence.get("order_scope")) == "long-order-incomplete" and not evidence.get("unresolved_order_reason"):
         raise ValueError("coverage-v3 long order coverage must remain explicitly unresolved")
@@ -534,6 +536,8 @@ def v3_root_key(root):
 
 
 def v3_pack_cells(root, action, picks):
+    if root["family"] == "shop":
+        return (("shop-decision", f'{root["ante"]}:{root["shop_in_ante"]}:{ACTIONS[action]}:{len(picks)}'),)
     if not root["family"].endswith("_pack"):
         return ()
     size, initial, remaining = root["pack_shape"]
@@ -546,6 +550,8 @@ def v3_screening(episodes, role, ledger, selected):
     """Every captured source root gets one exact disposition; no aggregate claims."""
     expected, required = {}, set()
     for ep in episodes:
+        if not ep["roots"]:
+            raise ValueError("coverage-v3 empty source episode")
         for root in ep["roots"]:
             key = v3_root_key(root)
             if key in expected:
@@ -716,11 +722,20 @@ def clean_episodes(manifest, source, journal):
     role_groups = collections.Counter()
     v3 = manifest["meta"].get("coverage_version") == 3
     if v3:
-        from harvest_coverage import CoverageV3, coverage_v3_partition, validate_v3_root
+        from harvest_coverage import (
+            BalatroVecEnv,
+            CoverageV3,
+            coverage_v3_partition,
+            mh,
+            v3_replay_episode,
+            validate_v3_root,
+        )
     with (
+        contextlib.ExitStack() as stack,
         contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db,
         gzip.open(source, "rb") as stream,
     ):
+        replay = stack.enter_context(contextlib.closing(BalatroVecEnv(1, threads=1, **{**mh.options(), "record": True}))) if v3 else None
         records = db.execute("SELECT deck,seed,payload FROM games WHERE run=? ORDER BY seed,deck", (generation,))
         for (deck, seed, payload), line in zip(records, stream, strict=True):
             raw = zlib.decompress(payload)
@@ -759,6 +774,8 @@ def clean_episodes(manifest, source, journal):
                     visits.pack_visit(copy)
                     if copy.get("pack_shape") != r.get("pack_shape"):
                         raise ValueError("coverage-v3 pack visit history differs")
+            if v3:
+                v3_replay_episode(replay, ep)
             yield ep
     if len(groups) != manifest["source_groups"] or (v3 and role_groups != manifest["role_groups"]):
         raise ValueError("clean export incomplete or duplicate canonical lineage/role")
@@ -779,7 +796,6 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     if v3:
         if tuple(plan.get("stages", ())) != V3_ROLE_STAGES.get(plan.get("source_role")):
             raise ValueError("coverage-v3 role namespace differs")
-        validate_v3_plan(plan, manifest)
     if tuple(plan.get("stages", ())) == PREPARED[CLEAN_OPENING_STEM]:
         from opening_clean_plan import validate_exclusion
 
@@ -793,7 +809,8 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     if v3:
         requirements = v3_screening(episodes, plan["source_role"], plan["screening"], {v3_root_key(e["root"]) for e in plan["roots"]})
         if plan["pack_requirements"] != sorted(map(list, requirements)):
-            raise ValueError("coverage-v3 reachable pack quota differs from source")
+            raise ValueError("coverage-v3 reachable joint shop/pack quota differs from source")
+        validate_v3_plan(plan, manifest)
         return manifest, source, journal
     for ep in episodes:
         for r in ep["roots"]:
@@ -1131,7 +1148,8 @@ def prepared_generation_guard(stem, version, journal=None):
 def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1, plan=None):
     v3 = plan is not None and plan.get("coverage_version") == 3
     if v3:
-        from harvest_coverage import coverage_v3_legal
+        from harvest_coverage import coverage_v3_legal, v3_capture_native
+        from nebula_loss_shop_teacher import public_build_item
 
         if (args.discovery, args.confirm) != (8, 24):
             raise ValueError("coverage-v3 uses fixed independent 8/24 world panels")
@@ -1163,9 +1181,13 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
             native.public_computed[i] = tuple(z[j].copy() for z in comp)
             if v3:
                 root = rows[i]
-                counts = list(map(int, native.core.actor_zone_counts([int(on[j])])[0]))
+                proof = dict(root)
+                v3_capture_native(proof, native.core, native.buf, int(on[j]))
+                counts = proof["zone_counts"]
                 if (coverage_v3_legal(b[2][j], b[3][j]) != root["legal"] or list(map(int, b[4][j])) != root["hctx"]
-                        or counts != root["zone_counts"]
+                        or counts != root["zone_counts"] or proof["public_context_sha"] != root["public_context_sha"]
+                        or proof["disposition"] != root["disposition"]
+                        or {str(a): item for a, *_ in root["legal"] if (item := public_build_item(b[0][j], a)[0]) is not None} != root["public_items"]
                         or (root["family"].endswith("_pack") and [counts[6], int(b[0][j, 30])] != root["pack_current"])):
                     raise ValueError("coverage-v3 replayed actor mask/spec/HCTX/occupancy differs")
     if v3 and len(actor_check(native, arms)) != sum(map(len, arms.values())):

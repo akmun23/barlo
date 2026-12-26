@@ -196,7 +196,7 @@ def nominate(g, root, ev, i):
 # Dormant broad-build nomination for a separately reserved clean source. The
 # existing approved main/opening plan code above is deliberately unchanged.
 BROAD_BUILD_FAMILIES = frozenset(
-    ("shop", "buffoon_pack", "tarot_pack", "spectral_pack", "standard_pack", "planet_pack")
+    ("cashout", "shop", "buffoon_pack", "tarot_pack", "spectral_pack", "standard_pack", "planet_pack")
 )
 BUILD_ZONES = {
     "BUY": "shop",
@@ -208,8 +208,20 @@ BUILD_ZONES = {
     "OPEN": "boosters",
     "PICK": "pack",
 }
-BUILD_EXITS = {"END_SHOP", "SKIP_PACK"}
+BUILD_EXITS = {"CASH_OUT", "END_SHOP", "SKIP_PACK"}
 BUILD_SCALING = SETS["scaling_play"] | SETS["scaling_discard"] | SETS["scaling_shop"]
+
+
+def public_build_item(obs, action):
+    """Identity from the public flat slot, never a hidden sampled card."""
+    name = ACTIONS[action]
+    verb = family(name)
+    zone = BUILD_ZONES.get(verb)
+    if zone is None:
+        return None, None
+    row = group(obs, zone)[int(name.rsplit("_", 1)[1])]
+    key = INV["center"].get(int(row[1]), "unknown") if row[0] and not row[7] else "unknown"
+    return key, row
 
 
 def build_selections(a, item, mask, spec, vmap):
@@ -238,12 +250,8 @@ def broad_candidates(root, obs, mask, spec, vmap):
         name = ACTIONS[arm[0]]
         verb = family(name)
         zone = BUILD_ZONES.get(verb)
-        key, price = None, None
-        if zone is not None:
-            index = int(name.rsplit("_", 1)[1])
-            row = group(obs, zone)[index]
-            key = INV["center"].get(int(row[1]), "unknown") if row[0] and not row[7] else "unknown"
-            price = float(row[10 if verb.startswith("SELL") else 9]) if key != "unknown" else None
+        key, row = public_build_item(obs, arm[0])
+        price = float(row[10 if verb.startswith("SELL") else 9]) if row is not None and key != "unknown" else None
         if verb == "OPEN" and key and key.startswith("p_"):
             kind = key.split("_")[1]
         elif key in BUILD_SCALING:

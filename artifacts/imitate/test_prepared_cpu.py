@@ -791,6 +791,7 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
         harvest.v3_capture_native({}, object(), (), 0)
     # This fixture tests legacy capture chronology only, not successor eligibility.
     monkeypatch.setattr(harvest, "v3_capture_native", lambda *args: None)
+    monkeypatch.setattr(harvest, "v3_transition_check", lambda *args: None)
 
     class Ranker:
         def act(self, model, dev, obs, sel, mask, spec, hctx, comp, decks):
@@ -852,13 +853,17 @@ def test_coverage_v3_catalog_and_missing_mechanic_gate():
         if coverage_v3_partition(script)["role"] == "build":
             break
     root = dict(script=script, seed=i, deck="b_red", ante=1, family="tarot_pack", fingerprint=[1, 2],
-                action=action, picks=[0, 1], pack_shape=[3, 1, 1], disposition="action-choice", legal=sorted([[action, 2, 2, 3], [skip, 0, -1, 0]]))
+                action=action, picks=[0, 1], pack_shape=[3, 1, 1], disposition="action-choice", public_items={str(action): "c_death"}, legal=sorted([[action, 2, 2, 3], [skip, 0, -1, 0]]))
     arm, reverse, exit_ = [action, [0, 1]], [action, [1, 0]], [skip, []]
     entry = dict(root=root, actions=[arm, reverse, exit_], native_qualified=True,
                  evidence=dict(alternatives=[dict(action=arm, item="c_death"), dict(action=reverse, item="c_death"), dict(action=exit_, item=None)]))
     assert len(v3_catalog(entry)[1]) == 3
     with pytest.raises(ValueError, match="reverse"):
         v3_catalog(dict(entry, actions=[arm, exit_]))
+    for wrong in (None, "c_strength"):
+        bad = dict(entry, evidence=dict(alternatives=[dict(action=arm,item=wrong), dict(action=reverse,item=wrong), dict(action=exit_,item=None)]))
+        with pytest.raises(ValueError, match="native public slot"):
+            v3_catalog(bad)
     with pytest.raises(ValueError, match="offered pack slot"):
         v3_catalog(dict(entry, actions=[arm, reverse]))
     schema = coverage_v3_schema()
@@ -963,6 +968,7 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
             count = sum(ACTIONS[a].startswith("PICK_") for a, *_ in root["legal"])
             root["pack_current"] = [count, int(buf[0][lane, 30])]
     monkeypatch.setattr(harvest, "v3_capture_native", fixture_evidence)
+    monkeypatch.setattr(harvest, "v3_transition_check", lambda *args: None)
     monkeypatch.setattr(harvest, "validate_v3_evidence", lambda root: None)
 
     class Ranker:
@@ -1002,6 +1008,15 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
     manifest_path.write_text(journal.encode(manifest))
     verified = teacher.clean_manifest(manifest_path, model_sha, ranker_sha, native, allow_v3=True)
     assert list(teacher.clean_episodes(*verified)) == [ep]
+    # Native no-model replay reconstructs all required roots, so a deleted
+    # initial pack decision or an empty source ledger cannot remove quotas.
+    replay = harvest.BalatroVecEnv(1, threads=1, **{**harvest.mh.options(), "record": True})
+    try:
+        for forged in (dict(ep, roots=[]), dict(ep, roots=[q for q in ep["roots"] if q["family"] != "buffoon_pack"]), dict(ep, decision_trace=ep["decision_trace"][:-1])):
+            with pytest.raises(ValueError, match="coverage-v3"):
+                harvest.v3_replay_episode(replay, forged)
+    finally:
+        replay.close()
     with pytest.raises(ValueError, match="dedicated role"):
         teacher.clean_manifest(manifest_path, model_sha, ranker_sha, native)
     # Use outcome-independent broad source roots, exact native public replay,
@@ -1039,6 +1054,10 @@ def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch
     # Fixture-only subset of real quota contract. No production switch and no
     # relaxing the independently seeded 8+24 common-world terminal requirement.
     monkeypatch.setattr(teacher, "v3_requirements", lambda role: [(ep["split"], "phase", "buffoon_pack")])
+    all_cells = teacher.v3_pack_cells
+    monkeypatch.setattr(teacher, "v3_pack_cells", lambda root, a, picks: () if root["family"] == "shop" else all_cells(root, a, picks))
+    plan["pack_requirements"] = sorted(map(list, teacher.v3_screening([ep], "build", screening, selected)))
+    path.write_text(journal.encode(plan))
     teacher.clean_plan_source(plan, model_sha, ranker_sha, native)
     arms = [trainer.macro(*a) for a in plan["roots"][0]["actions"]]
     row = plan["roots"][0]["root"]
@@ -1107,3 +1126,21 @@ def test_v3_ledger_disposition_and_pack_shape():
         teacher.v3_screening([ep], "build", {}, {key})
     with pytest.raises(ValueError, match="screening differs"):
         teacher.v3_screening([ep], "build", {key:"deterministic-action"}, set())
+
+
+def test_v3_joint_shop_pack_quota_from_reachable_source():
+    action = teacher.ACTIONS.index("BUY_0")
+    pick = teacher.ACTIONS.index("PICK_0")
+    root = dict(script="seed X deck b_red stake 8\n", deck="b_red", seed=1, ante=1, family="shop", fingerprint=[1, 2],
+                action=action, picks=[], legal=[[action,0,-1,0]], disposition="action-choice", shop_visit=1, shop_in_ante=1)
+    late = dict(root, fingerprint=[2,2], shop_visit=2, shop_in_ante=2)
+    first_pack = dict(root, fingerprint=[3,2], family="tarot_pack", pack_shape=[5,2,2], action=pick, legal=[[pick,2,2,3]], picks=[0,1])
+    last_pack = dict(first_pack, fingerprint=[4,2], pack_shape=[5,2,1])
+    roots = [root,late,first_pack,last_pack]
+    ledger = {teacher.v3_root_key(q): "quota-not-selected" for q in roots}
+    ep = dict(role="build", split="train", roots=roots)
+    assert teacher.v3_screening([ep], "build", ledger, set()) == {
+        ("train", "shop-decision", "1:1:BUY_0:0"), ("train", "shop-decision", "1:2:BUY_0:0"),
+        ("train", "pack-decision", "tarot_pack:5:2:2:PICK_0:2"), ("train", "pack-decision", "tarot_pack:5:2:1:PICK_0:2")}
+    with pytest.raises(ValueError, match="screening differs"):
+        teacher.v3_screening([ep], "build", {k:v for k,v in ledger.items() if k != teacher.v3_root_key(first_pack)}, set())

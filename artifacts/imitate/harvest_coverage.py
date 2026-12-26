@@ -92,7 +92,7 @@ def require_v3_actor_contract():
 
 def coverage_v3_schema():
     limits = getattr(antezero_sim, "balatro_selection_limits", lambda: None)()
-    return hashlib.sha256(json.dumps(["source-ledger-v3", ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
+    return hashlib.sha256(json.dumps(["complete-native-trace-ledger-v3", ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
 
 
 def coverage_v3_legal(mask, spec):
@@ -136,6 +136,12 @@ def v3_capture_evidence(root, hctx, counts, pack_remaining):
 def v3_capture_native(root, core, buf, lane):
     if not hasattr(core, "actor_zone_counts"):
         raise ValueError("coverage-v3 native occupancy contract absent")
+    from successor_actor import public_contexts, require_clean_context, require_public_core
+
+    require_public_core(core)
+    context = public_contexts(core, [lane])
+    require_clean_context(context, [lane])
+    root["public_context_sha"] = hashlib.sha256(context.tobytes()).hexdigest()
     v3_capture_evidence(root, buf[4][lane], core.actor_zone_counts([lane])[0], buf[0][lane, 30])
 
 
@@ -179,6 +185,13 @@ class CoverageV3:
         self.first_last = {}
         self.material = []
         self.pack_start = None
+        self.trace = []
+        self.legacy = []
+        self.tags = set()
+        self.shop_active = False
+        self.shop_serial = 0
+        self.shop_ordinals = {}
+        self.shops_by_ante = collections.Counter()
 
     @staticmethod
     def relevant(family, action):
@@ -213,6 +226,45 @@ class CoverageV3:
         else:
             self.material.append(root)
 
+    def capture(self, core, buf, lane, deck, seed, action, picks):
+        """Record actual macro sequence, derive required roots from native state."""
+        phase = int(np.argmax(buf[0][lane, :10]))
+        if phase >= len(PHASES):
+            raise ValueError("coverage-v3 unknown actor phase")
+        family = PHASES[phase]
+        ante = min(8, max(1, int(buf[0][lane, 10])))
+        picks = list(map(int, picks))
+        self.trace.append([int(action), picks])
+        potential = {(ante, family, int(q)) for q in np.flatnonzero((buf[2][lane] @ FAMILY_MASK.T) > 0)}
+        new = potential - self.tags
+        self.tags.update(new)
+        fingerprint = core.policy_fingerprints(np.asarray([lane], np.int64), *buf)[0]
+        root = dict(deck=deck, seed=seed, ante=ante, family=family,
+                    opportunities=[FAMILIES[q] for _, _, q in sorted(new or potential)],
+                    script=core.recorded_scripts([lane])[0], fingerprint=list(map(int, fingerprint)),
+                    action=int(action), picks=picks, decision_index=len(self.trace)-1,
+                    legal=coverage_v3_legal(buf[2][lane], buf[3][lane]))
+        from nebula_loss_shop_teacher import public_build_item
+
+        # Native phase transitions, including auto CashOut, determine visits;
+        # returning from a pack does not start a new shop.
+        if family in ("blind", "hand", "cashout"):
+            self.shop_active = False
+        elif family == "shop":
+            if not self.shop_active:
+                self.shop_serial += 1
+                self.shop_active = True
+            key = ante, self.shop_serial
+            if key not in self.shop_ordinals:
+                self.shops_by_ante[ante] += 1
+                self.shop_ordinals[key] = self.shops_by_ante[ante]
+            root["shop_in_ante"] = self.shop_ordinals[key]
+        root["public_items"] = {str(a): item for a, *_ in root["legal"] if (item := public_build_item(buf[0][lane], a)[0]) is not None}
+        v3_capture_native(root, core, buf, lane)
+        if new:
+            self.legacy.append(root)
+        self.add(root)
+
     def finish(self, legacy):
         # One first/last hand decision per actual blind, all distinct material
         # shop/pack decisions, and the original first-opportunity coverage.
@@ -220,9 +272,52 @@ class CoverageV3:
         for r in [*legacy, *(r for pair in self.first_last.values() for r in pair), *self.material]:
             if "blind_ordinal" not in r:
                 self.annotate(r)
-            key = (r["script"], tuple(r["fingerprint"]), r["action"], tuple(r["picks"]))
+            key = (r["script"], tuple(r["fingerprint"]), r["action"], tuple(r["picks"]), r.get("decision_index"))
             unique[key] = r
-        return sorted(unique.values(), key=lambda r: len(r["script"]))
+        return sorted(unique.values(), key=lambda r: r.get("decision_index", len(r["script"])))
+
+
+def v3_transition_check(info, active):
+    if "capacity_overflow" not in info or np.asarray(info["capacity_overflow"]).shape != active.shape:
+        raise ValueError("coverage-v3 native overflow contract absent")
+    if np.asarray(info["capacity_overflow"])[active.astype(bool)].any():
+        raise ValueError("coverage-v3 public capacity overflow; generation invalid, not a loss")
+
+
+def v3_replay_episode(env, episode):
+    """Independently replay every actual macro, reconstruct all required roots.
+
+    No policy/model execution and no inference from raw script internal moves.
+    Exact native transition logging includes automatic phase advances.
+    """
+    trace = episode.get("decision_trace", [])
+    if not trace or not episode.get("roots"):
+        raise ValueError("coverage-v3 empty episode or missing complete actor trace")
+    core = env._core
+    buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+    active = np.ones(1, np.uint8)
+    env.set_deck(0, episode["deck"], 8)
+    core.reset_active(np.asarray([episode["seed"]], np.uint64), active, *buf)
+    capture = CoverageV3()
+    for i, (action, ordered) in enumerate(trace):
+        if type(action) is not int or not isinstance(ordered, list) or any(type(p) is not int for p in ordered) or not 0 <= action < len(ACTIONS) or not buf[2][0, action] or len(ordered) > env._cards.shape[1]:
+            raise ValueError("coverage-v3 invalid actor trace macro")
+        picks = np.full_like(env._cards, -1)
+        picks[0, :len(ordered)] = ordered
+        capture.capture(core, buf, 0, episode["deck"], episode["seed"], action, ordered)
+        info = core.step_active(np.asarray([action], np.int32), picks, active, *buf)
+        v3_transition_check(info, active)
+        if int(info["steps"][0]) != i + 1:
+            raise ValueError("coverage-v3 native actor step count differs")
+        terminal = bool(info["terminated"][0])
+        if info["illegal"][0] or info["truncated"][0] or terminal != (i == len(trace)-1):
+            raise ValueError("coverage-v3 actor trace illegal, overflow, or early/missing termination")
+    outcome = dict(won=bool(info["won"][0]), ante=int(info["ante"][0]), terminated=terminal, truncated=False)
+    roots = capture.finish(capture.legacy)
+    for root in roots:
+        root["outcome"] = outcome
+    if len(trace) != episode.get("native_steps") or outcome != episode["outcome"] or core.recorded_scripts([0])[0] != episode["final_script"] or roots != episode["roots"]:
+        raise ValueError("coverage-v3 native replay differs: omitted decision root/visit or changed trajectory")
 
 
 def recovery_requests(episode, *, fatal=True, build=False):
@@ -488,12 +583,16 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                     decks = [DECKS.index(todo[game[i]][0]) for i in on]
                     a, p = ranker.act(model, dev, *b, comp, decks)
                     act = np.full(n, -1, np.int32)
-                    picks = np.full((n, 5), -1, np.int32)
+                    picks = np.full_like(env._cards, -1)
                     act[on] = a
                     picks[on] = p
                     avail = (b[2] @ FAMILY_MASK.T) > 0
                     selected = {}
                     for j, i in enumerate(on):
+                        if v3:
+                            deck, seed = todo[game[i]]
+                            extra_roots[i].capture(core, buf, i, deck, seed, act[i], picks[i][picks[i] >= 0])
+                            continue
                         phase = int(np.argmax(b[0][j, :10]))
                         if phase >= len(PHASES):
                             continue
@@ -503,23 +602,20 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                         # whether or not the current policy chooses it, per ante.
                         potential = {(ante, family, int(q)) for q in np.flatnonzero(avail[j])}
                         new = potential - tags[i]
-                        extra = v3 and CoverageV3.relevant(family, int(act[i]))
-                        if not new and not extra:
+                        if not new:
                             continue
                         tags[i].update(new)
                         selected[int(i)] = (
                             ante,
                             family,
-                            [FAMILIES[q] for _, _, q in sorted(new or potential)],
-                            bool(new),
-                            extra,
+                            [FAMILIES[q] for _, _, q in sorted(new)],
                         )
                     if selected:
                         idx = list(selected)
                         scripts = core.recorded_scripts(idx)
                         fps = core.policy_fingerprints(np.asarray(idx, np.int64), *buf)
                         for i, s, fp in zip(idx, scripts, fps, strict=True):
-                            ante, family, opportunities, novel, extra = selected[i]
+                            ante, family, opportunities = selected[i]
                             deck, seed = todo[game[i]]
                             root = dict(
                                 deck=deck,
@@ -532,14 +628,12 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                                 action=int(act[i]),
                                 picks=[int(c) for c in picks[i] if c >= 0],
                             )
-                            if v3:
-                                root["legal"] = coverage_v3_legal(buf[2][i], buf[3][i])
-                                v3_capture_native(root, core, buf, i)
-                            if novel:
-                                roots[i].append(root)
-                            if extra:
-                                extra_roots[i].add(root)
+                            roots[i].append(root)
                     info = core.step_active(act, picks, live, *buf)
+                    if v3:
+                        v3_transition_check(info, live)
+                        if any(int(info["steps"][i]) != len(extra_roots[i].trace) for i in on):
+                            raise ValueError("coverage-v3 native actor step count differs")
                     if info["illegal"][on].any():
                         raise RuntimeError("illegal native decision")
                     over = on[(info["terminated"] | info["truncated"])[on].astype(bool)]
@@ -557,12 +651,12 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda"):
                             if clean and (not outcome["terminated"] or outcome["truncated"]):
                                 raise RuntimeError("unresolved game in clean harvest")
                             if v3:
-                                roots[i] = extra_roots[i].finish(roots[i])
+                                roots[i] = extra_roots[i].finish(extra_roots[i].legacy)
                             for r in roots[i]:
                                 r["outcome"] = outcome
                             payload = dict(deck=deck, seed=seed, outcome=outcome, final_script=s, roots=roots[i])
                             if v3:
-                                payload.update(coverage_v3_partition(s))
+                                payload.update(coverage_v3_partition(s), decision_trace=extra_roots[i].trace, native_steps=int(info["steps"][i]))
                             batch.append((group, deck, seed, zlib.compress(json.dumps(payload).encode(), 3)))
                             completed += 1
                         # One transaction over completed games; never replay completed games after interrupt.
