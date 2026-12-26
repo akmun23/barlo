@@ -768,8 +768,9 @@ def latent_utilities(pref, survival=False):
 
 
 SURVIVAL_OBJECTIVE = "uncertainty-survival"
+GREEDY_OBJECTIVE = "uncertainty-greedy"
 SURVIVAL_WEIGHT = 0.1
-UNCERTAINTY_OBJECTIVES = ("uncertainty", "uncertainty-relative", SURVIVAL_OBJECTIVE)
+UNCERTAINTY_OBJECTIVES = ("uncertainty", "uncertainty-relative", SURVIVAL_OBJECTIVE, GREEDY_OBJECTIVE)
 
 
 def relative_utility_loss(logits, reference, utility):
@@ -812,6 +813,9 @@ def covered_macro_flip(arms, reference, candidate, utility, covariance):
     Call with actual full actor greedy action+ordered picks. Uncovered choices
     have no counterfactual estimate; report unknown instead of scoring zero.
     """
+    if reference == candidate:
+        # Identity requires no counterfactual, even if neither arm was graded.
+        return dict(changed=False, gain=0.0, sd=0.0)
     if reference not in arms or candidate not in arms:
         return None
     a, b = arms.index(reference), arms.index(candidate)
@@ -832,6 +836,68 @@ def bounded_near_tie_loss(margin, reference, signed_utility):
     shift = (margin - reference).clamp(-bound, bound)
     eligible = reference.abs() <= bound
     return -(signed_utility * shift * eligible).mean()
+
+
+def root_terminal_advantage(logits, reference, utility):
+    """One root vote regardless of variable candidate count; all signed edges."""
+    a, b = torch.triu_indices(len(logits), len(logits), 1, device=logits.device)
+    u = torch.as_tensor(utility, dtype=logits.dtype, device=logits.device)
+    return bounded_near_tie_loss(logits[b] - logits[a], reference[b] - reference[a], u[b] - u[a])
+
+
+@torch.no_grad()
+def actual_greedy_macros(model, device, data, ids):
+    """The real actor's sequential greedy action and ordered picks, not a slate argmax."""
+    from computed import greedy
+
+    out = {}
+    for start in range(0, len(ids), 64):
+        q = ids[start : start + 64]
+        x = data[0][q]
+        if not 0 < model.n_sel < x.shape[1]:
+            raise ValueError("unknown exact actor input split")
+        a, picks = greedy([model], device, x[:, :-model.n_sel], x[:, -model.n_sel:],
+                          *(v[q] for v in data[1:4]), [v[q] for v in data[4:]])
+        out.update((int(i), macro(k, p[p >= 0])) for i, k, p in zip(q, a, picks, strict=True))
+    return out
+
+
+def greedy_evidence(roots, latent, controls, reference, candidate):
+    """Fixed root groups, unchanged identities and explicit unknown counterfactuals.
+
+    Never drop a changed uncovered root from the denominator or call it zero.
+    Winning controls retain their exact recorded macro probability (KL reported
+    separately) and all actual incumbent greedy decisions.
+    """
+    groups = collections.defaultdict(list)
+    uncovered = changes = unknown_base = control_changes = recorded_matches = lost_recorded = 0
+    for i, arms, utility, covariance in latent:
+        a, b = reference[i], candidate[i]
+        unknown_base += a not in arms
+        effect = covered_macro_flip(arms, a, b, utility, covariance)
+        if effect is None:
+            uncovered += 1
+            continue
+        changes += effect["changed"]
+        groups[seed_group(roots[i])].append((effect["gain"], effect["sd"]))
+    for i, recorded in controls:
+        a, b = reference[i], candidate[i]
+        control_changes += a != b
+        recorded_matches += a == recorded
+        lost_recorded += a == recorded and b != recorded
+    gain, lcb = uncertainty_gain(groups) if not uncovered else (None, None)
+    return dict(actual_greedy_gain=gain, actual_greedy_gain_lcb=lcb, actual_greedy_changes=changes,
+                uncovered_greedy_changes=uncovered, uncovered_baseline_roots=unknown_base,
+                control_greedy_changes=control_changes, control_recorded_matches=recorded_matches,
+                control_recorded_lost=lost_recorded)
+
+
+def greedy_selection_quality(metrics):
+    if (metrics["uncovered_greedy_changes"] or metrics["control_greedy_changes"]
+        or not metrics["actual_greedy_changes"] or metrics["actual_greedy_gain_lcb"] is None):
+        return None
+    q = metrics["actual_greedy_gain_lcb"] - max(v["kl"] for v in metrics["control_families"].values())
+    return q if math.isfinite(q) and q > 0 else None
 
 
 def control_kl(current, reference):
@@ -919,8 +985,9 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
 
     uncertain = objective in UNCERTAINTY_OBJECTIVES
     survival = objective == SURVIVAL_OBJECTIVE
-    if survival and metadata.get("native") != CLEAN_NATIVE:
-        raise ValueError("ending-ante auxiliary requires exact current clean native")
+    greedy_mode = objective == GREEDY_OBJECTIVE
+    if (survival or greedy_mode) and metadata.get("native") != CLEAN_NATIVE:
+        raise ValueError("new terminal objective requires exact current clean native")
     if uncertain and (selection != "grouped" or ties):
         raise ValueError("uncertainty uses grouped selection and all signed pairs, no tie anchors")
     rp = reference(pref, diff) if not uncertain else None
@@ -1005,6 +1072,20 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     if direct and {name for name, q in model.named_parameters() if q.requires_grad} != set(expected):
         raise ValueError("direct-feature training must freeze the entire original actor")
     opt = torch.optim.AdamW([q for q in model.parameters() if q.requires_grad], lr=args.lr, weight_decay=0.01)
+    greedy_ref = {}
+
+    def greedy_rows(part):
+        lr = [r for r in latent if cohort[r[0]] == part]
+        cr = [r for r in controls if cohort[r[0]] == part]
+        ids = np.asarray(sorted({r[0] for r in lr + cr}), int)
+        return lr, cr, ids
+
+    def greedy_snapshot(part):
+        _, _, ids = greedy_rows(part)
+        return actual_greedy_macros(model, device, data, ids)
+
+    if greedy_mode:
+        greedy_ref["val"] = greedy_snapshot("val")
 
     def metrics(part):
         if uncertain:
@@ -1051,6 +1132,10 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 control_kl=retention,
                 control_families={k: dict(n=len(v), kl=float(np.mean(v))) for k, v in family_kl.items()},
             )
+            if greedy_mode:
+                lr, cr, ids = greedy_rows(part)
+                actual = actual_greedy_macros(model, device, data, ids)
+                result.update(greedy_evidence(roots, lr, cr, greedy_ref[part], actual))
             if survival:
                 am, al = uncertainty_gain(progress_groups)
                 # Display normalized ordinal effect separately from win probability.
@@ -1122,7 +1207,8 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
 
     # Zero change is the safe alternative. Nothing must be fitted solely
     # because the optimizer ran; negative validation utility cannot beat it.
-    best = (0.0, actor_state(), 0, base_val) if selection == "grouped" else None
+    baseline_actor = actor_state() if selection == "grouped" else None
+    best = (0.0, baseline_actor, 0, base_val) if selection == "grouped" else None
     first_epoch = 0
     resume_path = args.out.with_suffix(args.out.suffix + ".resume") if save else None
     identity = training_identity(data, roots, pref, ties, controls, args, metadata, device) if save else None
@@ -1157,7 +1243,8 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 # no individual uncertain pair is an equality constraint.
                 loss = torch.stack(
                     [
-                        survival_utility_loss(z, ref[j], latent[j][2], progress[latent[j][0]][2])
+                        root_terminal_advantage(z, ref[j], latent[j][2]) if greedy_mode
+                        else survival_utility_loss(z, ref[j], latent[j][2], progress[latent[j][0]][2])
                         if survival else relative_utility_loss(z, ref[j], latent[j][2])
                         if objective == "uncertainty-relative" else -(targets[j] * z.log_softmax(0)).sum()
                         for j, z in zip(q, root_logits(q), strict=True)
@@ -1176,7 +1263,9 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             opt.step()
         val = metrics("val")
-        if survival:
+        if greedy_mode:
+            quality = greedy_selection_quality(val)
+        elif survival:
             quality = survival_selection_quality(val)
         elif uncertain:
             quality = val["gain_lcb"] - max(v["kl"] for v in val["control_families"].values())
@@ -1209,11 +1298,19 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             )
     # Test was never inspected during epoch selection.
     current = model.state_dict()
+    if greedy_mode and best[2] > 0:
+        # Do not evaluate test greedy behavior until validation froze the epoch.
+        for k, v in baseline_actor.items():
+            current[k] = v.to(device)
+        model.load_state_dict(current)
+        greedy_ref["test"] = greedy_snapshot("test")
     for k, v in best[1].items():
         current[k] = v.to(device)
     model.load_state_dict(current)
-    test = None if objective in ("uncertainty-relative", SURVIVAL_OBJECTIVE) and best[2] == 0 else metrics("test")
+    test = None if objective in ("uncertainty-relative", SURVIVAL_OBJECTIVE, GREEDY_OBJECTIVE) and best[2] == 0 else metrics("test")
     survival_held_gate = not survival or (test is not None and survival_selection_quality(test) is not None)
+    greedy_held_gate = not greedy_mode or (test is not None and greedy_selection_quality(test) is not None)
+    held_gate = survival_held_gate and greedy_held_gate
     if not save:
         print(
             json.dumps(
@@ -1231,7 +1328,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     ck = torch.load(args.start, map_location="cpu", weights_only=True)
     # A failed auxiliary held gate cannot leave an altered deployable actor.
     # Retain the original checkpoint exactly and record the attempted epoch.
-    if survival_held_gate:
+    if held_gate:
         ck["model"] = best[1]
     if direct:
         ck["direct_scoring_contract"] = direct_checkpoint_contract(contract)
@@ -1239,14 +1336,17 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         **metadata,
         "objective": objective,
         "selection": selection,
-        "selected_baseline": best[2] == 0 or not survival_held_gate,
-        "epoch": best[2] if survival_held_gate else 0,
+        "selected_baseline": best[2] == 0 or not held_gate,
+        "epoch": best[2] if held_gate else 0,
         "baseline_validation": base_val,
         "validation": best[3],
         "test": test,
         "not_promoted": True,
         "requires_independent_fresh_gold_eval": True,
     }
+    if greedy_mode:
+        ck["distill"].update(actual_greedy_held_gate_passed=greedy_held_gate, attempted_epoch=best[2],
+            greedy_scope="full sequential actor only; matched ranker deployment requires independent evaluation")
     if survival:
         ck["distill"].update(ending_ante_weight=SURVIVAL_WEIGHT, attempted_epoch=best[2],
             ending_ante_held_gate_passed=survival_held_gate,
@@ -1497,8 +1597,10 @@ def main():
     args = p.parse_args()
     if args.objective in UNCERTAINTY_OBJECTIVES:
         args.selection = "grouped"
-    if args.objective == SURVIVAL_OBJECTIVE and (args.direct_scoring or args.action_residual or args.qualified_native):
-        raise ValueError("ending-ante auxiliary uses only exact current clean actor/native evidence")
+    if args.objective in (SURVIVAL_OBJECTIVE, GREEDY_OBJECTIVE) and (
+        args.direct_scoring or args.action_residual or args.qualified_native
+    ):
+        raise ValueError("new terminal objective uses only exact current clean actor/native evidence")
     if args.run and args.smoke_train:
         raise ValueError("choose training or CPU smoke, not both")
     torch.set_num_threads(2)

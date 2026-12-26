@@ -221,3 +221,113 @@ def test_actual_macro_flip_is_not_softmax_movement_and_near_tie_controls():
     winner = torch.tensor([-0.2])
     assert trainer.control_kl(winner, winner).item() == 0
     assert trainer.control_kl(winner - 1, winner).item() > 0
+
+
+def test_actual_greedy_evidence_includes_unchanged_and_rejects_unknown_changes():
+    arms = [(0, (0, 1)), (0, (1, 0))]
+    roots = [dict(script=f"seed G{i}", seed=i) for i in range(4)]
+    latent = [(i, arms, np.array([-.2, .2]), np.eye(2) * .001) for i in range(3)]
+    unknown = (0, (2,))
+    ref = {0: arms[0], 1: arms[0], 2: unknown, 3: arms[0]}
+    cur = {0: arms[1], 1: arms[0], 2: unknown, 3: arms[0]}
+    m = trainer.greedy_evidence(roots, latent, [(3, arms[0])], ref, cur)
+    assert m["actual_greedy_gain"] == pytest.approx(.4 / 3)
+    assert m["actual_greedy_changes"] == 1 and m["uncovered_baseline_roots"] == 1
+    assert m["control_recorded_matches"] == 1 and m["control_recorded_lost"] == 0
+    m = trainer.greedy_evidence(roots, latent, [(3, arms[0])], ref, dict(cur) | {2: arms[1]})
+    assert m["actual_greedy_gain"] is None and m["uncovered_greedy_changes"] == 1
+    assert trainer.greedy_selection_quality(m | {"control_families": {"hand": {"kl": 0.}}}) is None
+    m = trainer.greedy_evidence(roots, latent, [(3, arms[0])], ref, dict(cur) | {3: arms[1]})
+    assert m["control_recorded_lost"] == 1 and m["control_greedy_changes"] == 1
+    assert trainer.greedy_selection_quality(m | {"control_families": {"hand": {"kl": 0.}}}) is None
+
+
+def test_actual_greedy_macro_adapter_preserves_pointer_order(monkeypatch):
+    import computed
+
+    model = SimpleNamespace(n_sel=1)
+    data = [np.zeros((2, 3), np.float32), *[np.zeros((2, 1), np.int32) for _ in range(7)]]
+    def greedy(models, device, obs, sel, mask, spec, hctx, comp):
+        assert models == [model] and obs.shape == (2, 2) and sel.shape == (2, 1) and len(comp) == 4
+        return np.array([0, 0]), np.array([[1, 0, -1, -1, -1], [0, 1, -1, -1, -1]])
+    monkeypatch.setattr(computed, "greedy", greedy)
+    assert trainer.actual_greedy_macros(model, torch.device("cpu"), data, np.array([1, 0])) == {
+        1: (0, (1, 0)), 0: (0, (0, 1)),
+    }
+
+
+def test_greedy_terminal_candidate_synthetic_flip_and_held_veto(tmp_path, monkeypatch):
+    macros = [(0, (0, 1)), (0, (1, 0)), (0, (2,))]
+    class Actor(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.glob_head = torch.nn.Linear(2, 3, bias=False)
+            with torch.no_grad():
+                self.glob_head.weight.copy_(torch.tensor([[.02, 3.], [0., -3.], [-.2, -3.]]))
+
+    def logits(m, data, ids):
+        return m.glob_head(torch.from_numpy(data[0][ids])).log_softmax(1)
+
+    def logps(m, device, data, ids, arms):
+        return logits(m, data, ids).gather(1, torch.tensor([macros.index(a) for a in arms])[:, None]).squeeze(1)
+
+    def greedy(m, device, data, ids):
+        return {int(i): macros[int(j)] for i, j in zip(ids, logits(m, data, ids).argmax(1), strict=True)}
+
+    monkeypatch.setattr(trainer, "logps", logps)
+    monkeypatch.setattr(trainer, "actual_greedy_macros", greedy)
+    monkeypatch.setattr(trainer, "require_clean_native", lambda native: None)
+    bypart = {p: [] for p in ("train", "val", "test")}
+    for i in range(500):
+        r = dict(deck="b_red", seed=i, script=f"seed GF{i}", fingerprint=[i, i+1], ante=3)
+        bypart[trainer.split(r)].append(r)
+    roots, prefs, controls, x = [], [], [], []
+    for part in bypart:
+        count = 8 if part == "train" else 4
+        for k, r in enumerate(bypart[part][:count]):
+            i = len(roots)
+            prefs.append((i, macros[0], macros[1], 1., "source", "verified", 24, 0, 24))
+            if k % 2:
+                prefs.extend([(i, macros[0], macros[2], 0., "source", "verified", 2, 0, 24),
+                              (i, macros[1], macros[2], 0., "source", "verified", 0, 22, 24)])
+            roots.append(r)
+            x.append([1., 0.])
+        for r in bypart[part][count:2*count]:
+            controls.append((len(roots), macros[0]))
+            roots.append(r)
+            x.append([0., 1.])
+    data = [np.array(x, np.float32)]
+    start = tmp_path / "start.pt"
+    torch.save(dict(model=Actor().state_dict(), config={}), start)
+    args = SimpleNamespace(epochs=3, lr=.1, start=start, out=tmp_path / "greedy.pt",
+                           objective=trainer.GREEDY_OBJECTIVE, selection="grouped")
+    meta = {"native": trainer.CLEAN_NATIVE}
+    trainer.train(Actor().eval(), data, roots, prefs, [], controls, args, meta, torch.device("cpu"))
+    good = torch.load(args.out, weights_only=True)
+    assert good["distill"]["actual_greedy_held_gate_passed"] and good["distill"]["epoch"] > 0
+    assert good["distill"]["validation"]["actual_greedy_changes"] == 4
+    assert good["distill"]["validation"]["control_greedy_changes"] == 0
+    # A resumed fit rebuilds frozen greedy references from the original actor.
+    args.out = tmp_path / "greedy_resume.pt"
+    save = trainer.durable_save
+    def interrupt(value, path):
+        save(value, path)
+        if value.get("completed_epochs") == 1:
+            raise InterruptedError
+    monkeypatch.setattr(trainer, "durable_save", interrupt)
+    with pytest.raises(InterruptedError):
+        trainer.train(Actor().eval(), data, roots, prefs, [], controls, args, meta, torch.device("cpu"))
+    monkeypatch.setattr(trainer, "durable_save", save)
+    trainer.train(Actor().eval(), data, roots, prefs, [], controls, args, meta, torch.device("cpu"))
+    resumed = torch.load(args.out, weights_only=True)
+    assert resumed["distill"] == good["distill"]
+    assert all(torch.equal(v, resumed["model"][k]) for k, v in good["model"].items())
+    # Held loss reversal never affects selected epoch; it can only veto it.
+    changed = [(*r[:6], r[7], r[6], r[8]) if trainer.split(roots[r[0]]) == "test" else r for r in prefs]
+    args.out = tmp_path / "veto.pt"
+    trainer.train(Actor().eval(), data, roots, changed, [], controls, args, meta, torch.device("cpu"))
+    veto = torch.load(args.out, weights_only=True)
+    assert veto["distill"]["attempted_epoch"] == good["distill"]["attempted_epoch"]
+    assert veto["distill"]["validation"] == good["distill"]["validation"]
+    assert not veto["distill"]["actual_greedy_held_gate_passed"] and veto["distill"]["selected_baseline"]
+    assert all(torch.equal(v, veto["model"][k]) for k, v in Actor().state_dict().items())
