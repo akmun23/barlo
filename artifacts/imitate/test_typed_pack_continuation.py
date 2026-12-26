@@ -107,3 +107,51 @@ def test_native_redeal_preserves_public_history():
     for a in out:
         np.testing.assert_array_equal(a[0], a[1])
     np.testing.assert_array_equal(core.typed_current([0]), core.typed_current([1]))
+
+
+def test_checkpoint_interrupt_resume_identity(tmp_path):
+    from typed_pack_continuation import checkpoint
+
+    path = tmp_path / "isolated.sqlite3"
+    identity = {"plan_sha": "fixture", "target_native": "corrected", "worlds": 24}
+    j = checkpoint(path, identity)
+    j.write([7], {7: {"valid": 24}})
+    j.close()  # interruption exactly after one durable root
+    j = checkpoint(path, identity)
+    try:
+        assert j.load([7, 9]) == {7: {"valid": 24}}
+        j.write([9], {9: {"valid": 24}})
+        assert j.load([7, 9]) == {7: {"valid": 24}, 9: {"valid": 24}}
+    finally:
+        j.close()
+    with pytest.raises(ValueError, match="manifest mismatch"):
+        checkpoint(path, {**identity, "target_native": "different"})
+
+
+def test_record_resume_binds_worlds_and_raw_evidence():
+    from typed_pack_continuation import STAGE, WORLD_COUNT, validate_record, worlds
+
+    root = {"deck": "b_red", "seed": 7, "fingerprint": [1, 2]}
+    entry = dict(root=root, actions=[[0, [1]]], evidence=dict(source_group="G", split="test"))
+    old = [{"values": [0]}]
+    raw = [[1, 4, 3, *([2] * 12)]] * WORLD_COUNT
+    row = dict(
+        root_index=9,
+        **root,
+        action=[0, [1]],
+        source_group="G",
+        split="test",
+        world_ids=worlds(9, STAGE, WORLD_COUNT),
+        old_valid_fraction=0,
+        source_hidden_parity=True,
+        values=aggregate_current(raw).tolist(),
+        status="valid",
+        samples=raw,
+        sample_status=["valid"] * WORLD_COUNT,
+        public_trace=[[[[1, 2], 0, [1]]]] * WORLD_COUNT,
+    )
+    validate_record(9, [row], entry, old)
+    with pytest.raises(ValueError, match="identity changed"):
+        validate_record(9, [{**row, "split": "train"}], entry, old)
+    with pytest.raises(ValueError, match="aggregate differs"):
+        validate_record(9, [{**row, "values": [0] * 63}], entry, old)
