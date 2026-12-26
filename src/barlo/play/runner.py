@@ -98,8 +98,8 @@ def resolve_model_path(model_ref: str) -> tuple[Path, str, Path | None, dict[str
         else:
             contract = copy.deepcopy(BASELINE_CONTRACT)
         ensure_supported_contract(contract)
-        cfg = p.parent / "config.json" if p.is_file() else None
-        return p, p.name, cfg if cfg and cfg.is_file() else None, contract
+        cfg = (p if p.is_dir() else p.parent) / "config.json"
+        return p, p.name, cfg if cfg.is_file() else None, contract
     name = resolve_name(model_ref)
     entry = get_entry(name)
     ensure_supported_contract(entry.contract)
@@ -130,28 +130,11 @@ def load_policy_for_env(model_path: Path, env, device: str = "auto"):
 
 
 def _greedy_cpu_step(model, x, mask, spec, hctx_t, hctx_np):
-    """Single-game greedy inference without unused picker work.
+    """Share the pinned, strictly greedy CPU evaluation fast path."""
+    from ..cpu_eval import greedy_eval_step
 
-    The pinned policy's picker emits only -1 picks for non-selection
-    actions (negative verb or upper bound). Sampled and GPU inference
-    continue to use the backend's complete act() path.
-    """
-    from antezero_agent.models.hand_select import HandMasker
-
-    out = model(x, extra=True)
-    a = model.action_dist(out[0], out[3], mask)[0].argmax(1)
-    vi = model.sel_vmap[a]
-    lo, hi, elig = spec.gather(1, vi.clamp(min=0)[:, None, None].expand(-1, 1, 3)).squeeze(1).unbind(1)
-    picks = []
-    if int(vi[0]) >= 0 and int(hi[0]) >= 0:
-        masker = HandMasker(hctx_t, model.sel_ht[vi], boss=True, ctx_host=hctx_np)
-        pk, _, _ = model.pick_cards(
-            out[2].float(), out[3].float(), vi, lo, hi, elig, hand_info=out[4],
-            masker=masker, record=False, joker_h=out[5].float(), greedy=True,
-        )
-        picks = [int(c) for c in pk[0].tolist() if c >= 0]
-    return int(a[0]), picks, float(model.value(out[1])[0])
-
+    a, pk, value = greedy_eval_step(model, x, mask, spec, hctx_t, hctx_np)
+    return int(a[0]), [int(c) for c in pk[0].tolist() if c >= 0], float(value[0])
 
 
 def _policy_step(model, env, obs, info, dev, greedy: bool = True):
@@ -198,65 +181,71 @@ def run_game(
     model_path, model_id, cfg_path, model_contract = resolve_model_path(str(model_ref))
     opts = env_options(cfg_path)
     env = BalatroEnv(**opts)
-    env.set_deck(deck_key, stake_num)
-    model, model_cfg, dev = load_policy_for_env(model_path, env, device)
-    if seed_mode == "canonical":
-        obs, info = env.reset(seed=int(seed))
-    else:
-        obs, info = env.reset(options={"seed_str": str(seed)})
+    try:
+        env.set_deck(deck_key, stake_num)
+        model, model_cfg, dev = load_policy_for_env(model_path, env, device)
+        if greedy and dev.type == "cpu":
+            from ..cpu_eval import enable_cpu_eval_compaction
 
-    steps: list[dict[str, Any]] = []
-    t0 = time.time()
-    done = False
-    won = False
-    truncated = False
-    decision = 0
-    while not done and (max_decisions is None or decision < max_decisions):
-        state = decode_state(split_obs(env.obs_buffer.copy(), env.groups), env.groups, info)
-        action_idx, picks, value = _policy_step(model, env, obs, info, dev, greedy=greedy)
-        action_name = ACTIONS[action_idx]
-        action = decode_action(action_name, picks, state)
-        step = {
-            "i": decision,
-            "state": state,
-            "action": action,
-            "action_index": action_idx,
-            "value": value,
+            enable_cpu_eval_compaction(model, dev)
+        if seed_mode == "canonical":
+            obs, info = env.reset(seed=int(seed))
+        else:
+            obs, info = env.reset(options={"seed_str": str(seed)})
+
+        steps: list[dict[str, Any]] = []
+        t0 = time.time()
+        done = False
+        won = False
+        truncated = False
+        decision = 0
+        while not done and (max_decisions is None or decision < max_decisions):
+            state = decode_state(split_obs(env.obs_buffer.copy(), env.groups), env.groups, info)
+            action_idx, picks, value = _policy_step(model, env, obs, info, dev, greedy=greedy)
+            action_name = ACTIONS[action_idx]
+            action = decode_action(action_name, picks, state)
+            step = {
+                "i": decision,
+                "state": state,
+                "action": action,
+                "action_index": action_idx,
+                "value": value,
+            }
+            steps.append(step)
+            if on_step is not None:
+                on_step(step)
+            obs, reward, term, trunc, info = env.step((action_idx, picks))
+            decision += 1
+            done = bool(term or trunc)
+            won = bool(info.get("won", False)) and bool(term) and not trunc and not info.get("dead_end", False)
+            truncated = bool(trunc)
+
+        final_state = decode_state(split_obs(env.obs_buffer.copy(), env.groups), env.groups, info)
+        stopped_early = (not done) and (max_decisions is not None and decision >= max_decisions)
+        replay = {
+            "format": "barlo-replay-v1",
+            "model": model_id,
+            "model_config": model_cfg,
+            "model_contract": model_contract,
+            "deck": deck_key,
+            "stake": stake_num,
+            "seed": str(seed),
+            "seed_mode": seed_mode,
+            "greedy": greedy,
+            "device": str(dev),
+            "steps": steps,
+            "result": {
+                "won": won,
+                "terminated": bool(done and not truncated),
+                "truncated": truncated,
+                "stopped_early": stopped_early,
+                "ante": final_state["ante"],
+                "round": final_state["round"],
+                "decisions": len(steps),
+                "seconds": round(time.time() - t0, 2),
+            },
+            "final_state": final_state,
         }
-        steps.append(step)
-        if on_step is not None:
-            on_step(step)
-        obs, reward, term, trunc, info = env.step((action_idx, picks))
-        decision += 1
-        done = bool(term or trunc)
-        won = bool(info.get("won", False))
-        truncated = bool(trunc)
-
-    final_state = decode_state(split_obs(env.obs_buffer.copy(), env.groups), env.groups, info)
-    stopped_early = (not done) and (max_decisions is not None and decision >= max_decisions)
-    replay = {
-        "format": "barlo-replay-v1",
-        "model": model_id,
-        "model_config": model_cfg,
-        "model_contract": model_contract,
-        "deck": deck_key,
-        "stake": stake_num,
-        "seed": str(seed),
-        "seed_mode": seed_mode,
-        "greedy": greedy,
-        "device": str(dev),
-        "steps": steps,
-        "result": {
-            "won": won,
-            "terminated": bool(done and not truncated),
-            "truncated": truncated,
-            "stopped_early": stopped_early,
-            "ante": final_state["ante"],
-            "round": final_state["round"],
-            "decisions": len(steps),
-            "seconds": round(time.time() - t0, 2),
-        },
-        "final_state": final_state,
-    }
-    env.close()
-    return replay
+        return replay
+    finally:
+        env.close()

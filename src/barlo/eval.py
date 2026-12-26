@@ -200,6 +200,85 @@ def _canonical_panel(model, dev, opts, threads, deck, stake, seed_base, episodes
     return [rec[j] for j in range(episodes)], computed, useful
 
 
+def _literal_panel(model, dev, opts, deck, stake, seed_base, episodes, batch, max_steps):
+    """Run literal seeds with native resources released even on exceptions."""
+    import torch
+    from antezero_agent.env import BalatroEnv
+
+    from .cpu_eval import greedy_eval_step
+
+    seeds = [str(seed_base + i) for i in range(episodes)]
+    results: dict[str, dict] = {}
+    t0 = time.time()
+    done = 0
+    batch_size = min(batch, len(seeds))
+    for start in range(0, len(seeds), batch_size):
+        seed_batch = seeds[start : start + batch_size]
+        envs = []
+        obs = []
+        infos = []
+        closed = set()
+        try:
+            for s in seed_batch:
+                e = BalatroEnv(**opts)
+                envs.append(e)
+                e.set_deck(deck, stake)
+                o, info = e.reset(options={"seed_str": s})
+                obs.append(o)
+                infos.append(info)
+            active = list(range(len(envs)))
+            steps = [0] * len(envs)
+            softlocks_avoided = [0] * len(envs)
+            while active:
+                xs = []
+                masks = []
+                specs = []
+                hctxs = []
+                for idx in active:
+                    e = envs[idx]
+                    o = obs[idx]
+                    info = infos[idx]
+                    xs.append(np.concatenate([e.obs_buffer, o["selection"]]))
+                    masks.append(info["action_mask"])
+                    specs.append(e.sel_specs())
+                    hctxs.append(e.hand_ctx())
+                x = torch.from_numpy(np.stack(xs)).to(dev)
+                mask = torch.from_numpy(np.stack(masks)).to(dev)
+                spec_t = torch.from_numpy(np.stack(specs)).to(dev).long()
+                hctx_n = np.asarray(hctxs, dtype=np.int32)
+                hctx_t = torch.from_numpy(hctx_n).to(dev).long()
+                a, pk, _ = greedy_eval_step(model, x, mask, spec_t, hctx_t, hctx_n)
+                a = a.cpu().numpy()
+                pk = pk.cpu().numpy()
+                nxt = []
+                for j, idx in enumerate(active):
+                    e = envs[idx]
+                    cards = [int(c) for c in pk[j] if int(c) >= 0]
+                    o, r, term, trunc, info = e.step((int(a[j]), cards))
+                    steps[idx] += 1
+                    softlocks_avoided[idx] += int(info["softlocks_avoided"])
+                    if term or trunc or steps[idx] >= max_steps:
+                        s = seed_batch[idx]
+                        results[s] = _episode_record(int(s), info, bool(term), bool(trunc), steps[idx],
+                                                     softlocks_avoided=softlocks_avoided[idx])
+                        e.close()
+                        closed.add(idx)
+                        done += 1
+                    else:
+                        nxt.append(idx)
+                        obs[idx] = o
+                        infos[idx] = info
+                active = nxt
+        finally:
+            for idx, env in enumerate(envs):
+                if idx not in closed:
+                    env.close()
+        if start == 0 or done % 100 < batch_size:
+            print("batch done", done, "/", len(seeds), "wins", sum(v["won"] for v in results.values()), "t", round(time.time() - t0, 1), flush=True)
+    rows = [results[s] for s in seeds]
+    return rows
+
+
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", required=True, help="registry id/name, or path to model.pt")
@@ -246,10 +325,12 @@ def main(argv: list[str] | None = None) -> None:
     if dev.type == "cuda":
         torch.backends.cudnn.allow_tf32 = False
     probe = BalatroEnv(**opts)
-    model, _ = load_model(model_path, probe.groups, str(dev))
-    probe.close()
+    try:
+        model, _ = load_model(model_path, probe.groups, str(dev))
+    finally:
+        probe.close()
     model.float().eval()
-    from .cpu_eval import enable_cpu_eval_compaction, greedy_eval_step
+    from .cpu_eval import enable_cpu_eval_compaction
     enable_cpu_eval_compaction(model, dev)
     max_steps = int(opts_src["max_steps"])
     if max_steps < 1:
@@ -263,68 +344,11 @@ def main(argv: list[str] | None = None) -> None:
         )
     else:
         computed_rows = useful_rows = None
-        seeds = [str(args.seed_base + i) for i in range(args.episodes)]
-        results: dict[str, dict] = {}
         t0 = time.time()
-        done = 0
-        batch_size = min(args.batch, len(seeds))
-        for start in range(0, len(seeds), batch_size):
-            batch = seeds[start : start + batch_size]
-            envs = []
-            obs = []
-            infos = []
-            for s in batch:
-                e = BalatroEnv(**opts)
-                e.set_deck(args.deck, args.stake)
-                o, info = e.reset(options={"seed_str": s})
-                envs.append(e)
-                obs.append(o)
-                infos.append(info)
-            active = list(range(len(envs)))
-            steps = [0] * len(envs)
-            softlocks_avoided = [0] * len(envs)
-            while active:
-                xs = []
-                masks = []
-                specs = []
-                hctxs = []
-                for idx in active:
-                    e = envs[idx]
-                    o = obs[idx]
-                    info = infos[idx]
-                    xs.append(np.concatenate([e.obs_buffer, o["selection"]]))
-                    masks.append(info["action_mask"])
-                    specs.append(e.sel_specs())
-                    hctxs.append(e.hand_ctx())
-                x = torch.from_numpy(np.stack(xs)).to(dev)
-                mask = torch.from_numpy(np.stack(masks)).to(dev)
-                spec_t = torch.from_numpy(np.stack(specs)).to(dev).long()
-                hctx_t = torch.from_numpy(np.stack(hctxs)).to(dev).long()
-                hctx_n = np.stack(hctxs).astype(np.int32)
-                a, pk, _ = greedy_eval_step(model, x, mask, spec_t, hctx_t, hctx_n)
-                a = a.cpu().numpy()
-                pk = pk.cpu().numpy()
-                nxt = []
-                for j, idx in enumerate(active):
-                    e = envs[idx]
-                    cards = [int(c) for c in pk[j] if int(c) >= 0]
-                    o, r, term, trunc, info = e.step((int(a[j]), cards))
-                    steps[idx] += 1
-                    softlocks_avoided[idx] += int(info["softlocks_avoided"])
-                    if term or trunc or steps[idx] >= max_steps:
-                        s = batch[idx]
-                        results[s] = _episode_record(int(s), info, bool(term), bool(trunc), steps[idx],
-                                                     softlocks_avoided=softlocks_avoided[idx])
-                        e.close()
-                        done += 1
-                    else:
-                        nxt.append(idx)
-                        obs[idx] = o
-                        infos[idx] = info
-                active = nxt
-            if start == 0 or done % 100 < batch_size:
-                print("batch done", done, "/", len(seeds), "wins", sum(v["won"] for v in results.values()), "t", round(time.time() - t0, 1), flush=True)
-        rows = [results[s] for s in seeds]
+        rows = _literal_panel(
+            model, dev, opts, args.deck, args.stake,
+            args.seed_base, args.episodes, args.batch, max_steps,
+        )
     out = {
         "model": str(model_path),
         "model_sha256": model_sha256,
