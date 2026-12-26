@@ -1,0 +1,80 @@
+--- a/sim/src/obs/budget_preview.rs
++++ b/sim/src/obs/budget_preview.rs
+@@ -343,6 +343,25 @@
+ 	out
+ }
+ 
++/// First-hand type scores in one already sampled policy lane. No second draw
++/// or RNG reseed. A negative score denotes an unavailable type; invalid
++/// concealed/nonrepresentable states have valid=0 and zero payload.
++pub const TYPED_CURRENT_COLUMNS: usize = 3 + HandType::ALL.len();
++
++#[must_use]
++pub fn typed_current(g: &Game) -> [f64; TYPED_CURRENT_COLUMNS] {
++    let mut out = [0.0; TYPED_CURRENT_COLUMNS];
++    let Some(scores) = typed_scores(g) else { return out };
++    let need = (g.blind.chips - g.round.chips).max(1.0);
++    out[0] = 1.0;
++    out[1] = g.round.hands_left;
++    out[2] = g.round.discards_left;
++    for (i, score) in scores.into_iter().enumerate() {
++        out[3 + i] = score.map_or(-1.0, |v| v / need);
++    }
++    out
++}
++
+ #[cfg(test)]
+ mod typed_tests {
+ 	use super::*;
+--- a/sim/src/obs/mod.rs
++++ b/sim/src/obs/mod.rs
+@@ -25,7 +25,7 @@
+ 
+ pub use budget_preview::{
+ 	BUDGET_COLUMNS, TAG_CONTEXT_COLUMNS, TYPED_CAPACITY_COLUMNS, budget_preview,
+-	public_tag_context, typed_capacity,
++	public_tag_context, typed_capacity, typed_current, TYPED_CURRENT_COLUMNS,
+ };
+ pub use build_preview::{
+ 	BuildPreview, Capacity, ItemPreview, PREVIEW_CACHE, PREVIEW_HANDS, PREVIEW_ITEM_HANDS,
+--- a/sim/py/src/balatro/vec_env.rs
++++ b/sim/py/src/balatro/vec_env.rs
+@@ -306,6 +306,18 @@
+ 			}).collect()
+ 		})))
+ 	}
++    /// Per-hand-type raw capacity on already sampled lane games, without
++    /// resampling or exporting any hidden fields. The actor has chosen all
++    /// intervening actions through its ordinary native step path.
++    fn typed_current(&self, py: Python<'_>, lanes: Vec<usize>) -> PyResult<Vec<Vec<f64>>> {
++        if lanes.iter().any(|&i| i >= self.envs.len()) {
++            return Err(PyValueError::new_err("invalid typed current lanes"));
++        }
++        Ok(py.detach(|| self.pool.install(|| {
++            lanes.par_iter().map(|&i| sim::obs::typed_current(self.envs[i].game()).to_vec()).collect()
++        })))
++    }
++
+ 	/// Computed inputs of the envs with `active` != 0 (the other rows are left as they are): float32 `glob`
+ 	/// (n, 34) and `items` (n, 78, 4), int32 `plays` (n, 64) card masks (-1: none), float32 `values` (n, 64, 2)
+ 	/// with each play's share of the chips still needed and its chance to clear.
+--- a/sim/py/src/balatro/start_pool.rs
++++ b/sim/py/src/balatro/start_pool.rs
+@@ -142,6 +142,17 @@
+ 		Ok(id)
+ 	}
+ 
++	/// Clone a complete start point and independently redeal only its hidden
++	/// state. No JSON serialization, actor gate loss or hidden state export.
++	fn with_hidden_redeal(&mut self, id: i32, seed: &str) -> PyResult<i32> {
++		let mut point = (**point_of(self, id)?).clone();
++		point.game.resample_hidden(seed);
++		let next = num::id(self.pts.len());
++		point.id = Some(next);
++		self.pts.push(Arc::new(point));
++		Ok(next)
++	}
++
+ 	/// Copy a point with the recorded decision's reorder gate, without altering
+ 	/// the original or its game. Identity reorders leave no MoveJoker script line.
+ 	fn with_reorder_lock(&mut self, id: i32, locked: bool) -> PyResult<i32> {
