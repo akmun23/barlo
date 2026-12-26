@@ -71,17 +71,37 @@ NEXT_CLEAN = CleanGeneration(
     (8500, 8501),
     (8510, 8511),
 )
+# V19 candidate is not active until complete independent native/actor proof.
+V19_CANDIDATE = CleanGeneration(
+    "36e67d5876488134c7c1df4f12916eb6c23935e30ee8f6fc30daf9ceb51a1db4",
+    False,
+    ((80_320_000_000, 1800),),
+    80_310_000_000,
+    ((80_330_000_000, "actor-only"), (80_340_000_000, "matched-deployment")),
+    (8530, 8531),
+    (8540, 8541),
+)
+CLEAN_GENERATIONS = (HISTORICAL_CLEAN, NEXT_CLEAN, V19_CANDIDATE)
+
 SELECTED_CLEAN = NEXT_CLEAN
 CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b730a7495dea8"
+V19_SOURCE_PATCH_SHA = "a672d4026a4d210a15e7a8fafa1a13416cede7b9f20080517de915d7086e2b48"
 CLEAN_NATIVE = SELECTED_CLEAN.native
 CLEAN_STEM = SELECTED_CLEAN.stem
 CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
 CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 
+def known_clean_native(native):
+    return any(native == generation.native for generation in CLEAN_GENERATIONS)
+
+
 def require_clean_native(native):
     SELECTED_CLEAN.require_native(native)
-    if sha(Path("patches/antezero-public-hand-joker-visibility.patch")) != CLEAN_SOURCE_PATCH_SHA:
+    patches = {"antezero-public-hand-joker-visibility.patch": CLEAN_SOURCE_PATCH_SHA}
+    if native == V19_CANDIDATE.native:
+        patches["antezero-public-stone-target-v19-research.patch"] = V19_SOURCE_PATCH_SHA
+    if any(sha(Path("patches") / name) != expected for name, expected in patches.items()):
         raise ValueError("qualified clean native source patch changed")
 
 

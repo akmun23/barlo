@@ -92,7 +92,9 @@ def test_clean_harvest_generation_and_source_export(tmp_path, monkeypatch):
     second = 79_900_000_000
     monkeypatch.setattr(harvest, "CLEAN_HARVEST_COHORTS", {evaluate.CLEAN_HARVEST_SEED: 15, second: 15})
     monkeypatch.setattr(evaluate, "OUT", tmp_path)
-    monkeypatch.setattr(harvest, "clean_seed_guard", lambda seeds, own_harvest=None: {s: f"G{s}" for s in seeds})
+    monkeypatch.setattr(
+        harvest, "clean_seed_guard", lambda seeds, own_harvest=None, extra_reserved=(): {s: f"G{s}" for s in seeds}
+    )
     monkeypatch.setattr(harvest, "BalatroVecEnv", lambda *a, **k: SimpleNamespace(groups=[], close=lambda: None))
     actor = SimpleNamespace()
     monkeypatch.setattr(harvest, "load_policy", lambda *a: (actor, {}))
@@ -587,9 +589,22 @@ def test_direct_label_receipt_hashes_logical_tasks_not_sqlite_layout(tmp_path, m
 def test_retired_clean_generation_and_disjoint_next_registry():
     from dataclasses import replace
 
-    from label_journal import HISTORICAL_CLEAN, NEXT_CLEAN, SELECTED_CLEAN, require_clean_native
+    from label_journal import (
+        HISTORICAL_CLEAN,
+        NEXT_CLEAN,
+        SELECTED_CLEAN,
+        V19_CANDIDATE,
+        known_clean_native,
+        require_clean_native,
+    )
 
-    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified
+    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified and not V19_CANDIDATE.qualified
+    assert known_clean_native(V19_CANDIDATE.native)
+    assert not V19_CANDIDATE.reserved_seeds() & (HISTORICAL_CLEAN.reserved_seeds() | NEXT_CLEAN.reserved_seeds())
+    assert V19_CANDIDATE.reserved_seeds() <= evaluate.all_clean_reserved_seeds()
+    assert not set(V19_CANDIDATE.main_stages + V19_CANDIDATE.opening_stages) & set(
+        NEXT_CLEAN.main_stages + NEXT_CLEAN.opening_stages
+    )
     assert HISTORICAL_CLEAN.reserved_seeds().isdisjoint(NEXT_CLEAN.reserved_seeds())
     assert len(NEXT_CLEAN.reserved_seeds()) == 1980
     assert set(NEXT_CLEAN.main_stages + NEXT_CLEAN.opening_stages).isdisjoint(
@@ -599,6 +614,8 @@ def test_retired_clean_generation_and_disjoint_next_registry():
         require_clean_native(HISTORICAL_CLEAN.native)
     with pytest.raises(ValueError, match="retired or unqualified"):
         require_clean_native(NEXT_CLEAN.native)
+    with pytest.raises(ValueError, match="retired or unqualified"):
+        require_clean_native(V19_CANDIDATE.native)
     assert NEXT_CLEAN.native == "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
     synthetic = replace(NEXT_CLEAN, qualified=True)
     synthetic.require_native(NEXT_CLEAN.native)

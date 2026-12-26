@@ -33,7 +33,14 @@ from computed import (
 )
 from fresh_eval import games, sha, summary
 from imitate import cool, gpu
-from label_journal import HISTORICAL_CLEAN, NEXT_CLEAN, SELECTED_CLEAN, require_clean_native
+from label_journal import (
+    CLEAN_GENERATIONS,
+    NEXT_CLEAN,
+    SELECTED_CLEAN,
+    V19_CANDIDATE,
+    known_clean_native,
+    require_clean_native,
+)
 
 OUT = Path("artifacts/imitate")
 CLEAN_BASELINE_SEED = SELECTED_CLEAN.baseline_seed
@@ -41,11 +48,22 @@ CLEAN_HARVEST_SEED = SELECTED_CLEAN.harvest_cohorts[0][0]
 CLEAN_HARVEST_COHORTS = dict(SELECTED_CLEAN.harvest_cohorts)
 CLEAN_PAIR_PANELS = dict(SELECTED_CLEAN.pair_panels)
 RETIRED_DIRECT_PAIR_SEED = 80_220_000_000
-DIRECT_PAIR_SEED = 80_270_000_000
-RESIDUAL_PAIR_SEED = 80_280_000_000
-ORDER_PAIR_SEED = 80_290_000_000
-CLEAN_PPO_RANGE = (80_300_000_000, 80_300_008_192)
+RESEARCH_RESERVATIONS = {
+    NEXT_CLEAN.native: (80_270_000_000, 80_280_000_000, 80_290_000_000, (80_300_000_000, 80_300_008_192)),
+    V19_CANDIDATE.native: (80_370_000_000, 80_350_000_000, 80_360_000_000, (80_380_000_000, 80_380_008_192)),
+}
+DIRECT_PAIR_SEED, RESIDUAL_PAIR_SEED, ORDER_PAIR_SEED, CLEAN_PPO_RANGE = RESEARCH_RESERVATIONS[SELECTED_CLEAN.native]
 DIRECT_BASE_TENSORS = 157
+
+
+def all_clean_reserved_seeds():
+    reserved = set().union(*(g.reserved_seeds() for g in CLEAN_GENERATIONS))
+    reserved.update(range(RETIRED_DIRECT_PAIR_SEED, RETIRED_DIRECT_PAIR_SEED + 60))
+    for direct, residual, order, ppo in RESEARCH_RESERVATIONS.values():
+        for seed in (direct, residual, order):
+            reserved.update(range(seed, seed + 60))
+        reserved.update(range(*ppo))
+    return reserved
 
 
 def native_headers(seeds):
@@ -361,22 +379,14 @@ def paired_eval(args):
         raise ValueError("choose one clean baseline or candidate pair contract")
     matched = clean_pair or direct_pair
     corrected = clean or matched
-    reserved = (
-        HISTORICAL_CLEAN.reserved_seeds()
-        | NEXT_CLEAN.reserved_seeds()
-        | set(range(DIRECT_PAIR_SEED, DIRECT_PAIR_SEED + 60))
-        | set(range(RETIRED_DIRECT_PAIR_SEED, RETIRED_DIRECT_PAIR_SEED + 60))
-        | set(range(RESIDUAL_PAIR_SEED, RESIDUAL_PAIR_SEED + 60))
-        | set(range(ORDER_PAIR_SEED, ORDER_PAIR_SEED + 60))
-        | set(range(*CLEAN_PPO_RANGE))
-    )
+    reserved = all_clean_reserved_seeds()
     if not corrected and {s for _, s in todo} & reserved:
         raise ValueError("predeclared clean held panel requires its explicit clean mode")
     expected = getattr(args, "native_sha", None)
     current = sha(wheel)
     if expected is not None and expected != current:
         raise ValueError("requested native wheel SHA does not match loaded simulator")
-    if clean or clean_pair or current == SELECTED_CLEAN.native:
+    if clean or clean_pair or known_clean_native(current):
         require_clean_native(current)
     if clean and (
         not expected
@@ -438,18 +448,15 @@ def paired_eval(args):
             native_threads=2 if device.type == "cpu" else 8,
             torch_threads=2,
         )
-        extra = set()
+        requested = {s for _, s in todo}
+        extra = reserved - requested
         if matched:
             meta.update(pair_receipt)
             meta["base_ranker_sha"] = meta["ranker_sha"]
             # Reserve the other predeclared panel too, and the explicit PPO
             # exclusion window in addition to all durable training receipts.
             extra.update(range(80_100_000_000 - 8192, 80_100_000_000 + 8192))
-            extra.update(range(*CLEAN_PPO_RANGE))
-            for base in (*CLEAN_PAIR_PANELS, DIRECT_PAIR_SEED, RESIDUAL_PAIR_SEED, ORDER_PAIR_SEED):
-                if base != args.seed_base:
-                    extra.update(range(base, base + 60))
-        clean_seed_guard({s for _, s in todo}, own_panel=meta, extra_reserved=extra)
+        clean_seed_guard(requested, own_panel=meta, extra_reserved=extra)
     db = sqlite3.connect(OUT / "paired_fp32_eval.sqlite3", timeout=60)
     db.execute("pragma journal_mode=WAL")
     db.execute("pragma synchronous=FULL")

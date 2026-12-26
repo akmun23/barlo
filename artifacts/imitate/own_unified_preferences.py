@@ -45,6 +45,7 @@ from label_journal import (
     JOURNAL,
     encode,
     journal_path,
+    known_clean_native,
     require_clean_native,
     sha,
     task_hash,
@@ -803,8 +804,10 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
 def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
-    if metadata.get("label_native", metadata.get("native")) == CLEAN_NATIVE:
-        require_clean_native(CLEAN_NATIVE)
+    if known_clean_native(metadata.get("native")):
+        require_clean_native(metadata["native"])
+    elif known_clean_native(metadata.get("label_native")):
+        require_clean_native(metadata["label_native"])
     objective = getattr(args, "objective", "relative")
     selection = getattr(args, "selection", "legacy")
     cohort = [split(r) for r in roots]
@@ -1378,7 +1381,9 @@ def main():
     label_native = direct_training_contract(args, metadata)
     contract = metadata.get("direct_scoring_contract")
     direct = contract in RESEARCH_CONTRACTS
-    if label_native == CLEAN_NATIVE and (args.run or args.smoke_train):
+    if (args.run or args.smoke_train) and known_clean_native(metadata["native"]):
+        require_clean_native(metadata["native"])
+    if (args.run or args.smoke_train) and known_clean_native(label_native):
         require_clean_native(label_native)
     if args.sources is None:
         args.sources = [CLEAN_STEM] if label_native == CLEAN_NATIVE else [s for s in STEMS if s not in CLEAN_STEMS]
