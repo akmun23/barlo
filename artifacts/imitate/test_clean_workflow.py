@@ -243,3 +243,155 @@ def test_clean_value_source_rejects_wrong_native_and_missing_lineage(tmp_path, m
     write()
     with pytest.raises(ValueError, match="root"):
         list(curriculum.clean_games(source))
+
+
+@pytest.mark.parametrize("base,mode", list(evaluate.CLEAN_PAIR_PANELS.items()))
+def test_clean_candidate_pair_provenance_matched_ranker_and_lock(tmp_path, monkeypatch, base, mode):
+    import label_journal
+    import own_curriculum as curriculum
+    import torch
+
+    monkeypatch.setattr(evaluate, "OUT", tmp_path)
+    monkeypatch.setattr(evaluate, "native_headers", lambda seeds: {int(s): f"G{s}" for s in seeds})
+    monkeypatch.setattr(evaluate, "gpu", lambda: pytest.fail("CPU acquired GPU lock"))
+    (tmp_path / "pause_labeling").touch()
+    actor, candidate, critic, ranker = (tmp_path / n for n in ("actor.pt", "candidate.pt", "critic.pt", "ranker.pt"))
+    source = tmp_path / "clean.jsonl.gz"
+    source.write_bytes(b"fresh corrected source")
+    ranker.write_bytes(b"qualified ranker")
+    torch.save(dict(model={"w": torch.tensor([0.0])}, config={}), actor)
+    native = evaluate.sha(next(Path(evaluate.antezero_sim.__file__).parent.glob("*.so")))
+    actor_sha, ranker_sha = evaluate.sha(actor), evaluate.sha(ranker)
+    monkeypatch.setattr(label_journal, "CLEAN_NATIVE", native)
+    monkeypatch.setattr(curriculum, "CLEAN_ACTOR", actor_sha)
+    monkeypatch.setattr(curriculum, "CLEAN_RANKER", ranker_sha)
+    manifest = source.with_suffix("").with_suffix(".manifest.json")
+    manifest.write_text(
+        json.dumps(
+            dict(
+                source_path=source.name,
+                source_sha=evaluate.sha(source),
+                meta=dict(
+                    native=native, schema="clean-public-harvest-v1", model=actor_sha, ranker=ranker_sha, games=1800
+                ),
+            )
+        )
+    )
+    provenance = dict(
+        model=actor_sha,
+        native=native,
+        source=evaluate.sha(source),
+        source_manifest=evaluate.sha(manifest),
+        precision="FP32",
+        version="clean-behavior-value-v1",
+    )
+    torch.save(
+        dict(
+            terminal_calibration=dict(
+                qualified=True,
+                target="behavior-policy recorded terminal wins, not stochastic on-policy value",
+                provenance=provenance,
+            )
+        ),
+        critic,
+    )
+    receipt = provenance | dict(
+        critic=evaluate.sha(critic),
+        method="terminal-PPO-v1",
+        source_games=1800,
+        seed_range=[80100000000, 80100008192],
+        source_path=source.name,
+        train_source_split="seed hash%5 >=2",
+    )
+    cfg = dict(
+        clean_provenance=receipt,
+        updates=20,
+        warm=1,
+        clean_source=str(source),
+        critic=str(critic),
+        start=str(actor),
+        seed_base=80100000000,
+        seed_count=8192,
+    )
+    torch.save(dict(model={"w": torch.tensor([1.0])}, config={}, update=20, args=cfg, provenance=receipt), candidate)
+    candidate.with_suffix(".clean.json").write_text(json.dumps(receipt))
+    a = SimpleNamespace(
+        model=str(actor),
+        candidate_model=str(candidate),
+        candidate_sha=evaluate.sha(candidate),
+        ranker="none" if mode == "actor-only" else str(ranker),
+        base_ranker=None,
+        decks=None,
+        seed_base=base,
+        games=900,
+        slots=30,
+        device="cpu",
+        baseline_only=False,
+        clean_pair=True,
+        native_sha=native,
+    )
+    monkeypatch.setattr(evaluate, "BalatroVecEnv", lambda *a, **k: SimpleNamespace(groups=[], close=lambda: None))
+
+    def load(path, *_):
+        m = SimpleNamespace(won=path == str(candidate))
+        m.to = lambda _: m
+        m.eval = lambda: m
+        return m, {}
+
+    monkeypatch.setattr(evaluate, "load_policy", load)
+    monkeypatch.setattr(evaluate, "BlindRanker", lambda path: path)
+    calls = []
+
+    def games(chosen, todo, device, slots, threads, ranker):
+        assert ranker == (None if mode == "actor-only" else str(ranker_path))
+        assert chosen.eval_fp32 and threads == 2
+        calls.append((chosen.won, todo))
+        return [
+            dict(deck=d, seed=s, won=chosen.won, ante=8 if chosen.won else 1, terminated=True, truncated=False, steps=1)
+            for d, s in todo
+        ]
+
+    ranker_path = ranker
+    monkeypatch.setattr(evaluate, "games", games)
+    a.candidate_sha = "wrong"
+    with pytest.raises(ValueError, match="checkpoint SHA"):
+        evaluate.paired_eval(a)
+    a.candidate_sha = evaluate.sha(candidate)
+    valid_ranker = a.ranker
+    a.ranker = str(ranker) if mode == "actor-only" else "none"
+    with pytest.raises(ValueError, match="ranker"):
+        evaluate.paired_eval(a)
+    a.ranker = valid_ranker
+    evaluate.paired_eval(a)
+    report = json.loads((tmp_path / f"paired_fp32_{base}.json").read_text())
+    assert len(calls) == 12 and report["gains"] == 900 and report["harms"] == 0
+    assert report["winrate_percent"] == {"base": 0.0, "rescue": 100.0}
+    assert report["cluster_ci_pp"] == [100.0, 100.0]
+    assert report["meta"]["base_ranker_sha"] == report["meta"]["ranker_sha"]
+    assert report["meta"]["candidate_receipt_sha"] == evaluate.sha(candidate.with_suffix(".clean.json"))
+    for phase in ("base", "rescue"):
+        assert [(r["deck"], r["seed"]) for r in report["rows"][phase]] == evaluate.panel(base, 900)
+    evaluate.paired_eval(a)
+    assert len(calls) == 12
+    a.slots = 60
+    with pytest.raises(ValueError, match="overlaps"):
+        evaluate.paired_eval(a)
+
+
+def test_training_reservation_disjoint_even_before_checkpoint(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, "OUT", tmp_path)
+    monkeypatch.setattr(
+        evaluate, "native_headers", lambda seeds: {int(s): "same" if s in (100, 200) else f"G{s}" for s in seeds}
+    )
+    (tmp_path / "ppo.clean.json").write_text(json.dumps({"seed_range": [100, 110]}))
+    with pytest.raises(ValueError, match="overlaps prior"):
+        evaluate.clean_seed_guard({109})
+    with pytest.raises(ValueError, match="canonical"):
+        evaluate.clean_seed_guard({200})
+    assert evaluate.clean_seed_guard({300}) == {300: "G300"}
+
+
+def test_legacy_eval_cannot_consume_reserved_clean_panel():
+    args = SimpleNamespace(seed_base=80_199_999_999, games=30, decks=None, baseline_only=False, clean_pair=False)
+    with pytest.raises(ValueError, match="predeclared clean held"):
+        evaluate.paired_eval(args)
