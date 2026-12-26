@@ -317,12 +317,13 @@ class Provenance:
             self.db.close()
 
 
-def load(stems, proof, audit):
+def load(stems, proof, audit, uncertainty=False):
     roots = []
     indices = {}
     pref = []
     tie = []
     seen = set()
+    seen_worlds = {}
     status = collections.Counter()
     source_hashes = {}
 
@@ -360,6 +361,8 @@ def load(stems, proof, audit):
             status[stem, tag] += 1
             if not audit and not tag.startswith("verified:"):
                 continue
+            if uncertainty and not (tag.startswith("verified:") and tag.endswith(proof.native)):
+                continue
             i = add(root)
             for a, b in itertools.combinations(range(len(actions)), 2):
                 x, y = arm(actions[a]), arm(actions[b])
@@ -372,10 +375,33 @@ def load(stems, proof, audit):
                 # A report copied under another stem cannot double count an
                 # identical root, exact actions and future panel.
                 key = (i, tuple(sorted((x, y))), tuple(seeds or (stem,)))
-                if key in seen:
+                if key in seen and not uncertainty:
                     continue
                 seen.add(key)
-                if w > 0:
+                if uncertainty:
+                    # Deduplicate individual future worlds, not just complete
+                    # panels. A repeated or conflicting world cannot create
+                    # greater confidence under another report.
+                    pair_key = (i, tuple(sorted((x, y))))
+                    bank = seen_worlds.setdefault(pair_key, {})
+                    sign = 1 if x < y else -1
+                    keep = []
+                    for j, seed in enumerate(seeds):
+                        v = sign * (int(vals[b][j][0]) - int(vals[a][j][0]))
+                        if seed in bank:
+                            if bank[seed] != v:
+                                raise ValueError("conflicting repeated terminal world")
+                        else:
+                            bank[seed] = v
+                            keep.append(j)
+                    stat = paired([vals[a][j] for j in keep], [vals[b][j] for j in keep])
+                    if stat is None:
+                        continue
+                    g, h, n, w = stat
+                    # Preserve original orientation and every valid signed
+                    # outcome, including discordant but inconclusive evidence.
+                    pref.append((i, x, y, w, stem, tag, g, h, n))
+                elif w > 0:
                     lo, hi = (x, y) if g > h else (y, x)
                     pref.append((i, lo, hi, w, stem, tag, g, h, n))
                 else:
@@ -383,6 +409,17 @@ def load(stems, proof, audit):
     # Own successful and strategic actions retain incumbent behaviour. No
     # external imitation banks; group selection uses entire source game.
     controls = []
+    if uncertainty:
+        from winner_retention import load_verified_controls
+
+        excluded = {seed_group(r) for r in roots} | {str(r["seed"]) for r in roots}
+        rows, control_meta = load_verified_controls(proof.model, proof.native, excluded)
+        if not rows or control_meta.get("status") != "verified":
+            raise RuntimeError("uncertainty objective requires exact-native verified winner controls")
+        controls.extend((add(r), macro(r["action"], r["picks"])) for r in rows)
+        source_hashes["winner_retention"] = hashlib.sha256(encode(control_meta).encode()).hexdigest()
+        status["winner_retention", "verified"] = len(controls)
+        return roots, pref, tie, controls, {"|".join(k): v for k, v in status.items()}, source_hashes
     groups = set()
     for name in ("own_risk_harvest_extended.jsonl.gz", "own_risk_harvest.jsonl.gz", "own_harvest_69000.jsonl.gz"):
         path = BASE / name
@@ -540,6 +577,68 @@ def validation_change(val, objective, selection="legacy"):
     )
 
 
+def latent_utilities(pref):
+    """Project paired terminal evidence onto coherent root action utilities.
+
+    A symmetric Dirichlet(1/2,1/2,1/2) prior gives signed mean/variance.
+    Normalize pair precision by root degree: correlated comparisons from a
+    multi-arm panel must not pretend to be independent extra games.
+    Gaussian zero-centred utility prior (std 0.25 win probability).
+    """
+    byroot = collections.defaultdict(list, {})
+    for row in pref:
+        byroot[row[0]].append(row)
+    result = []
+    for i, rows in sorted(byroot.items()):
+        arms = sorted({a for r in rows for a in r[1:3]})
+        index = {a: k for k, a in enumerate(arms)}
+        design = np.zeros((len(rows), len(arms)), dtype=np.float64)
+        y, precision = [], []
+        for j, r in enumerate(rows):
+            design[j, index[r[1]]] = -1
+            design[j, index[r[2]]] = 1
+            g, h, n = r[6:9]
+            if min(g, h) < 0 or g + h > n or n < 8:
+                raise ValueError("invalid paired terminal counts")
+            mean = (g - h) / (n + 1.5)
+            variance = ((g + h + 1) / (n + 1.5) - mean**2) / (n + 2.5)
+            y.append(mean)
+            precision.append(1 / variance)
+        # One root can be measured by multiple pair panels. Conservative
+        # degree normalization prevents a large complete graph from inflating
+        # precision relative to a two-arm comparison.
+        degree = np.maximum(1, np.abs(design).sum(0))
+        w = np.asarray(precision) / np.max(degree)
+        covariance = np.linalg.inv(16 * np.eye(len(arms)) + design.T @ (w[:, None] * design))
+        utility = covariance @ (design.T @ (w * np.asarray(y)))
+        result.append((i, arms, utility, covariance))
+    return result
+
+
+def control_kl(current, reference):
+    """Exact binary KL of the recorded macro event versus frozen actor."""
+    a, b = reference.clamp(-30, -1e-6), current.clamp(-30, -1e-6)
+    p = a.exp()
+    return (p * (a - b) + (1 - p) * (torch.log1p(-p) - torch.log1p(-b.exp()))).clamp_min(0)
+
+
+def uncertainty_gain(groups):
+    """Equal seed vote and approximate conservative posterior + seed LCB.
+
+    This is a research selection diagnostic, not a significance guarantee:
+    actual full-game performance still requires fresh independent evaluation.
+    """
+    if len(groups) < 2:
+        return 0.0, 0.0
+    values = np.asarray([np.mean([g for g, _ in rows]) for rows in groups.values()])
+    # Roots on one source seed may be correlated; within-seed deviations
+    # are averaged conservatively before pooling independent lineages.
+    sd = np.asarray([np.mean([z for _, z in rows]) for rows in groups.values()])
+    mean = float(values.mean())
+    se = float(np.sqrt(values.var(ddof=1) / len(values) + (sd**2).sum() / len(values) ** 2))
+    return mean, mean - 1.645 * se
+
+
 def training_identity(data, roots, pref, ties, controls, args, metadata, device):
     # Hash actual validated arrays (including controls), ordered root identity,
     # legal ordered arms and exact deck/seed-group partition. Counts alone
@@ -595,18 +694,55 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                 else torch.empty(0, device=device)
             )
 
-    rp = reference(pref, diff)
-    rt = reference(ties, diff)
+    uncertain = objective == "uncertainty"
+    if uncertain and (selection != "grouped" or ties):
+        raise ValueError("uncertainty uses grouped selection and all signed pairs, no tie anchors")
+    rp = reference(pref, diff) if not uncertain else None
+    rt = reference(ties, diff) if not uncertain else None
     rc = reference(controls, lambda r, j: lp(r, j, 1))
     bygroup = collections.defaultdict(list)
-    for j in ix(pref, "train"):
-        bygroup[seed_group(roots[pref[j][0]])].append(j)
+    if uncertain:
+        latent = latent_utilities(pref)
+        flat = [(i, a) for i, arms, _, _ in latent for a in arms]
+        sizes = np.array([len(r[1]) for r in latent])
+        starts = np.concatenate(([0], np.cumsum(sizes)))
+        ref = reference(flat, lambda r, j: lp(r, j, 1)).split(sizes.tolist())
+        targets = [
+            (r + 8 * torch.tensor(u, device=device, dtype=r.dtype)).softmax(0)
+            for r, (_, _, u, _) in zip(ref, latent, strict=True)
+        ]
+
+        def root_logits(q):
+            ids = np.concatenate([np.arange(starts[j], starts[j + 1]) for j in q])
+            return lp(flat, ids, 1).split(sizes[q].tolist())
+
+        for j, (i, *_) in enumerate(latent):
+            if cohort[i] == "train":
+                bygroup[seed_group(roots[i])].append(j)
+    else:
+        for j in ix(pref, "train"):
+            bygroup[seed_group(roots[pref[j][0]])].append(j)
+    if uncertain and len({seed_group(roots[r[0]]) for r in pref if cohort[r[0]] == "val"}) < 2:
+        raise RuntimeError("uncertainty validation requires independent own source seeds")
     if not bygroup or any(not len(ix(pref, p)) for p in ("val", "test")):
         raise RuntimeError("not enough separate seed groups with preferences for train/val/test")
     ctl = ix(controls, "train")
     neutral = ix(ties, "train")
     if len(ctl) < 8 or any(len(ix(controls, p)) < 3 for p in ("val", "test")):
         raise RuntimeError("need independent own-winner retention controls in all three splits")
+    if uncertain:
+        from winner_retention import family
+
+        required = {family(a[0]) for r in pref if cohort[r[0]] == "train" for a in r[1:3]}
+        for part in ("train", "val", "test"):
+            support = collections.defaultdict(set)
+            for i, a in controls:
+                if cohort[i] == part:
+                    support[family(a[0])].add(seed_group(roots[i]))
+            if any(len(support[f]) < 3 for f in required):
+                raise RuntimeError(f"insufficient independent winner controls by family: {part}")
+        if {seed_group(roots[r[0]]) for r in pref} & {seed_group(roots[i]) for i, _ in controls}:
+            raise RuntimeError("winner controls overlap preference source seeds")
     families = collections.Counter(pref[j][4] for j in ix(pref, "train"))
     median = np.median(list(families.values()))
     weights = np.array([r[3] * min(2.0, float(np.sqrt(median / max(1, families[r[4]])))) for r in pref])
@@ -628,6 +764,39 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     opt = torch.optim.AdamW([q for q in model.parameters() if q.requires_grad], lr=args.lr, weight_decay=0.01)
 
     def metrics(part):
+        if uncertain:
+            q = np.array([j for j, (i, *_) in enumerate(latent) if cohort[i] == part], int)
+            cc = ix(controls, part)
+            groups = collections.defaultdict(list)
+            kl_groups = collections.defaultdict(list)
+            family_kl = collections.defaultdict(list)
+            target_kl = collections.defaultdict(list)
+            with torch.no_grad():
+                for start in range(0, len(q), 16):
+                    ids = q[start : start + 16]
+                    for j, logits in zip(ids, root_logits(ids), strict=True):
+                        i, _, u, cov = latent[j]
+                        delta = (logits.softmax(0) - ref[j].softmax(0)).cpu().numpy()
+                        seed = seed_group(roots[i])
+                        groups[seed].append((float(delta @ u), float(np.sqrt(max(0.0, delta @ cov @ delta)))))
+                        target_kl[seed].append(
+                            float((targets[j] * (targets[j].clamp_min(1e-30).log() - logits.log_softmax(0))).sum())
+                        )
+                for j, k in zip(cc, control_kl(lp(controls, cc, 1), rc[cc]).cpu().tolist(), strict=True):
+                    i = controls[j][0]
+                    kl_groups[seed_group(roots[i])].append(k)
+                    family_kl[family(controls[j][1][0]) or "unknown"].append(k)
+            mean, lcb = uncertainty_gain(groups)
+            retention = float(np.mean([np.mean(x) for x in kl_groups.values()]))
+            return dict(
+                roots=len(q),
+                seed_groups=len(groups),
+                expected_gain=mean,
+                gain_lcb=lcb,
+                target_kl=float(np.mean([np.mean(x) for x in target_kl.values()])),
+                control_kl=retention,
+                control_families={k: dict(n=len(v), kl=float(np.mean(v))) for k, v in family_kl.items()},
+            )
         pp = ix(pref, part)
         cc = ix(controls, part)
         tt = ix(ties, part)
@@ -714,24 +883,38 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         print(json.dumps({"resumed_epochs": first_epoch, "epochs": args.epochs}), flush=True)
         del saved
     for epoch in range(first_epoch, args.epochs):
-        chosen = np.array([rng.choice(v, p=weights[v] / weights[v].sum()) for v in bygroup.values()])
+        chosen = np.array(
+            [rng.choice(v) if uncertain else rng.choice(v, p=weights[v] / weights[v].sum()) for v in bygroup.values()]
+        )
         for q in np.array_split(rng.permutation(chosen), max(1, (len(chosen) + 15) // 16)):
             c = rng.choice(ctl, size=min(32, len(ctl)), replace=False)
             t = rng.choice(neutral, size=min(16, len(neutral)), replace=False) if len(neutral) else []
-            la, lb = lp(pref, q, 1), lp(pref, q, 2)
-            w = torch.tensor(weights[q], device=device, dtype=torch.float32)
-            loss = preference_loss(lb - la, rp[q], w, objective) - 0.02 * (w * lb).sum() / w.sum()
-            loss += 0.5 * (lp(controls, c, 1) - rc[c]).square().mean()
-            if len(t):
-                loss += 0.25 * (diff(ties, t) - rt[t]).square().mean()
+            if uncertain:
+                # KL-proximal policy improvement on the complete candidate
+                # set. A zero posterior utility leaves the baseline intact;
+                # no individual uncertain pair is an equality constraint.
+                loss = torch.stack(
+                    [-(targets[j] * z.log_softmax(0)).sum() for j, z in zip(q, root_logits(q), strict=True)]
+                ).mean()
+                loss += control_kl(lp(controls, c, 1), rc[c]).mean()
+            else:
+                la, lb = lp(pref, q, 1), lp(pref, q, 2)
+                w = torch.tensor(weights[q], device=device, dtype=torch.float32)
+                loss = preference_loss(lb - la, rp[q], w, objective) - 0.02 * (w * lb).sum() / w.sum()
+                loss += 0.5 * (lp(controls, c, 1) - rc[c]).square().mean()
+                if len(t):
+                    loss += 0.25 * (diff(ties, t) - rt[t]).square().mean()
             opt.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             opt.step()
         val = metrics("val")
-        macro_change = validation_change(val, objective, selection)
-        prefix = "grouped_" if selection == "grouped" else ""
-        quality = -macro_change - 0.8 * val[prefix + "retention_rms"] - 0.4 * val[prefix + "tie_rms"]
+        if uncertain:
+            quality = val["gain_lcb"] - max(v["kl"] for v in val["control_families"].values())
+        else:
+            macro_change = validation_change(val, objective, selection)
+            prefix = "grouped_" if selection == "grouped" else ""
+            quality = -macro_change - 0.8 * val[prefix + "retention_rms"] - 0.4 * val[prefix + "tie_rms"]
         print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
         if best is None or quality > best[0]:
             best = (
@@ -916,9 +1099,9 @@ def main():
     p.add_argument("--lr", type=float, default=7e-5)
     p.add_argument(
         "--objective",
-        choices=("relative", "absolute"),
+        choices=("relative", "absolute", "uncertainty"),
         default="relative",
-        help="Research ablation: confidence-weighted absolute paired ranking and support-regularized validation",
+        help="Research objective: relative/absolute pair ranking or uncertainty-aware root utility",
     )
     p.add_argument(
         "--selection",
@@ -945,6 +1128,8 @@ def main():
         help="Additional native SHA-256 values explicitly qualified for matching action/obs/environment contracts; default exact wheel only",
     )
     args = p.parse_args()
+    if args.objective == "uncertainty":
+        args.selection = "grouped"
     if args.run and args.smoke_train:
         raise ValueError("choose training or CPU smoke, not both")
     torch.set_num_threads(2)
@@ -964,7 +1149,9 @@ def main():
         metadata["training_device"] = args.device
     proof = Provenance(metadata["model"], metadata["native"], metadata["ranker"], args.qualified_native)
     try:
-        roots, pref, ties, controls, status, source_hashes = load(args.sources, proof, not args.run)
+        roots, pref, ties, controls, status, source_hashes = load(
+            args.sources, proof, not args.run, args.objective == "uncertainty"
+        )
     finally:
         proof.close()
     if not roots:
@@ -996,7 +1183,11 @@ def main():
         ids = np.asarray([r[0] for r in sample])
         la = logps(model, torch.device("cpu"), data, ids, [r[1] for r in sample])
         lb = logps(model, torch.device("cpu"), data, ids, [r[2] for r in sample])
-        loss = torch.nn.functional.softplus(la - lb).mean()
+        loss = (
+            (lb - la).square().mean()
+            if args.objective == "uncertainty"
+            else torch.nn.functional.softplus(la - lb).mean()
+        )
         loss.backward()
         grads = [q.grad for q in model.parameters() if q.grad is not None]
         assert torch.isfinite(loss) and grads and all(torch.isfinite(g).all() for g in grads)
