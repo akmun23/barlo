@@ -84,8 +84,137 @@ def actor_canary(expected_sha):
                 exact_sample_greedy_forced=True,physical_order=True,play=True)
 
 
+def capture_canary(expected_sha):
+    """One fixed controlled native episode: no model or terminal label generation."""
+    import harvest_coverage as h
+    import mechanic_terminal_teacher as t
+    from own_terminal_teacher import Native, SuccessorNative
+
+    binary = next(Path(native.__file__).parent.glob('*.so'))
+    with binary.open('rb') as f:
+        sha = hashlib.file_digest(f,'sha256').hexdigest()
+    if sha != expected_sha or h.V3_HARVEST_NATIVE is not None:
+        raise ValueError('capture canary requires explicitly unqualified diagnostic binary')
+    if tuple(native.balatro_action_names())!=s.CANONICAL_ACTIONS or tuple(map(tuple,native.balatro_action_selection_map()))!=s.NATIVE_SELECTOR_MAP:
+        raise ValueError('diagnostic action ABI differs')
+    try:
+        h.require_v3_actor_contract()
+    except ValueError:
+        pass
+    else:
+        raise ValueError('diagnostic refuses enabled production gate')
+    env = h.BalatroVecEnv(1,threads=1,**s.exact_options({**h.mh.options(),'record':True}))
+    core = env._core
+    b = (env._obs,env._sel,env._masks,env._specs,env._hctx)
+    active = np.ones(1,np.uint8)
+    names = s.CANONICAL_ACTIONS
+    deck,seed = 'b_red',85550102
+    c = h.CoverageV3()
+    opened = ordered_once = False
+    captured = {}
+    try:
+        assert env._cards.shape==(1,s.WIDTH)
+        env.set_deck(0,deck,8)
+        core.reset_active(np.array([seed],np.uint64),active,*b)
+        computed_buf = s.Buffers(core,1)
+        for _ in range(80):
+            phase=h.PHASES[int(b[0][0,:len(h.PHASES)].argmax())]
+            mask,spec=b[2][0],b[3][0]
+            packet=computed_buf.rows(active,[0])
+            if phase=='blind':
+                a,p=names.index('SELECT_BLIND'),[]
+            elif phase=='cashout':
+                a,p=names.index('CASH_OUT'),[]
+            elif phase=='hand':
+                if not ordered_once and mask[s.HAND_ACTION] and packet.zone_counts[0,0]>5:
+                    a,p=s.HAND_ACTION,list(reversed(range(int(packet.zone_counts[0,0]))))
+                    ordered_once=True
+                else:
+                    a=names.index('PLAY')
+                    if not opened:
+                        choices=[k for k,m in enumerate(packet.plays[0]) if m>0]
+                        k=max(choices,key=lambda k:(packet.values[0,k,1],packet.values[0,k,0]))
+                        p=[j for j in range(s.WIDTH) if int(packet.plays[0,k])>>j&1]
+                    else:
+                        p=[next(j for j in range(s.WIDTH) if int(spec[0,2])>>j&1)]
+            elif phase=='shop':
+                choices=[int(a) for a in np.flatnonzero(mask) if names[a].startswith('OPEN_')]
+                if not opened and not choices:
+                    raise ValueError('fixed diagnostic first shop has no legal pack')
+                a,p=(choices[0] if not opened else names.index('END_SHOP')),[]
+                opened=True
+            elif phase.endswith('_pack'):
+                a,p=names.index('SKIP_PACK'),[]
+            else:
+                raise ValueError('unexpected diagnostic phase')
+            assert mask[a],(phase,names[a])
+            c.capture(core,b,0,deck,seed,a,p)
+            if a==s.HAND_ACTION or phase.endswith('_pack'):
+                captured.setdefault('order' if a==s.HAND_ACTION else 'pack',c.material[-1])
+            info=core.step_active(np.array([a],np.int32),s.pad_macro(a,p)[None],active,*b)
+            h.v3_transition_check(info,active)
+            assert not info['illegal'][0] and not info['truncated'][0]
+            if info['terminated'][0]:
+                break
+        else:
+            raise ValueError('diagnostic 80-step bound exceeded')
+        outcome=dict(won=bool(info['won'][0]),ante=int(info['ante'][0]),terminated=True,truncated=False)
+        roots=c.finish(c.legacy)
+        for r in roots:
+            r['outcome']=outcome
+        script=core.recorded_scripts([0])[0]
+        ep=dict(deck=deck,seed=seed,roots=roots,final_script=script,outcome=outcome,
+                decision_trace=c.trace,native_steps=int(info['steps'][0]),**h.coverage_v3_partition(script))
+        h.v3_replay_episode(env,ep)
+        assert set(captured)=={'order','pack'}, ('missing canary roots',list(captured))
+        for broken in (dict(ep,roots=[r for r in roots if r!=captured['pack']]),
+                       dict(ep,decision_trace=c.trace[:-1]),dict(ep,decision_trace=[*c.trace[:-1],[c.trace[-1][0],c.trace[-1][1]+[-1]]])):
+            try:
+                h.v3_replay_episode(env,broken)
+            except ValueError:
+                pass
+            else:
+                raise AssertionError('malformed actual trace accepted')
+    finally:
+        env.close()
+
+    class DiagnosticNative(SuccessorNative):
+        """Actual replay/checked_step only; production constructor remains blocked."""
+        def __init__(self, rows):
+            Native.__init__(self,rows,4,threads=1)
+        def grade(self,*args,**kwargs):
+            raise ValueError('diagnostic forbids terminal grading')
+
+    # Bound exact candidate execution: never claim full native preflight if only
+    # a subset is tested. Pack uses real plan_entries (actual canonical role).
+    results={}
+    for key,root in captured.items():
+        replay=DiagnosticNative([root])
+        try:
+            act=replay.reset([(0,0)],False)
+            on,rows,packet=replay.input_rows(act)
+            assert replay.verify(on,[0])==[True]
+            entry=t.v3_nominate(root,rows[0][0],rows[2][0],rows[3][0],packet,0)
+            arms=entry['actions']
+            results[key]=dict(arms=len(arms),preflight=0,max_picks=max(len(p) for _,p in arms))
+            if len(arms)>128:
+                continue
+            replay.public_computed[0]=tuple(z[0].copy() for z in packet.arrays())
+            if key=='pack':
+                entries=t.v3_plan_entries(replay,ep['role'])
+                assert len(entries)==1 and entries[0]['actions']==arms
+            else:
+                assert replay.preflight_arms({0:arms})=={(0,a) for a in arms}
+            results[key]['preflight']=len(arms)
+        finally:
+            replay.close()
+    return dict(status='DIAGNOSTIC-ONLY-UNQUALIFIED',native=sha,steps=len(c.trace),roots=len(roots),
+                replay_exact=True,malformed_rejected=3,candidates=results,terminal_labels=0)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native-sha',required=True)
+    parser.add_argument('--capture',action='store_true',help='bounded no-model native capture/replay diagnostic')
     args = parser.parse_args()
-    print(json.dumps(actor_canary(args.native_sha),sort_keys=True))
+    print(json.dumps((capture_canary if args.capture else actor_canary)(args.native_sha),sort_keys=True))
