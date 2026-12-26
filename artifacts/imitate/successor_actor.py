@@ -26,7 +26,7 @@ from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-public-context-v3"
+VERSION = "research-full-order-public-context-v4"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
@@ -35,6 +35,15 @@ ZONE_LIMITS = (
     ("hand", 24), ("joker", 20), ("consumable", 10), ("shop", 8),
     ("voucher", 4), ("booster", 4), ("pack", 8), ("unseen_pool", 120), ("held_tag", 12),
 )
+
+
+class UnsupportedPublicEvidence(ValueError):
+    """Native public posterior unavailable; preserve failure reason, never a loss."""
+    def __init__(self, details, contexts):
+        self.details = tuple(details)
+        self.contexts = contexts  # exact witnessed public rows, for the qualification ledger
+        super().__init__("unsupported clean public evidence: " + ", ".join(
+            f"lane {i} {reason}" for i, reason in self.details))
 
 
 class CapacityOverflow(ValueError):
@@ -63,7 +72,16 @@ def exact_options(options):
     """No proposal-based action pruning in the exact successor environment."""
     if options.get("reorder_mask", False) is not False:
         raise ValueError("successor reorder_mask must be False")
-    return dict(options, reorder_mask=False)
+    if options.get("obs_hide_face_down", True) is not True:
+        raise ValueError("public successor requires obs_hide_face_down=True")
+    return dict(options, reorder_mask=False, obs_hide_face_down=True)
+
+
+def require_public_core(core):
+    cfg = tuple(core.actor_public_config())
+    if cfg != (True, False) or any(type(x) is not bool for x in cfg):
+        raise ValueError("native actor is not exact public (hide_face_down=True, reorder_mask=False)")
+
 
 # Ordered exact schema, never infer a contract from width alone. The availability
 # segment separately distinguishes visible tags, trusted remembered history,
@@ -75,8 +93,11 @@ CONTEXT_LAYOUT = (
     ("source_availability", "tags-history-discard-v1", 3),
     ("copy_history", "public-copy-v1", 50),
     ("joker_memory", "public-acorn-memory-v1", 151),
+    ("hidden_slot_marks", "public-hidden-slot-marks-v1", 1+32*8),
 )
 CONTEXT_SIZE = sum(width for _, _, width in CONTEXT_LAYOUT)
+HIDDEN_SLOTS, HIDDEN_FIELDS = 32, 8
+RELATION_ENCODING = "first-shown-slot-representative-v1"
 
 
 def context_schema():
@@ -116,7 +137,62 @@ def public_contexts(core, lanes):
     availability = np.column_stack([np.ones(n), known, np.ones(n)]).astype(np.float32)
     copy = native("public_copy_contexts_v1", lanes, "copy_history")
     memory = native("public_joker_memories", lanes, "joker_memory")
-    return np.concatenate([tags, history, discard, availability, copy, memory], 1)
+    hidden = native("public_hidden_slot_contexts_v1", lanes, "hidden_slot_marks")
+    return np.concatenate([tags, history, discard, availability, copy, memory, hidden], 1)
+
+
+def hidden_slot_view(data):
+    segment = context_view(data, "hidden_slot_marks")
+    return segment[:, 0], segment[:, 1:].reshape(-1,HIDDEN_SLOTS,HIDDEN_FIELDS)
+
+
+def validate_hidden_context(data, counts):
+    availability, marks = hidden_slot_view(data)
+    known, enh, edition, seal, suit, ranks, face, relation = marks.transpose(2,0,1)
+    shown = np.arange(HIDDEN_SLOTS)[None] < counts[:, :1]
+    if (not np.isin(availability,[0,1]).all() or not np.isin(known,[0,1]).all()
+            or not np.isin(face,[0,1]).all() or (marks != np.floor(marks)).any()
+            or (marks[known == 0] != 0).any() or (marks[~shown] != 0).any()
+            or ((enh < 0)|(enh > 9)|(edition < 0)|(edition > 5)|(seal < 0)|(seal > 5)
+                |(suit < 0)|(suit > 4)|(ranks < 0)|(ranks >= 1 << 13)|(relation < -1)|(relation > 65535)).any()
+            # Native Stone enhancement index+1 == 7: original rank/suit unavailable.
+            or ((enh == 7) & ((suit != 0) | (ranks != 0))).any()
+            or (relation[availability == 1] == -1).any()):
+        raise ValueError("invalid native hidden-slot context")
+
+
+def require_clean_context(data, lanes=None):
+    """Explicit unsupported root disposition, not a silently masked training example."""
+    ids = list(range(len(data))) if lanes is None else list(lanes)
+    if len(ids) != len(data):
+        raise ValueError("public evidence lane mismatch")
+    available = context_view(data,"source_availability")
+    memory = context_view(data,"joker_memory")
+    hidden, _ = hidden_slot_view(data)
+    reasons = [(ids[i], reason) for flag,reason in (
+        (available[:,0], "tags-unavailable"), (available[:,1], "run-history-unknown"),
+        (available[:,2], "seen-discard-unavailable"), (memory[:,0], "joker-memory-unavailable"),
+        (hidden, "hidden-slot-posterior-unsupported")) for i in np.flatnonzero(flag != 1)]
+    if reasons:
+        affected = {i for i, _ in reasons}
+        raise UnsupportedPublicEvidence(reasons,{i: row.copy() for i,row in zip(ids,data,strict=True) if i in affected})
+
+
+def encoder_context(data):
+    """Keep raw native bytes for replay; replace arbitrary relation IDs semantically.
+
+    Every positive shared relation gets its first shown-slot index +1. Relation
+    equality is preserved and renumbering native groups has exactly no effect on
+    actor inputs. Zero means no relation; unsupported -1 cannot enter clean fit.
+    """
+    out = data.copy()
+    _, marks = hidden_slot_view(out)
+    for row in marks:
+        groups = {}
+        for slot, rel in enumerate(row[:,7]):
+            if rel > 0:
+                row[slot,7] = groups.setdefault(int(rel), slot+1) / HIDDEN_SLOTS
+    return out
 
 
 def validate_context(data, counts):
@@ -142,6 +218,7 @@ def validate_context(data, counts):
             or (memory[memory[:, 0] == 0, 1:] != 0).any()
             or (memory[:, 1:].sum(1) > counts[:, 1] + 1e-4).any()):
         raise ValueError("invalid masked public context")
+    validate_hidden_context(data,counts)
 
 JOKER_ACTION, HAND_ACTION = 140, 152
 JOKER_SELECTOR, HAND_SELECTOR = 20, 32
@@ -180,6 +257,7 @@ class Packet:
             if a.shape != s or a.dtype != dtype or not np.isfinite(a).all():
                 raise ValueError("invalid successor packet")
         validate_context(self.history, counts)
+        require_clean_context(self.history)
         for r, col in zip(*np.nonzero(self.order_valid), strict=True):
             sel = self.order_selector[r, col]
             if sel not in (JOKER_SELECTOR, HAND_SELECTOR):
@@ -198,8 +276,9 @@ class Packet:
         return self
 
     def device(self, dev, hctx):
+        require_clean_context(self.history)
         c = dict(zip(("glob", "items", "plays", "values", "public_history"),
-                     (torch.from_numpy(np.ascontiguousarray(v)).to(dev) for v in self.arrays()[:5]), strict=True))
+                     (torch.from_numpy(np.ascontiguousarray(v)).to(dev) for v in (*self.arrays()[:4],encoder_context(self.history))), strict=True))
         c["order"] = tuple(torch.from_numpy(np.ascontiguousarray(v)).to(dev) for v in self.arrays()[5:9])
         c["fool"] = c["glob"][:, FOOL].long()
         c["glob"] = c["glob"].clone()
@@ -214,7 +293,8 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
                     actions=list(actions), selectors=list(selectors), picks=WIDTH, flags=5,
                     context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
-                    actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False)
+                    actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
+                    relation_encoding=RELATION_ENCODING)
     if (len(actual_sha) != 64 or set(actual_sha) - set("0123456789abcdef")
             or tuple(native.balatro_selection_limits()) != LIMITS
             or [tuple(x) for x in native.balatro_actor_zone_limits()] != list(ZONE_LIMITS)
@@ -313,6 +393,7 @@ def pack_proposals(rows, masks, counts):
 class Buffers:
     """Single exact computed packet, one table/call per root; no old-shape inference."""
     def __init__(self, core, n):
+        require_public_core(core)
         self.core, self.n = core, n
         self.base = (np.zeros((n, GLOB), np.float32), np.zeros((n, ROWS, COLS), np.float32),
                      np.zeros((n, PLAYS), np.int32), np.zeros((n, PLAYS, 2), np.float32))
@@ -322,10 +403,12 @@ class Buffers:
         if len(set(on.tolist())) != len(on) or (on < 0).any() or (on >= self.n).any() or not np.asarray(active)[on].all():
             raise ValueError("inactive lane")
         counts = validate_zone_counts(self.core.actor_zone_counts(on.tolist()), len(on), on)
+        context = public_contexts(self.core, on)
+        validate_context(context,counts)
+        require_clean_context(context,on)
         self.core.computed(active, *self.base)
         masks = [[int(v) for v in row if v > 0][:2] for row in self.base[2][on]]
         tables = pack_proposals(self.core.public_order_proposals(on.tolist(), masks), masks, counts)
-        context = public_contexts(self.core, on)
         packet = Packet(*(a[on] for a in self.base), context, *tables, counts)
         return packet.validate()
 
@@ -635,6 +718,17 @@ def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample
             or obs.dtype != np.float32 or sel.dtype != np.float32 or hctx.dtype != np.int32
             or not np.isfinite(obs).all() or not np.isfinite(sel).all()):
         raise ValueError("unexpected successor flat actor input layout")
+    # Native slot marks are only for concealed cards. Bind stored per-slot
+    # evidence to the exact flat actor's public face-down/presence fields.
+    off, rows, cols = model.g["counts"]
+    if rows != 1 or cols != 10 or not np.array_equal(obs[:,off:off+len(ZONE_LIMITS)],counts):
+        raise ValueError("stored zone occupancy differs from exact flat actor counts")
+    off, rows, cols = model.g["hand"]
+    hand = obs[:,off:off+rows*cols].reshape(len(obs),rows,cols)
+    _, marks = hidden_slot_view(packet.history)
+    if (rows != WIDTH or not np.array_equal((hand[...,0] > 0).sum(1),counts[:,0])
+            or not np.array_equal(marks[:,:WIDTH,0] == 1, (hand[...,0] > 0) & (hand[...,7] > 0))):
+        raise ValueError("hidden-slot context does not match public hand concealment")
     c = packet.device(dev, hctx)
 
     def tensor(z):

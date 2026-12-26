@@ -26,9 +26,13 @@ def packet(counts, orders=()):
         q[row, col, :len(order)] = order
         f[row, col, 0], v[row, col], sel[row, col] = 2., True, kind
         masks[row, col], plays[row, 0] = 3, 3
+    history = np.zeros((n,s.CONTEXT_SIZE),np.float32)
+    s.context_view(history,"source_availability")[:] = 1
+    s.context_view(history,"joker_memory")[:,0] = 1
+    s.context_view(history,"hidden_slot_marks")[:,0] = 1
     return s.Packet(np.zeros((n, s.GLOB), np.float32), np.zeros((n, s.ROWS, s.COLS), np.float32),
                     plays, np.zeros((n, s.PLAYS, 2), np.float32),
-                    np.zeros((n, s.CONTEXT_SIZE), np.float32), q, f, v, sel, masks, zones(counts)).validate()
+                    history, q, f, v, sel, masks, zones(counts)).validate()
 
 
 def fixture(n):
@@ -144,7 +148,8 @@ def test_native_contract_and_overflow_not_loss():
     sha = "a"*64
     receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
                    picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS, precision="fp32",
-                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False)
+                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
+                   relation_encoding=s.RELATION_ENCODING)
     s.validate_native(native, actions, selectors, receipt, sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
@@ -163,6 +168,7 @@ def test_native_contract_and_overflow_not_loss():
 def test_single_combined_packet_and_exact_native_mask_provenance():
     order = [1, 0] + [-1]*22
     obs = SimpleNamespace(
+        actor_public_config=lambda: (True,False),
         actor_zone_counts=lambda lanes: zones([(3, 2)]*len(lanes)),
         computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
         tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
@@ -170,12 +176,18 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
         public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 48), np.float32),
         public_discard_contexts_v1=lambda lanes: np.ones((len(lanes), 53), np.float32),
         public_copy_contexts_v1=lambda lanes: np.zeros((len(lanes), 50), np.float32),
-        public_joker_memories=lambda lanes: np.zeros((len(lanes), 151), np.float32),
+        public_joker_memories=lambda lanes: np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
+        public_hidden_slot_contexts_v1=lambda lanes: np.tile(np.array([1.]+[0.]*256,np.float32),(len(lanes),1)),
         public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
     )
     b = s.Buffers(obs, 2)
+    with pytest.raises(s.UnsupportedPublicEvidence, match="run-history-unknown") as e:
+        b.rows(np.ones(2,np.uint8),[1,0])
+    assert e.value.details == ((1,"run-history-unknown"),)
+    assert e.value.contexts[1].shape == (658,)
+    obs.public_history_complete=lambda lanes: [True]*len(lanes)
     p = b.rows(np.ones(2, np.uint8), [1, 0])
-    assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability")[:, 1] == [0, 1])
+    assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability") == 1)
     c = p.device("cpu", np.zeros((2,32), np.int32))
     assert "public_history" in c and "order" in c
     obs.public_order_proposals = lambda lanes, masks: [[(20, order, 4, [0.]*6)] for _ in lanes]
@@ -239,11 +251,17 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
         a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p)
         assert a.item() == old_lp.argmax().item()
         assert (picks == -1).all() and lp.item() == old_lp.max().item()
+        bad=obs.copy()
+        bad[0,new.g["counts"][0]]=1
+        with pytest.raises(ValueError,match="occupancy"):
+            s.actor(new,"cpu",bad,sel,new_mask.numpy().astype(np.uint8),spec,ctx,p)
+
 
 
 def test_masked_context_is_verified_again_at_learner_boundary():
     p = packet([(3, 2)])
     memory = s.context_view(p.history, "joker_memory")
+    memory[0, 0] = 0
     memory[0, 1] = 1
     with pytest.raises(ValueError, match="masked"):
         p.validate()
@@ -254,6 +272,7 @@ def test_masked_context_is_verified_again_at_learner_boundary():
         p.validate()
     memory[0, 1] = 1
     history = s.context_view(p.history, "run_history")
+    s.context_view(p.history,"source_availability")[0,1] = 0
     history[0, 0] = 1
     with pytest.raises(ValueError, match="masked"):
         p.validate()
@@ -272,7 +291,7 @@ def test_masked_context_is_verified_again_at_learner_boundary():
 
 
 def test_same_width_reordered_segment_receipt_rejected():
-    assert s.CONTEXT_SIZE == 401
+    assert s.CONTEXT_SIZE == 658
     native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
                              balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
                              balatro_actor_zone_limits=lambda: s.ZONE_LIMITS)
@@ -281,13 +300,14 @@ def test_same_width_reordered_segment_receipt_rejected():
     meta = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
                 picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE,
                 order_proposals=s.PROPOSALS, precision="fp32",
-                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False)
+                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
+                   relation_encoding=s.RELATION_ENCODING)
     s.validate_native(native, actions, selectors, meta, sha)
     reordered = meta["context"][::-1]
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(meta, context=reordered), sha)
     with pytest.raises(ValueError, match="contract"):
-        s.validate_native(native, actions, selectors, dict(meta, context_columns=293), sha)
+        s.validate_native(native, actions, selectors, dict(meta, context_columns=401), sha)
 
 
 def test_public_pointer_hand_type_known_modifiers_debuffs_and_forced():
@@ -357,7 +377,7 @@ def test_native_actor_capacity_overflow_each_zone(zone):
         s.validate_zone_counts(counts,1,[7])
     assert e.value.details == ((7,name,limit+1,limit),)
     # Unsupported roots must stop before any computed/native actor input.
-    core = SimpleNamespace(actor_zone_counts=lambda lanes: counts,
+    core = SimpleNamespace(actor_public_config=lambda:(True,False),actor_zone_counts=lambda lanes: counts,
                            computed=lambda *a: pytest.fail("computed an overflow root"))
     with pytest.raises(s.CapacityOverflow,match=name):
         s.Buffers(core,1).rows(np.ones(1,np.uint8),[0])
@@ -371,9 +391,11 @@ def test_native_actor_zone_descriptor_and_config_are_exact():
     sha="a"*64
     meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,picks=24,flags=5,
               context=s.context_schema(),context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
-              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False)
+              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False,obs_hide_face_down=True,
+              relation_encoding=s.RELATION_ENCODING)
     s.validate_native(native,actions,selectors,meta,sha)
-    for wrong in (dict(meta,reorder_mask=True),dict(meta,actor_zones=meta["actor_zones"][::-1])):
+    for wrong in (dict(meta,reorder_mask=True),dict(meta,obs_hide_face_down=False),
+                  dict(meta,actor_zones=meta["actor_zones"][::-1]),dict(meta,relation_encoding="raw-id")):
         with pytest.raises(ValueError,match="contract"):
             s.validate_native(native,actions,selectors,wrong,sha)
     native.balatro_actor_zone_limits=lambda:s.ZONE_LIMITS[:-1]
@@ -381,7 +403,7 @@ def test_native_actor_zone_descriptor_and_config_are_exact():
         s.validate_native(native,actions,selectors,meta,sha)
     with pytest.raises(ValueError,match="occupancy"):
         s.validate_zone_counts([[24,20]],1)
-    assert s.exact_options({}) == {"reorder_mask":False}
+    assert s.exact_options({}) == {"reorder_mask":False,"obs_hide_face_down":True}
     with pytest.raises(ValueError,match="reorder_mask"):
         s.exact_options({"reorder_mask":True})
 
@@ -417,3 +439,61 @@ def test_forced_source_dispositions_are_not_dropped_or_misclassified():
     bad[1]=s.pad_macro(0,[0])
     with pytest.raises(ValueError,match="pointer"):
         s.decision_disposition(m,sp,ctx,occupancy,a,bad)
+
+
+def test_hidden_marks_exact_ranges_relation_semantics_and_unavailable():
+    p = packet([(3,2)])
+    available, raw = s.hidden_slot_view(p.history)
+    raw[0,0]=[1,1,1,1,1,1,0,123] # known base, no edition/seal, suit/rank bit
+    raw[0,1]=[1,1,1,1,1,1,0,123] # public equality to slot0
+    p.validate()
+    first=s.encoder_context(p.history)
+    raw[0,:2,7]=999
+    second=s.encoder_context(p.history)
+    assert np.array_equal(first,second)
+    assert raw[0,0,7]==999  # native raw evidence not mutated
+    raw[0,1,7]=1000
+    assert not np.array_equal(first,s.encoder_context(p.history))
+    # Stone never reveals original pips; unsupported -1 is not a group.
+    raw[0,2]=[1,7,1,1,0,0,0,-1]
+    with pytest.raises(ValueError,match="hidden-slot"):
+        p.validate() # flag still claims available, contradictory
+    available[0]=0
+    with pytest.raises(s.UnsupportedPublicEvidence,match="hidden-slot-posterior") as e:
+        p.validate()
+    assert e.value.details==((0,"hidden-slot-posterior-unsupported"),)
+    assert s.hidden_slot_view(e.value.contexts[0][None])[1][0,2,7]==-1
+    with pytest.raises(s.UnsupportedPublicEvidence):
+        p.device("cpu",np.zeros((1,32),np.int32))
+    raw[0,2,4]=1
+    with pytest.raises(ValueError,match="hidden-slot"):
+        p.validate()
+    raw[0,2,4],raw[0,2,7],available[0]=0,0,1
+    raw[0,31,0]=1 # outside every addressable actor hand
+    with pytest.raises(ValueError,match="hidden-slot"):
+        p.validate()
+
+
+def test_clean_unsupported_root_preserved_before_compute_and_oracle_config_rejected():
+    core=SimpleNamespace(
+        actor_public_config=lambda:(True,False),
+        actor_zone_counts=lambda lanes:zones([(2,2)]*len(lanes)),
+        public_history_complete=lambda lanes:[True]*len(lanes),
+        tag_contexts=lambda lanes:np.zeros((len(lanes),96),np.float32),
+        public_history_contexts_v1=lambda lanes:np.zeros((len(lanes),48),np.float32),
+        public_discard_contexts_v1=lambda lanes:np.zeros((len(lanes),53),np.float32),
+        public_copy_contexts_v1=lambda lanes:np.zeros((len(lanes),50),np.float32),
+        public_joker_memories=lambda lanes:np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
+        public_hidden_slot_contexts_v1=lambda lanes:np.zeros((len(lanes),257),np.float32),
+        computed=lambda *a:pytest.fail("computed an unsupported hidden root"),
+    )
+    b=s.Buffers(core,1)
+    with pytest.raises(s.UnsupportedPublicEvidence,match="hidden-slot-posterior") as e:
+        b.rows(np.array([1],np.uint8),[0])
+    assert len(e.value.contexts)==1
+    for cfg in ((False,False),(True,True)):
+        core.actor_public_config=lambda:cfg
+        with pytest.raises(ValueError,match="exact public"):
+            s.Buffers(core,1)
+    with pytest.raises(ValueError,match="hide_face_down"):
+        s.exact_options({"obs_hide_face_down":False})
