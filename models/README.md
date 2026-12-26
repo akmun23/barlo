@@ -111,8 +111,10 @@ Entries that clients can download include, in addition to the `.pt` metadata:
 
 - `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`
 - `model_json_file`, `model_json_sha256`, `model_json_bytes`
-- `format` (`barlo-safetensors-v1`, or `barlo-safetensors-v2` for
-  config-driven policy v2 / HL-Gauss value heads)
+- `format` (`barlo-safetensors-v1`, `barlo-safetensors-v2` for
+  config-driven policy v2 / HL-Gauss value heads, or unreleased
+  `barlo-safetensors-v3` for hand reorder)
+- optional generic `benchmarks` metadata for the client's model info panel
 - `min_client_version`
 - optional provenance fields for community models: `author`, `author_url`,
   `source_url`, `license`, `attribution`

@@ -43,6 +43,10 @@
         },
         "required_features": [],
         "optional_features": []
+      },
+      "benchmarks": {
+        "deck": "green",
+        "gold_win_rate": 0.370625
       }
     },
     "barlo-blue": {
@@ -86,6 +90,10 @@
         },
         "required_features": [],
         "optional_features": []
+      },
+      "benchmarks": {
+        "deck": "blue",
+        "gold_win_rate": 0.544
       }
     },
     "barlo-general": {
@@ -127,6 +135,25 @@
         },
         "required_features": [],
         "optional_features": []
+      },
+      "benchmarks": {
+        "gold_by_deck": {
+          "red": 0.35,
+          "blue": 0.544,
+          "yellow": 0.513,
+          "green": 0.361,
+          "black": 0.145,
+          "magic": 0.408,
+          "nebula": 0.286,
+          "ghost": 0.42,
+          "abandoned": 0.346,
+          "checkered": 0.375,
+          "zodiac": 0.453,
+          "painted": 0.298,
+          "anaglyph": 0.367,
+          "plasma": 0.204,
+          "erratic": 0.304
+        }
       }
     },
     "barlo-plasma": {
@@ -170,6 +197,10 @@
         },
         "required_features": [],
         "optional_features": []
+      },
+      "benchmarks": {
+        "deck": "plasma",
+        "gold_win_rate": 0.243
       }
     },
     "barlo-erratic": {
@@ -213,6 +244,10 @@
         },
         "required_features": [],
         "optional_features": []
+      },
+      "benchmarks": {
+        "deck": "erratic",
+        "gold_win_rate": 0.292
       }
     },
     "antezero-16m": {
