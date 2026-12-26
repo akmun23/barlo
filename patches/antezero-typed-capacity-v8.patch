@@ -1,6 +1,6 @@
 --- a/sim/src/obs/budget_preview.rs
 +++ b/sim/src/obs/budget_preview.rs
-@@ -236,3 +236,119 @@
+@@ -236,3 +236,134 @@
  	}
  	out
  }
@@ -10,34 +10,49 @@
 +/// (zero when absent), lower sample decile, one-hand clear. Not sequential clear.
 +pub const TYPED_CAPACITY_COLUMNS: usize = 3 + 5 * HandType::ALL.len();
 +
-+// Exact enumeration of a visible small hand in one independently reseeded
++// Exact enumeration of a visible representable hand in one independently reseeded
 +// chance world. The native scorer supplies uncapped scores and hand type.
-+// A prohibited type is unavailable; larger or concealed hands are invalid.
++// A prohibited type is unavailable; concealed and non-representable hands are invalid.
 +fn typed_scores(g: &Game) -> Option<[Option<f64>; HandType::ALL.len()]> {
 +	if g.flow.phase != Phase::Round
 +		|| g.is_terminal()
-+		|| g.areas.hand.cards.len() > 10
++		|| g.areas.hand.cards.len() > crate::balatro::MAX_HAND
 +		|| super::hidden_scoring_state(&g.areas)
 +	{
 +		return None;
 +	}
-+	let mut actions = Vec::new();
-+	g.legal_actions(&mut actions);
++	let forced = crate::actions::forced_mask(&g.areas.hand.cards)?;
 +	let flags = g.areas.eval_flags();
 +	let mut scratch = crate::game::Scratch::default();
 +	let mut best = [None; HandType::ALL.len()];
-+	for action in actions {
-+		let Action::Play(mask) = action else { continue };
-+		let Some((hand, _)) =
-+			super::candidates::rough_score(&g.areas, &g.blind, &g.hands, mask, flags).core
-+		else {
-+			continue;
-+		};
-+		let score = scratch.copy(g, &g.rng).preview_play(mask).ok()?;
-+		let at = &mut best[hand.index()];
-+		*at = Some(at.map_or(score, |old: f64| old.max(score)));
-+	}
-+	Some(best)
++	let mut invalid = false;
++	// Same exhaustive subset/forced selection as actions::legal_actions, but
++	// never builds the equally large discard action vector.
++	CardMask::for_each_subset(
++		g.areas.hand.cards.len(),
++		crate::game::Hand::HIGHLIGHT_LIMIT,
++		|mask| {
++			if invalid || !mask.contains_all(forced) {
++				return;
++			}
++			let Some((hand, _)) =
++				super::candidates::rough_score(&g.areas, &g.blind, &g.hands, mask, flags).core
++			else {
++				return;
++			};
++			let Ok(score) = scratch.copy(g, &g.rng).preview_play(mask) else {
++				invalid = true;
++				return;
++			};
++			if !score.is_finite() {
++				invalid = true;
++				return;
++			}
++			let at = &mut best[hand.index()];
++			*at = Some(at.map_or(score, |old: f64| old.max(score)));
++		},
++	);
++	(!invalid).then_some(best)
 +}
 +
 +/// First-hand type capacity after a supplied observed legal action sequence.
