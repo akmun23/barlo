@@ -57,10 +57,13 @@ def _contrasts(cards, hand, lo, hi, locked):
 
 def _pointer_orders(a, orders, spec, ctx):
     """Batch one verb through the actor's actual prefix and STOP masks."""
-    lo, hi, bits = map(int, spec[VMAP[a]])
-    if hi < 0:
-        yield from orders
+    vi = VMAP[a]
+    if vi < 0 or spec[vi, 1] < 0:
+        # Non-selection macros have no pointer. Never index selector -1:
+        # the last selector is the independent full-hand reorder gate.
+        yield from (p for p in orders if not p)
         return
+    lo, hi, bits = map(int, spec[vi])
     n = len(orders)
     eligible = ((bits >> torch.arange(s.WIDTH)) & 1).bool().expand(n, -1)
     required = eligible & torch.tensor([(int(c) & 512) != 0 for c in ctx[: s.WIDTH]])

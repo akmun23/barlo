@@ -160,3 +160,19 @@ def test_low_preview_and_same_order_declaration():
     assert (play, (0, 6)) in arms
     assert (pair, (5, 2)) in arms and (pair, (2, 5)) in arms
     assert (pair, (3, 6)) not in arms
+
+
+def test_nonselection_never_aliases_legal_full_hand_reorder():
+    obs, _, enable, run = fixture(7,1)
+    group(obs,"jokers")[0,1] = center("j_golden")
+    sale=enable("SELL_JOKER_0")
+    exit_=enable("CASH_OUT")
+    order=enable("REORDER_HAND",(7,7,127))
+    arms=run(sale)
+    assert (sale,()) in arms and (exit_,()) in arms
+    assert (order,tuple(reversed(range(7)))) in arms
+    assert (idx("END_SHOP"),()) not in arms
+    assert all(not p for a,p in arms if a in (sale,exit_))
+    spec=np.tile(np.array([0,-1,0],np.int32),(len(c.s.SEL_ACTIONS),1))
+    spec[c.VMAP[order]]=[7,7,127]
+    assert list(c._pointer_orders(sale,[(),(0,)],spec,np.zeros(32,np.int32)))==[()]
