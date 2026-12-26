@@ -9,8 +9,8 @@ from label_journal import encode, sha
 from mechanic_event_evidence import _PHASES, _SIZE
 from mechanic_evidence import _root_key, verify_native_source
 from mechanic_requirements import source
-from own_terminal_teacher import successor_terminal_status
-from successor_actor import CANONICAL_ACTIONS, decision_disposition
+from own_terminal_teacher import BootstrapNative, SuccessorNative, require_no_dead_end, successor_terminal_status
+from successor_actor import CANONICAL_ACTIONS
 from successor_journal import ordered_arm
 
 KIND = "successor-public-macro-v1"
@@ -99,9 +99,7 @@ class Outcome:
 def observe(info, active, on, arms, worlds, before, post, dispositions):
     """Strictly interpret actual native step results, never stale done-lane obs."""
     done = dict(successor_terminal_status(info, active))
-    dead = np.asarray(info.get("dead_end"))
-    if dead.shape != active.shape or not np.isin(dead[on], (0, 1)).all() or dead[on].any():
-        raise UnavailableProbe("simulator dead-end status missing or unsupported")
+    require_no_dead_end(info,active)
     if not np.array_equal(np.flatnonzero(active), on):
         raise ValueError("macro probe lane order differs")
 
@@ -146,6 +144,14 @@ def probe(native, root_index, episode, arms, *, budget=Budget()):
     Only public reseeded worlds, never the source game's actual future. All
     requested arms must succeed; a shortage aborts rather than filtering rows.
     """
+    if isinstance(native,BootstrapNative):
+        from successor_bootstrap_teacher import validate_identity
+        validate_identity(native.receipt["native"],native.config,native.policy_receipt)
+        context = dict(policy_kind="native-bootstrap-v1",policy_receipt_sha=digest(native.policy_receipt))
+    elif isinstance(native,SuccessorNative):
+        context = dict(policy_kind="learned-checkpoint",native_checkpoint_sha=sha(native.model_path))
+    else:
+        raise ValueError("macro probe unknown continuation context")
     root = verify_native_source(native, root_index, episode)
     arms, worlds = design(root, arms, budget)
     tasks = [(arm, world) for arm in arms for world in worlds]
@@ -155,9 +161,8 @@ def probe(native, root_index, episode, arms, *, budget=Budget()):
         active = native.reset([(root_index, world) for _, world in batch], True)
         on, b, packet = native.verify_packet(active, [root_index] * len(batch))
         actions, picks = native.forced_arms(active, [(root_index, a) for a, _ in batch])
-        disp = decision_disposition(b[2], b[3], b[4], packet.zone_counts, actions[on], picks[on])
         before = tuple(map(visible, b[0]))
-        info = native.core.step_active(actions, picks, active, *native.buf)
+        info, disp = native.checked_info(active, actions, picks, packet)
         results.extend(observe(info, active, on, [a for a, _ in batch], [w for _, w in batch],
                                before, native.buf[0], disp))
     outcomes = complete(arms, worlds, results)
@@ -168,7 +173,7 @@ def probe(native, root_index, episode, arms, *, budget=Budget()):
     files = tuple(Path(__file__).with_name(name) for name in names)
     receipt = dict(kind=KIND, scope="one native transition only; not training labels", root=_root_key(root),
                    episode=digest(episode), source_group=group, split=split, native=native.receipt["native"],
-                   actor_receipt=digest(native.receipt), native_checkpoint_sha=sha(native.model_path),
+                   actor_receipt=digest(native.receipt), context=context,
                    source_policy_kind="verified-script", source_script_sha=digest(root["script"]),
                    code=digest([(p.name, sha(p)) for p in files]), budget=asdict(budget), arms=arms, worlds=worlds)
     receipt["outcomes_sha"] = digest([asdict(o) for o in outcomes])

@@ -54,7 +54,8 @@ def identity(native_sha,config=DEFAULT):
         raise TypeError("bootstrap requires exact config")
     here=Path(__file__).parent
     names=(Path(__file__).name,"successor_actor.py","successor_mechanic_candidates.py","mechanic_terminal_teacher.py",
-           "own_action_teacher.py","last_blind_rescue_teacher.py","nebula_loss_shop_teacher.py","mechanic_coverage_audit.py")
+           "own_action_teacher.py","last_blind_rescue_teacher.py","nebula_loss_shop_teacher.py","mechanic_coverage_audit.py",
+           "own_terminal_teacher.py","successor_macro_probe.py","mechanic_evidence.py","harvest_coverage.py")
     files=[(name,sha256((here/name).read_bytes()).hexdigest()) for name in names]
     from antezero_agent import env as agent_env
 
@@ -67,6 +68,11 @@ def identity(native_sha,config=DEFAULT):
     return result
 
 
+def validate_identity(native_sha,config,receipt):
+    if type(receipt) is not dict or encode(receipt)!=encode(identity(native_sha,config)):
+        raise ValueError("bootstrap exact native/code/config policy identity differs")
+
+
 @dataclass(frozen=True)
 class Decision:
     arm: tuple
@@ -75,6 +81,14 @@ class Decision:
     tied: tuple
     unknown: tuple
     candidates: int
+
+
+def record_selection(tasks,actions,picks,decisions,evidence_trace):
+    """Record exact heuristic, ties and unresolved alternatives, not quality labels."""
+    for task,action,packed,decision in zip(tasks,actions,picks,decisions,strict=True):
+        if decision.arm!=(int(action),exact.unpack_macro(int(action),packed)):
+            raise ValueError("bootstrap continuation evidence/action differs")
+        evidence_trace(task,decision)
 
 
 def _masks(packet,row):

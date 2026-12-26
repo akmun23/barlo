@@ -326,10 +326,16 @@ def successor_terminal_status(info, active):
     return [(int(lane), [bool(w), int(a)]) for lane,w,a in zip(live[done],won[done],ante[done],strict=True)]
 
 
-class SuccessorNative(Native):
-    """Dormant strict full-order teacher. No historical ranker or width fallback."""
+def require_no_dead_end(info,active):
+    dead=np.asarray(info.get("dead_end"))
+    if dead.shape!=active.shape or not np.isin(dead[active.astype(bool)],(0,1)).all() or dead[active.astype(bool)].any():
+        raise ValueError("simulator dead-end unavailable, never terminal loss")
 
-    def __init__(self, rows, slots, *, receipt, model_path, threads=2):
+
+class SuccessorReplayNative(Native):
+    """Shared exact public replay/transition core; no continuation policy."""
+
+    def __init__(self, rows, slots, *, receipt, threads=2):
         import antezero_sim as sim
         from harvest_coverage import require_v3_actor_contract
         from label_journal import sha
@@ -338,9 +344,6 @@ class SuccessorNative(Native):
         require_v3_actor_contract()
         validate_native(sim, CANONICAL_ACTIONS, CANONICAL_SELECTORS, receipt, sha(next(Path(sim.__file__).parent.glob("*.so"))))
         self.receipt = json.loads(json.dumps(receipt))
-        self.model_path = Path(model_path)
-        if not self.model_path.is_file():
-            raise ValueError("successor terminal checkpoint absent")
         super().__init__(rows, slots, threads)
         if self.env._cards.shape != (slots,24) or tuple(self.env.actions) != CANONICAL_ACTIONS or tuple(self.env.sel_verbs) != CANONICAL_SELECTORS:
             self.close()
@@ -373,11 +376,14 @@ class SuccessorNative(Native):
             picks[lane]=pad_macro(action_index(arm),action_cards(arm))
         return act,picks
 
-    def checked_step(self, active, act, picks, packet):
+    def checked_info(self, active, act, picks, packet):
         from successor_actor import decision_disposition
         on=np.flatnonzero(active)
-        decision_disposition(self.buf[2][on],self.buf[3][on],self.buf[4][on],packet.zone_counts,act[on],picks[on])
-        info=self.core.step_active(act,picks,active,*self.buf)
+        disp=decision_disposition(self.buf[2][on],self.buf[3][on],self.buf[4][on],packet.zone_counts,act[on],picks[on])
+        return self.core.step_active(act,picks,active,*self.buf),disp
+
+    def checked_step(self, active, act, picks, packet):
+        info,_=self.checked_info(active,act,picks,packet)
         return successor_terminal_status(info,active)
 
     def preflight_arms(self, arms):
@@ -391,10 +397,8 @@ class SuccessorNative(Native):
             self.checked_step(active,*self.forced_arms(active,batch),packet)
         return set(tasks)
 
-    @torch.no_grad()
-    def grade(self, model, dev, tasks, trace=None):
-        from successor_actor import WIDTH, actor, validate_model_mapping
-        validate_model_mapping(model)
+    def _grade_tasks(self, tasks, choose, trace=None):
+        from successor_actor import WIDTH
         if len(set(tasks)) != len(tasks) or not tasks:
             raise ValueError("successor terminal invalid task batch")
         results={}
@@ -414,11 +418,13 @@ class SuccessorNative(Native):
                 if not active.any():
                     break
                 on,b,packet=self.input_rows(active)
-                a,p,*_=actor(model,dev,*b,packet)
+                a,p=choose(b,packet,[batch[lane] for lane in on])
+                if a.shape!=(len(on),) or p.shape!=(len(on),WIDTH) or a.dtype!=np.int32 or p.dtype!=np.int32:
+                    raise ValueError("successor continuation action contract differs")
                 act=np.full(self.n,-1,np.int32)
                 picks=np.full((self.n,WIDTH),-1,np.int32)
-                act[on]=a.detach().cpu().numpy().astype(np.int32)
-                picks[on]=p.detach().cpu().numpy().astype(np.int32)
+                act[on]=a
+                picks[on]=p
             else:
                 raise ValueError("successor terminal continuation exceeded bound")
         if set(results)!=set(tasks):
@@ -427,6 +433,73 @@ class SuccessorNative(Native):
 
     def grade_refill(self, *args, **kwargs):
         raise ValueError("successor refill scheduler not qualified")
+
+
+class SuccessorNative(SuccessorReplayNative):
+    """Exact learned continuation; unchanged checkpoint-based route."""
+
+    def __init__(self, rows, slots, *, receipt, model_path, threads=2):
+        self.model_path = Path(model_path)
+        if not self.model_path.is_file():
+            raise ValueError("successor terminal checkpoint absent")
+        super().__init__(rows,slots,receipt=receipt,threads=threads)
+
+    @torch.no_grad()
+    def grade(self, model, dev, tasks, trace=None):
+        from successor_actor import actor, validate_model_mapping
+        validate_model_mapping(model)
+
+        def choose(b,packet,live_tasks):
+            a,p,*_=actor(model,dev,*b,packet)
+            return a.detach().cpu().numpy().astype(np.int32),p.detach().cpu().numpy().astype(np.int32)
+
+        return self._grade_tasks(tasks,choose,trace)
+
+
+class BootstrapNative(SuccessorReplayNative):
+    """No learned checkpoint. Actual admission remains independently gated."""
+
+    def __init__(self, rows, slots, *, receipt, policy_receipt, episodes, config, threads=2):
+        # Never construct an environment on unqualified native/public ABI.
+        from harvest_coverage import require_v3_actor_contract
+        from mechanic_evidence import verify_native_source
+        from successor_bootstrap_teacher import validate_identity
+        require_v3_actor_contract()
+        validate_identity(receipt["native"],config,policy_receipt)
+        if not rows or len(episodes)!=len(rows):
+            raise ValueError("bootstrap exact source episode set missing")
+        super().__init__(rows,slots,receipt=receipt,threads=threads)
+        try:
+            self.policy_receipt=json.loads(json.dumps(policy_receipt))
+            self.config=config
+            for i,episode in enumerate(episodes):
+                verify_native_source(self,i,episode)
+        except BaseException:
+            self.close()
+            raise
+
+    def checked_step(self, active, act, picks, packet):
+        info,_=self.checked_info(active,act,picks,packet)
+        done=successor_terminal_status(info,active)
+        require_no_dead_end(info,active)
+        return done
+
+    def grade(self,tasks,trace=None,*,evidence_trace):
+        from successor_bootstrap_teacher import choose, record_selection, validate_identity
+        from successor_journal import require_aggregate_mechanic_prelabel
+        require_aggregate_mechanic_prelabel()
+        validate_identity(self.receipt["native"],self.config,self.policy_receipt)
+        if not callable(evidence_trace):
+            raise ValueError("bootstrap continuation evidence sink required")
+
+        def select(b,packet,live_tasks):
+            a,p,decisions=choose(*b,packet,self.config)
+            # Unresolved alternatives are not demonstrated bad. Preserve the
+            # selected heuristic's actual observed terminal result only.
+            record_selection(live_tasks,a,p,decisions,evidence_trace)
+            return a,p
+
+        return self._grade_tasks(tasks,select,trace)
 
 
 def worlds(i, stage, n):

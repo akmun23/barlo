@@ -191,3 +191,116 @@ def test_code_config_identity_no_checkpoint():
     a=b.identity(sha)
     assert a==b.identity(sha) and a["policy_kind"]=="native-bootstrap-v1" and "model_sha" not in a
     assert a["policy_sha"]!=b.identity(sha,b.Config(reserve=30))["policy_sha"]
+
+
+def test_bootstrap_identity_reject_checkpoint_or_tampered_config():
+    n='a'*64
+    receipt=b.identity(n)
+    b.validate_identity(n,b.DEFAULT,receipt)
+    for wrong in (dict(receipt,model_sha='b'*64),dict(receipt,policy_sha='b'*64),b.identity(n,b.Config(reserve=30))):
+        with pytest.raises(ValueError,match='identity differs'):
+            b.validate_identity(n,b.DEFAULT,wrong)
+
+
+def test_bootstrap_production_gates_before_replay_and_grade():
+    from own_terminal_teacher import BootstrapNative, SuccessorNative, SuccessorReplayNative
+
+    assert issubclass(BootstrapNative,SuccessorReplayNative) and not issubclass(BootstrapNative,SuccessorNative)
+    with pytest.raises(ValueError,match='not qualified'):
+        BootstrapNative([],1,receipt={},policy_receipt={},episodes=[],config=b.DEFAULT)
+    # Production aggregate gate is intentionally closed; even a call without
+    # any allocated native/actor/checkpoint must fail before touching it.
+    native=BootstrapNative.__new__(BootstrapNative)
+    assert not hasattr(native,'model_path')
+    with pytest.raises(ValueError,match='aggregate.*not yet qualified'):
+        native.grade([],evidence_trace=lambda *_:None)
+
+
+def test_shared_continuation_loop_exact_active_lanes_and_no_model():
+    from own_terminal_teacher import SuccessorReplayNative
+
+    class MockReplay:
+        n=2
+        steps=0
+
+        def reset(self,requests,reseed):
+            assert requests==[(0,31),(0,32)] and reseed
+            return np.ones(2,np.uint8)
+
+        def verify_packet(self,active,root_ids):
+            assert root_ids==[0,0]
+            return np.flatnonzero(active),None,None
+
+        def forced_arms(self,active,tasks):
+            return np.array([a for _,(a,_),_ in tasks],np.int32),np.stack([exact.pad_macro(*a) for _,a,_ in tasks])
+
+        def checked_step(self,active,act,picks,packet):
+            self.steps+=1
+            if self.steps==1:
+                assert active.tolist()==[1,1] and act.tolist()==[exact.JOKER_ACTION]*2
+                return [(0,[False,3])]
+            assert active.tolist()==[0,1] and act.tolist()==[-1,2]
+            assert (picks==-1).all()
+            return [(1,[True,9])]
+
+        def input_rows(self,active):
+            assert active.tolist()==[0,1]
+            return np.flatnonzero(active),None,None
+
+    task=(0,(exact.JOKER_ACTION,tuple(reversed(range(7)))))
+    tasks=[(*task,31),(*task,32)]
+    trace=[]
+    seen=[]
+
+    def select(_,packet,live_tasks):
+        seen.extend(live_tasks)
+        return np.array([2],np.int32),np.stack([exact.pad_macro(2,())])
+
+    assert SuccessorReplayNative._grade_tasks(MockReplay(),tasks,select,lambda *row:trace.append(row))=={tasks[0]:[False,3],tasks[1]:[True,9]}
+    assert seen==[tasks[1]] and [t[0] for t in trace]==[tasks[0],tasks[1],tasks[1]]
+    with pytest.raises(ValueError,match='action contract differs'):
+        SuccessorReplayNative._grade_tasks(MockReplay(),tasks,lambda *_:(np.array([2]),np.zeros((1,5),np.int32)))
+
+
+def test_learned_wrapper_preserves_shared_exact_actor_route(monkeypatch):
+    import torch
+    from own_terminal_teacher import SuccessorNative
+
+    model,device,packet=object(),object(),object()
+    arrays=[object() for _ in range(5)]
+    actions=np.array([exact.JOKER_ACTION],np.int32)
+    picks=exact.pad_macro(exact.JOKER_ACTION,tuple(reversed(range(7))))[None]
+    seen=[]
+    monkeypatch.setattr(exact,'validate_model_mapping',lambda m:seen.append(m))
+
+    def actor(m,d,*args):
+        assert m is model and d is device and args==(*arrays,packet)
+        return torch.from_numpy(actions),torch.from_numpy(picks),None
+
+    monkeypatch.setattr(exact,'actor',actor)
+    native=SuccessorNative.__new__(SuccessorNative)
+    tasks=[(0,(int(actions[0]),tuple(reversed(range(7)))),99)]
+
+    def run(actual,choose,trace):
+        assert actual==tasks and trace is None
+        a,p=choose(arrays,packet,actual)
+        assert np.array_equal(a,actions) and np.array_equal(p,picks)
+        return {tasks[0]:[True,9]}
+
+    native._grade_tasks=run
+    assert native.grade(model,device,tasks)=={tasks[0]:[True,9]} and seen==[model]
+
+
+def test_heuristic_trace_exact_selected_order_and_unresolved():
+    from dataclasses import replace
+
+    arm=(exact.JOKER_ACTION,tuple(reversed(range(7))))
+    unknown=(exact.JOKER_ACTION,tuple(range(7)))
+    decision=b.Decision(arm,.4,'heuristic', (arm,), (unknown,),2)
+    task=(0,arm,55)
+    a,p=np.array([arm[0]],np.int32),exact.pad_macro(*arm)[None]
+    seen=[]
+    b.record_selection([task],a,p,[decision],lambda *row:seen.append(row))
+    assert seen==[(task,decision)] and seen[0][1].unknown==(unknown,)
+    with pytest.raises(ValueError,match='evidence/action differs'):
+        b.record_selection([task],a,p,[replace(decision,arm=unknown)],lambda *_:pytest.fail('false evidence'))
