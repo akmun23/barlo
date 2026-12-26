@@ -33,26 +33,40 @@ def _key(row):
 def _features(row):
     if not row[0] or row[7]:
         return ()
-    # Enhancement, edition, seal, debuff, rank and suit. No hidden tie breaks.
-    return (_key(row) or "", *map(int, row[[4, 5, 6, 2, 3]]))
+    # Native exact public enhancement/edition/seal/debuff/pips, chip
+    # contribution and displayed scoring modifiers. Preserve fractional chips.
+    return (_key(row) or "", *map(int, row[[4, 5, 6, 2, 3]]), *map(float, row[[16, 14, 15, 24]]))
+
+
+def _slot_features(hand, cards, packet, row):
+    """Visible per-copy public history, never private times_played or a guess."""
+    keys = {i: _features(hand[i]) for i in cards}
+    if packet is not None and packet.history.shape[1:] == (s.CONTEXT_SIZE,):
+        data = s.context_view(packet.history[row : row + 1], "copy_history")[0]
+        for i in cards:
+            if keys[i]:
+                known = data[s.WIDTH + i] == 1
+                keys[i] += (int(known), float(data[i]) if known else 0.0)
+    return keys
 
 
 def _front(cards, prefix):
     return prefix + tuple(i for i in cards if i not in prefix)
 
 
-def _contrasts(cards, hand, lo, hi, locked):
+def _contrasts(cards, hand, lo, hi, locked, features=None):
     """Each size, both ends of rank/suit and modifier groups, every singleton."""
     fixed = tuple(i for i in cards if i in locked)
     free = tuple(i for i in cards if i not in locked)
-    features = {i: _features(hand[i]) for i in free}
+    if features is None:
+        features = {i: _features(hand[i]) for i in free}
     for size in range(max(lo, len(fixed)), min(hi, len(cards)) + 1):
         need = size - len(fixed)
         if need == 1:
             for i in free:
                 yield fixed + (i,)
         else:
-            for offset in (0, 4, 5):
+            for offset in (0, 4, 5, 6, 10):
                 order = sorted(free, key=lambda i: features[i][offset:] + features[i][:offset])
                 for seq in (order, order[::-1]):
                     yield fixed + tuple(seq[:need])
@@ -64,6 +78,7 @@ def _contrasts(cards, hand, lo, hi, locked):
 # explicit shortages for future chunked/refined nomination, never partial
 # catalogs disguised as complete or discarded as game losses.
 MAX_EXACT_TARGETS_PER_ROOT = 8192
+MAX_PHYSICAL_CHOICES_PER_ROOT = 8192
 
 
 class CandidateTargetShortage(ValueError):
@@ -85,6 +100,55 @@ class CandidateTargetShortage(ValueError):
             f"target catalog shortage: {action}:{item} needs {requested} root targets, limit {limit}; "
             f"ante {self.root['ante']} incumbent {self.root['action']}:{self.root['picks']} row {packet_row}"
         )
+
+
+class CandidatePhysicalSlotShortage(CandidateTargetShortage):
+    """At least this many physical play/discard proposals; no partial catalog."""
+
+    def __init__(self, action, requested, root, packet_row):
+        super().__init__(action, "physical-slot", requested, MAX_PHYSICAL_CHOICES_PER_ROOT, root, packet_row)
+        self.lower_bound = True
+        self.args = (str(self) + " (at least; catalog not exhausted)",)
+
+
+def _pip_groups(cards, hand, locked):
+    groups = defaultdict(list)
+    for i in cards:
+        h = hand[i]
+        # Stone has no public rank/suit. Face-down cards are not assigned an
+        # inferred pip. Physical alternatives already present remain intact.
+        if i not in locked and _features(h) and h[2] in range(2, 15) and h[3] in range(1, 5):
+            groups[int(h[2]), int(h[3])].append(i)
+    return {i: tuple(g) for g in groups.values() if len(g) > 1 for i in g}
+
+
+def _slot_substitutions(picks, groups):
+    """All distinct physical same-pip subsets for this *nominated* set.
+
+    Keep order positions of the original macro, fixed/locked cards and other
+    pips. No factorial permutations. Recurse lazily for enormous groups so
+    the caller can explicitly report a bounded-catalog shortage.
+    """
+    selected = defaultdict(list)
+    for i in picks:
+        if i in groups:
+            selected[groups[i]].append(i)
+    varying = [(g, tuple(sorted(chosen))) for g, chosen in selected.items() if len(g) > len(chosen)]
+    if not varying:
+        return
+
+    def visit(k, mapping):
+        if k == len(varying):
+            yield tuple(mapping.get(i, i) for i in picks)
+            return
+        pool, old = varying[k]
+        for new in combinations(pool, len(old)):
+            mapping.update(zip(old, new, strict=True))
+            yield from visit(k + 1, mapping)
+            for i in old:
+                del mapping[i]
+
+    yield from visit(0, {})
 
 
 def _exact_build_targets(cards, lo, hi, locked, item):
@@ -191,10 +255,28 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
     locked = {i for i in range(s.WIDTH) if ctx[i] & 512}
     target_catalog = _target_catalog(obs, mask, spec, vmap, locked, packet, dict(root, zone_counts=counts), packet_row)
     proposals = defaultdict(dict)
+    physical_count = 0
+    physical_seeds = defaultdict(dict)
+    discard_masks = set()
+    root_with_counts = dict(root, zone_counts=counts)
 
     def add(a, p):
-        if successor_legal_shape(a, p, mask, spec, vmap):
-            proposals[a][tuple(p)] = None
+        nonlocal physical_count
+        p = tuple(p)
+        if p in proposals.get(a, ()) or not successor_legal_shape(a, p, mask, spec, vmap):
+            return
+        if a == DISCARD:
+            # Native discard is an unordered bitset. Keep the actual first
+            # representative, count each physical mask only once.
+            key = frozenset(p)
+            if key in discard_masks:
+                return
+            discard_masks.add(key)
+        if family(NAMES[a]) in ("PLAY", "DISCARD"):
+            physical_count += 1
+            if physical_count > MAX_PHYSICAL_CHOICES_PER_ROOT:
+                raise CandidatePhysicalSlotShortage(NAMES[a], physical_count, root_with_counts, packet_row)
+        proposals[a][p] = None
 
     add(*base)
     if (mask[PLAY] or mask[DISCARD]) and base[0] not in (s.HAND_ACTION, s.JOKER_ACTION):
@@ -232,7 +314,8 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
             if verb == "PLAY":
                 for p in sorted(inherited):
                     add(a, p)
-            for p in _contrasts(cards, hand, lo, hi, locked):
+            features = _slot_features(hand, cards, packet, packet_row)
+            for p in _contrasts(cards, hand, lo, hi, locked, features):
                 add(a, p)
             # Keep each public play as a possible Burnt discard, including
             # low-score types. Declarations get their own STOP check below.
@@ -245,7 +328,20 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
                         ranks[hand[i, 2]].append(i)
                 for same in ranks.values():
                     for n in range(2, min(len(same), hi) + 1):
-                        add(a, tuple(same[:n]))
+                        for subset in combinations(same, n):
+                            add(a, tuple(sorted(set(subset) | (locked & set(cards)))))
+            # Close only nominated sets under replacements of the same
+            # visible pip, not the entire hand's factorial order space.
+            groups = _pip_groups(cards, hand, locked)
+            for p in tuple(proposals.get(a, ())):
+                # Even a set containing every available copy needs its
+                # order-sensitive front/reverse variants when copies differ.
+                if verb == "PLAY" and any(i in groups for i in p):
+                    physical_seeds[a][p] = None
+                for replacement in _slot_substitutions(p, groups):
+                    add(a, replacement)
+                    if verb == "PLAY":
+                        physical_seeds[a][replacement] = None
         elif verb in BUILD_ZONES:
             for p in target_catalog.get(a, ((),)):
                 add(a, p)
@@ -254,17 +350,29 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
 
     out = {}
     for a, orders in proposals.items():
+        if not orders:
+            continue
         valid = list(_pointer_orders(a, orders, spec, ctx))
         if family(NAMES[a]) == "PLAY":
             # Bound order expansion independently of preview score. Keep
-            # all original sets, expand one per size plus rescue/incumbent.
+            # all original sets, expand one per size plus rescue/incumbent
+            # and each visible physical-slot substitute.
             selected = {}
             for p in valid:
                 selected.setdefault(len(p), p)
             seeds = list(selected.values())
-            seeds.extend(p for p in valid if p in inherited)
-            variants = dict.fromkeys(q for p in seeds for q in (p[::-1], *(_front(p, (i,)) for i in p)))
+            seeds.extend(p for p in valid if p in inherited or p in physical_seeds[a])
+            variants = {}
+            for p in dict.fromkeys(seeds):
+                for q in (p[::-1], *(_front(p, (i,)) for i in p)):
+                    if q not in proposals[a] and q not in variants:
+                        if physical_count + len(variants) + 1 > MAX_PHYSICAL_CHOICES_PER_ROOT:
+                            raise CandidatePhysicalSlotShortage(
+                                NAMES[a], physical_count + len(variants) + 1, root_with_counts, packet_row
+                            )
+                        variants[q] = None
             if variants:
+                physical_count += len(variants)
                 valid.extend(_pointer_orders(a, variants, spec, ctx))
         # Discard and undirected targets resolve to bitsets. Preserve the
         # incumbent macro if present; all other ordinary target sets are

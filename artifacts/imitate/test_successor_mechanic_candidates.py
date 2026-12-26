@@ -212,3 +212,64 @@ def test_oversized_target_catalog_is_explicit_shortage_not_partial_nomination():
     assert err.value.limit == c.MAX_EXACT_TARGETS_PER_ROOT
     assert err.value.root["action"] == skip and err.value.root["picks"] == ()
     assert err.value.root["zone_counts"][0] == 24 and err.value.root["ante"] == 8
+
+
+def test_same_pip_physical_substitution_keeps_bonus_edition_seal_order_and_lock():
+    from itertools import combinations
+    from types import SimpleNamespace
+
+    obs, ctx, enable, run = fixture(7)
+    hand = group(obs, "hand")[:7]
+    hand[:, 1] = center("c_base")
+    hand[:, 2:4] = [[2, 1], [2, 1], [2, 1], [2, 1], [4, 2], [5, 3], [6, 4]]
+    hand[:, 16] = [2, 17.5, 2, 2, 4, 5, 6]
+    hand[2, 4], hand[3, 5] = 3, 1
+    ctx[4:7] = 1024 | np.array([4, 5, 6])
+    play = enable("PLAY", (2, 2, 127))
+    discard = enable("DISCARD", (2, 2, 127))
+    arms = run(play, (0, 1), plays=(3,))
+    for i, j in combinations(range(4), 2):
+        assert (play, (i, j)) in arms and (play, (j, i)) in arms
+        assert sum(a == discard and set(p) == {i, j} for a, p in arms) == 1
+    assert c._features(hand[1])[6] == 17.5
+    # Public per-copy history is separate from row times_played, which is not
+    # observable for indistinguishable copies. Hidden card stays untyped.
+    context = np.zeros((1, c.s.CONTEXT_SIZE), np.float32)
+    copy = c.s.context_view(context, "copy_history")
+    copy[0, [0, 1, c.s.WIDTH, c.s.WIDTH + 1]] = [1, 0, 1, 1]
+    packet = SimpleNamespace(history=context)
+    hand[1, 16] = hand[0, 16]
+    assert c._features(hand[0]) == c._features(hand[1])
+    features = c._slot_features(hand, range(7), packet, 0)
+    assert features[0][-2:] == (1, 1.0) and features[1][-2:] == (1, 0.0)
+    hand[3, 7] = 1
+    assert not c._slot_features(hand, range(7), packet, 0)[3]
+    before = c._pip_groups(range(7), hand, {0})
+    hand[3, 2:4] = 14, 4
+    assert c._pip_groups(range(7), hand, {0}) == before and 3 not in before
+    ctx[0] |= 512
+    arms = run(play, (0, 1), plays=(3,))
+    assert (play, (0, 2)) in arms and (play, (2, 0)) in arms
+    assert all(0 in p for a, p in arms if a in (play, discard))
+
+
+def test_burnt_same_rank_all_physical_masks_and_explicit_budget(monkeypatch):
+    from itertools import combinations
+
+    obs, _, enable, run = fixture(7)
+    hand = group(obs, "hand")[:7]
+    hand[:, 1] = center("c_base")
+    hand[:, 2] = 2
+    hand[:, 3] = [1, 2, 3, 4, 1, 2, 3]
+    hand[:, 16] = np.arange(7) + 2
+    d = enable("DISCARD", (2, 2, 127))
+    arms = run(d, (1, 0), plays=(3,))
+    assert arms[0] == (d, (1, 0))
+    assert {frozenset(p) for a, p in arms if a == d} == {frozenset(p) for p in combinations(range(7), 2)}
+    assert len(arms) == 21
+    monkeypatch.setattr(c, "MAX_PHYSICAL_CHOICES_PER_ROOT", 5)
+    with pytest.raises(c.CandidatePhysicalSlotShortage, match="at least") as e:
+        run(d, (1, 0), plays=(3,))
+    assert isinstance(e.value, c.CandidateTargetShortage)
+    assert e.value.requested == 6 and e.value.limit == 5 and e.value.lower_bound
+    assert e.value.root["picks"] == (1, 0) and e.value.root["ante"] == 8
