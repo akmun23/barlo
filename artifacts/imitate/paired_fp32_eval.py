@@ -43,6 +43,10 @@ def paired_eval(args):
         "slots": args.slots,
         "torch": str(torch.__version__),
     }
+    if args.base_ranker:
+        meta["base_ranker_sha"] = sha(args.base_ranker)
+    if args.candidate_model:
+        meta["candidate_model_sha"] = sha(args.candidate_model)
     db = sqlite3.connect(OUT / "paired_fp32_eval.sqlite3", timeout=60)
     db.execute("pragma journal_mode=WAL")
     db.execute("pragma synchronous=FULL")
@@ -57,8 +61,9 @@ def paired_eval(args):
             raise ValueError("this held-out seed panel already belongs to different artifacts")
     probe = BalatroVecEnv(1, threads=1, **mh.options())
     model, _ = load_policy(args.model, probe.groups, "cpu")
+    candidate = load_policy(args.candidate_model, probe.groups, "cpu")[0] if args.candidate_model else model
     probe.close()
-    model.eval_fp32 = True
+    model.eval_fp32 = candidate.eval_fp32 = True
     cool()
     torch.set_num_threads(2)
     torch.set_float32_matmul_precision("highest")
@@ -74,11 +79,13 @@ def paired_eval(args):
             for phase in ("base", "rescue") if b % 2 == 0 else ("rescue", "base"):
                 if db.execute("select 1 from chunks where key=? and phase=? and batch=?", (key, phase, b)).fetchone():
                     continue
-                ranker = None if phase == "base" else BlindRanker(args.ranker)
+                chosen = model if phase == "base" else candidate
+                ranker_path = args.base_ranker if phase == "base" else args.ranker
+                ranker = BlindRanker(ranker_path) if ranker_path else None
                 with gpu():
-                    model.to("cuda").eval()
-                    rows = games(model, todo[i : i + meta["chunk"]], torch.device("cuda"), args.slots, ranker=ranker)
-                    model.to("cpu")
+                    chosen.to("cuda").eval()
+                    rows = games(chosen, todo[i : i + meta["chunk"]], torch.device("cuda"), args.slots, ranker=ranker)
+                    chosen.to("cpu")
                     torch.cuda.empty_cache()
                 if any(r["truncated"] or not r["terminated"] for r in rows):
                     raise RuntimeError("unresolved game in validation panel")
@@ -133,6 +140,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default=str(OUT / "b_25_last.pt"))
     parser.add_argument("--ranker", default=str(OUT / "own_blind_ranker_extended_last.pt"))
+    parser.add_argument("--candidate-model")
+    parser.add_argument("--base-ranker")
     parser.add_argument("--seed-base", type=int, required=True)
     parser.add_argument("--games", type=int, default=1800)
     parser.add_argument("--slots", type=int, default=150)
