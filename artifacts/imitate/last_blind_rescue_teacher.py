@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import collections
 import gzip
+import hashlib
 import json
 from pathlib import Path
 
@@ -143,8 +144,20 @@ def probe(g, arm, world):
         return None
 
 
+def nomination_world(seed, index):
+    """Keep old short worlds; domain-hash long public identities to leave RNG-key room."""
+    identity = f"LAST-BLIND-NOM-{seed}-{index}"
+    raw = identity.encode("utf-8")
+    # Native stream names are concatenated with the seed in a 63-byte Key.
+    # At most 32 seed bytes leaves 31 for stream names (V19 targets need 23).
+    if len(raw) <= 32:
+        return identity
+    return "RB" + hashlib.blake2b(raw, digest_size=12, person=b"barlo-rescue-v1").hexdigest()
+
+
 def nominate(g, arms, seed):
-    vals = [[probe(g, a, f"LAST-BLIND-NOM-{seed}-{k}") for k in range(2)] for a in arms]
+    probe_worlds = [nomination_world(seed, k) for k in range(2)]
+    vals = [[probe(g, a, world) for world in probe_worlds] for a in arms]
     if any(v is None for v in vals[0]):
         return None
 
@@ -160,9 +173,12 @@ def nominate(g, arms, seed):
     # Keep one adverse comparator; if no better proxy exists, retain as an
     # explicitly nominated control rather than an invented positive.
     ids = list(dict.fromkeys([0, best, worst]))
-    return [arms[i] for i in ids], dict(
+    evidence = dict(
         proxy_positive=positive, proxy_before=before, proxy_best=after, proxy_worlds=2, proxies=[vals[i] for i in ids]
     )
+    if any(w.startswith("RB") for w in probe_worlds):
+        evidence["proxy_seeds"] = probe_worlds
+    return [arms[i] for i in ids], evidence
 
 
 def plan():

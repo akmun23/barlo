@@ -832,3 +832,27 @@ def test_terminal_replay_reencodes_current_actor_and_updates_only_head(monkeypat
     assert torch.equal(model.encoder.weight, actor_before)
     assert not torch.equal(model.terminal_win.weight, head_before)
     assert all(p.grad is None for p in model.parameters())
+
+
+def test_opening_nomination_worlds_fit_native_rng_key_and_preserve_main(monkeypatch):
+    import last_blind_rescue_teacher as rescue
+
+    # The existing main plan used this exact short public lineage identity.
+    assert rescue.nomination_world("ABCD1234", 0) == "LAST-BLIND-NOM-ABCD1234-0"
+    identity = "CLEAN-OPENING-8540-ABCD1234"
+    seeds = [rescue.nomination_world(identity, k) for k in range(2)]
+    assert all(len(s.encode()) == 26 and len(s.encode()) + len("resample_public_ancient") <= 63 for s in seeds)
+    assert len(set(seeds)) == 2
+    assert seeds == [rescue.nomination_world(identity, k) for k in range(2)]
+    assert rescue.nomination_world("CLEAN-OPENING-8541-ABCD1234", 0) != seeds[0]
+    assert rescue.nomination_world("CLEAN-OPENING-8540-ABCD1235", 0) != seeds[0]
+    calls = []
+
+    def probe(_g, arm, world):
+        calls.append((arm, world))
+        return [bool(arm), float(arm)]
+
+    monkeypatch.setattr(rescue, "probe", probe)
+    arms, evidence = rescue.nominate(None, [0, 1], identity)
+    assert arms == [0, 1] and evidence["proxy_seeds"] == seeds
+    assert calls == [(0, seed) for seed in seeds] + [(1, seed) for seed in seeds]
