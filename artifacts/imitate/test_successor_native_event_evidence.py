@@ -1,0 +1,176 @@
+"""One-step native diagnostics only. Board stages history loss explicitly.
+Seed headers describe origins, not replayable scripts or qualified roots.
+"""
+
+import json
+from hashlib import sha256
+
+import antezero_sim as sim
+import numpy as np
+import pytest
+import successor_actor as exact
+from harvest_coverage import coverage_v3_legal, v3_public_items
+from mechanic_coverage_audit import INV, group
+from mechanic_event_evidence import capture, event_comparisons
+from mechanic_evidence import Comparison, _root_key, derive_comparisons
+from mechanic_requirements import RULES, Evidence, Stage
+from test_successor_final_boss_candidates import PLAY, SELECT, Board, idx
+from test_successor_rare_candidates import DISCARD, END, USE, inject_jokers, small
+
+HAND = "seed RARERULE deck b_red stake 1\nselect\n"
+SHOP = "seed PC00017 deck b_checkered stake 1\nselect\nplay 0 1 2 3 5\ncash_out\n"
+
+
+def contrast(b, left, right, *events, structural=None):
+    before, _, mask, spec, ctx = (a[0] for a in b.base)
+    phase = ("blind", "hand", "cashout", "shop")[before[:10].argmax()]
+    script = {"blind": HAND.splitlines()[0] + "\n", "hand": HAND, "shop": SHOP}[phase]
+    context = exact.public_contexts(b.core, [0])[0]
+    legal = coverage_v3_legal(mask, spec)
+    root = dict(script=script, family=phase, ante=int(before[10]), action=left[0],
+                picks=left[1], hctx=ctx.tolist(), zone_counts=b.counts[0].tolist(),
+                legal=legal, public_items=v3_public_items(before, legal),
+                public_context_sha=sha256(context.tobytes()).hexdigest(),
+                diagnostic_obs_sha=sha256(before.tobytes()).hexdigest())
+    inputs = root, before, mask, spec, ctx, b.counts[0], context
+    assert {left, right} <= b.arms(left)
+    steps = []
+    for arm in (left, right):
+        b.reset()  # same StartPool entry and reset seed, checks all five buffers
+        np.testing.assert_array_equal(b.core.actor_zone_counts([0]), b.counts)
+        np.testing.assert_array_equal(exact.public_contexts(b.core, [0])[0], context)
+        assert not b.step(arm)["terminated"][0]
+        step = capture(root, before, arm, b.obs, world="staged-reset-1")
+        assert step.arm == arm and step.after == b.obs.tobytes()
+        steps.append(step)
+
+    def expected(effect, item):
+        row = Evidence(script, root["ante"], phase, effect, item, RULES[effect].contrast,
+                       Stage.NOMINATED, targets=(left[1], right[1]) if effect in ("enhance", "destroy", "death", "purple_seal") else (),
+                       planet_hand={"c_pluto": "HighCard", "c_mercury": "Pair"}.get(item, ""))
+        return Comparison(_root_key(root), left, right, row)
+
+    actual = event_comparisons(*inputs, *steps)
+    assert actual == tuple(expected(*event) for event in events)
+    if structural:
+        assert expected(*structural) in derive_comparisons(*inputs, (left, right))
+    return before, *(np.frombuffer(s.after, np.float32) for s in steps)
+
+
+def test_green_play_vs_discard_and_no_trigger_contrast():
+    b = small("j_green_joker")
+    old, play, discard = contrast(b, (PLAY, (0,)), (DISCARD, (0,)), ("scaling", "j_green_joker"))
+    assert [group(o, "jokers")[0, 14] for o in (old, play, discard)] == [0, 1, 0]
+    b.reset()
+    # Both legal plays grow Green. Neither arm preserves its starting Mult.
+    _, x, y = contrast(b, (PLAY, (0,)), (PLAY, (1,)))
+    assert group(x, "jokers")[0, 14] == group(y, "jokers")[0, 14] == 1
+
+
+def test_burnt_first_discard():
+    old, x, y = contrast(small("j_burnt"), (DISCARD, (0,)), (PLAY, (0,)), ("discard_event", "j_burnt"))
+    assert [tuple(group(o, "hand_levels")[11, :3]) for o in (old, x, y)] == [
+        (1, 5, 1), (2, 15, 2), (1, 5, 1)]
+
+
+def test_runner_declared_straight():
+    g = sim.Game("RARERULE", "b_red", 1)
+    inject_jokers(g, ["j_runner"])
+    g.step_observed("select")
+    state = json.loads(g.state_json())
+    # Purple has no play effect and distinguishes these staged cards from
+    # any matching base cards drawn on refill. A 2–6 straight stays below 300.
+    for i, card in enumerate(state["hand"][:5]):
+        suit, nominal = (("Hearts", .003), ("Diamonds", .002))[i % 2]
+        card.update(card=f"{suit[0]}_{6-i}", rank=6-i, suit=suit,
+                    suit_nominal_original=nominal, seal="Purple")
+    old, x, y = contrast(Board(json.dumps(state)), (idx("PLAY_STRAIGHT"), (4, 3, 2, 1, 0)),
+                         (PLAY, (0,)), ("scaling", "j_runner"))
+    assert [group(o, "jokers")[0, 18] for o in (old, x, y)] == [0, 15, 0]
+    assert group(x, "hand_levels")[7, 3] == 1
+
+
+@pytest.mark.parametrize("code,item,effect", [
+    ("0 3", "c_empress", "enhance"), ("0 12", "c_hanged_man", "destroy"),
+    ("0 13", "c_death", "death"), ("2 14", "c_medium", "purple_seal"),
+])
+def test_directed_card_events(code, item, effect):
+    g = sim.Game("RARERULE", "b_red", 1)
+    g.step_observed("select")
+    g.inject(f"inject_cons {code} 0")
+    b = Board(g.state_json())
+    hand = group(b.obs, "hand").copy()
+    order = sorted(range(8), key=lambda i: tuple(hand[i, 2:4]))
+    i, j = order[0], order[-1]
+    picks = ((i, j), (j, i)) if effect == "death" else ((i,), (j,))
+    old, x, y = contrast(b, (USE, picks[0]), (USE, picks[1]), (effect, item))
+    assert INV["center"][group(old, "consumables")[0, 1]] == item
+    for slot, out in ((i, x), (j, y)):
+        assert not group(out, "consumables").any()
+        rows = group(out, "hand")
+        matches = (rows[:, 0] > 0) & np.all(rows[:, 2:4] == hand[slot, 2:4], axis=1)
+        if effect == "death":
+            assert matches.sum() == 2
+        elif effect == "destroy":
+            assert not matches.any() and out[29] == old[29] - 1
+        elif effect == "enhance":
+            assert INV["center"][rows[slot, 1]] == "m_mult" and rows[slot, 14] == 4
+        else:
+            assert rows[slot, 5] == 4
+
+
+def test_gold_seal_payoff():
+    g = sim.Game("RARERULE", "b_red", 1)
+    g.step_observed("select")
+    state = json.loads(g.state_json())
+    state["hand"][0]["seal"] = "Gold"
+    old, x, y = contrast(Board(json.dumps(state)), (PLAY, (0,)), (PLAY, (1,)), ("payoff_gold", "Seal::Gold"))
+    assert group(old, "hand")[0, 5] == 1 and x[12] == old[12] + 3 == y[12] + 3
+
+
+@pytest.mark.parametrize("verb,mechanic,item", [
+    ("USE_CONS_0", "consumable_use_timing", "c_pluto"),
+    ("BUY_0", "purchase_preserve", "c_mercury"),
+    ("SELL_CONS_0", "consumable_sell_timing", "c_pluto"),
+])
+def test_shop_vs_preserve(verb, mechanic, item):
+    g = sim.Game("PC00017", "b_checkered", 1)
+    for action in ("select", "play 47", "cash_out"):
+        g.step_observed(action)
+    inject_jokers(g, ["j_constellation"])
+    g.inject("inject_cons 1 8 0")
+    g.inject("inject_cons 1 0 0")
+    state = json.loads(g.state_json())
+    offer = state["consumables"].pop()
+    offer["added_to_deck"] = False
+    state["shop_jokers"][0] = offer
+    # Buy and sale are structural only. Check their native consequences separately.
+    events = (("specialize", "c_pluto"), ("consumable_scaling", "j_constellation")) if verb == "USE_CONS_0" else ()
+    old, x, y = contrast(Board(json.dumps(state)), (idx(verb), ()), (END, ()), *events,
+                         structural=(mechanic, item))
+
+    def inventory(obs):
+        return [INV["center"][r[1]] for r in group(obs, "consumables") if r[0]]
+
+    assert inventory(old) == inventory(y) == ["c_pluto"]
+    assert x[3] and y[0] and old[12] == y[12]
+    assert inventory(x) == (["c_pluto", "c_mercury"] if verb == "BUY_0" else [])
+    if verb == "BUY_0":
+        assert old[12] - x[12] == group(old, "shop")[0, 9] > 0
+    elif verb == "SELL_CONS_0":
+        assert x[12] - old[12] == group(old, "consumables")[0, 10] > 0
+    else:
+        assert x[12] == old[12]
+        assert tuple(group(x, "hand_levels")[11, :3]) == (2, 15, 2)
+        assert group(x, "jokers")[0, 15] == np.float32(1.1)
+        assert group(old, "jokers")[0, 15] == group(y, "jokers")[0, 15] == 1
+
+
+def test_economy_skip_vs_small_blind():
+    state = json.loads(sim.Game("RARERULE", "b_red", 1).state_json())
+    state["blind_tags"]["Small"] = "tag_economy"
+    old, x, y = contrast(Board(json.dumps(state)), (idx("SKIP_BLIND"), ()), (SELECT, ()),
+                         ("tag_history_cash", "tag_economy"))
+    assert INV["tag"][group(old, "blind_tags")[0, 0]] == "tag_economy"
+    assert x[0] and x[26] == 2 and x[33] == 1 and y[1] and y[33] == 0
+    assert x[12] == 2 * old[12] == 2 * y[12] > 0
