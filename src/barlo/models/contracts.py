@@ -23,17 +23,25 @@ FORMAT_V1 = "barlo-safetensors-v1"
 FORMAT_V2 = "barlo-safetensors-v2"
 # v3: unreleased hand-reorder contract (actions v2 + env v2, policy v1).
 FORMAT_V3 = "barlo-safetensors-v3"
+# v4: entity-token observation + factored op action space (AnteZero v0.2.0
+# architecture family). Separate from the old flat-policy formats.
+FORMAT_V4 = "barlo-safetensors-v4"
 OBS_SCHEMA_V1 = "barlo-obs-v1"
 ACTION_SCHEMA_V1 = "barlo-actions-v1"
 ACTION_SCHEMA_V2 = "barlo-actions-v2"  # v1 + REORDER_HAND (action 152, selection verb 32)
 ENV_SCHEMA_V1 = "barlo-env-v1"
 ENV_SCHEMA_V2 = "barlo-env-v2"
+OBS_SCHEMA_ENTITY = "barlo-obs-entity-v1"
+ACTION_SCHEMA_FACTORED = "barlo-actions-factored-v1"
+ENV_SCHEMA_ENTITY = "barlo-env-entity-v1"
 HAND_REORDER_PATCH_SHA256 = "ae304a3262f6ef0773b9c6cffe7dfed21d86737dc973a5597de946453301d743"
 SIM_COMMIT = "4475dadcdebca50653143f1a6d8185f82c69ddc3"
 ARCH_POLICY_V1 = {"id": "policy", "version": 1}
 ARCH_POLICY_V2 = {"id": "policy", "version": 2}
+ARCH_ENTITY_V1 = {"id": "entity-policy", "version": 1}
 RUNTIME_CANDLE_POLICY_V1 = "candle-policy-v1"
 RUNTIME_CANDLE_POLICY_V2 = "candle-policy-v2"
+RUNTIME_CANDLE_ENTITY = "candle-entity-v1"
 STATE_STATELESS = {"kind": "stateless"}
 
 BASELINE_CONTRACT: dict[str, Any] = {
@@ -64,12 +72,22 @@ HAND_REORDER_CONTRACT: dict[str, Any] = {
     "env_schema": ENV_SCHEMA_V2,
 }
 
+ENTITY_CONTRACT: dict[str, Any] = {
+    **copy.deepcopy(BASELINE_CONTRACT),
+    "obs_schema": OBS_SCHEMA_ENTITY,
+    "action_schema": ACTION_SCHEMA_FACTORED,
+    "env_schema": ENV_SCHEMA_ENTITY,
+    "arch": copy.deepcopy(ARCH_ENTITY_V1),
+    "runtime": RUNTIME_CANDLE_ENTITY,
+}
+
 # The contract of each defined format. The format is the gate released clients
 # check, so a format never covers a second contract.
 FORMAT_CONTRACTS = {
     FORMAT_V1: BASELINE_CONTRACT,
     FORMAT_V2: POLICY_V2_CONTRACT,
     FORMAT_V3: HAND_REORDER_CONTRACT,
+    FORMAT_V4: ENTITY_CONTRACT,
 }
 
 # Selection verbs of each action schema: the rows of the sel_verb embedding.
@@ -133,8 +151,23 @@ RELEASED_CLIENTS: dict[str, dict[str, Any]] = {
         "state_kinds": ["stateless"],
         "features": [],
     },
+    "1.4.0": {
+        "formats": [FORMAT_V1, FORMAT_V2, FORMAT_V3, FORMAT_V4],
+        "obs_schemas": [OBS_SCHEMA_V1, OBS_SCHEMA_ENTITY],
+        "action_schemas": [ACTION_SCHEMA_V1, ACTION_SCHEMA_V2, ACTION_SCHEMA_FACTORED],
+        "env_schemas": [ENV_SCHEMA_V1, ENV_SCHEMA_V2, ENV_SCHEMA_ENTITY],
+        "sim_commits": [SIM_COMMIT],
+        "arch": [
+            copy.deepcopy(ARCH_POLICY_V1),
+            copy.deepcopy(ARCH_POLICY_V2),
+            copy.deepcopy(ARCH_ENTITY_V1),
+        ],
+        "runtimes": [RUNTIME_CANDLE_POLICY_V1, RUNTIME_CANDLE_POLICY_V2, RUNTIME_CANDLE_ENTITY],
+        "state_kinds": ["stateless"],
+        "features": [],
+    },
 }
-LATEST_RELEASED_CLIENT = "1.3.0"
+LATEST_RELEASED_CLIENT = "1.4.0"
 
 
 class ContractError(ValueError):
@@ -235,6 +268,8 @@ def normalize_contract(raw: Any, *, format: str) -> dict[str, Any]:
         raise ContractError("policy v1 requires runtime 'candle-policy-v1'")
     if normalized["arch"] == ARCH_POLICY_V2 and normalized["runtime"] != RUNTIME_CANDLE_POLICY_V2:
         raise ContractError("policy v2 requires runtime 'candle-policy-v2'")
+    if normalized["arch"] == ARCH_ENTITY_V1 and normalized["runtime"] != RUNTIME_CANDLE_ENTITY:
+        raise ContractError("entity-policy v1 requires runtime 'candle-entity-v1'")
     return normalized
 
 
@@ -287,6 +322,141 @@ def validate_policy_config(config: Any, *, arch_version: int = 1) -> None:
     if not isinstance(value_bins, int) or isinstance(value_bins, bool) or value_bins < 0:
         raise ContractError("config.value_bins must be a non-negative integer")
     _validate_value_range(config.get("value_range"), required=value_bins > 0)
+
+
+ENTITY_TOK_VOCAB = [13, 335, 5, 15, 9, 5, 5, 256, 32]
+ENTITY_GLOB_VOCAB = [6, 9, 16, 31, 31, 25, 25, 13, 335, 335]
+ENTITY_TOK_FLOAT = 30
+ENTITY_GLOB_FLOAT = 216
+ENTITY_OP_FLOAT = 7
+ENTITY_MAX_HAND = 32
+ENTITY_MAX_DEST = 32
+ENTITY_FX_COLS = 105
+
+
+def validate_entity_config(config: Any) -> None:
+    """Validate the config for the entity-policy architecture family."""
+    if not isinstance(config, dict):
+        raise ContractError("model config must be an object")
+    if config.get("arch") != "entity-policy":
+        raise ContractError(f"entity-policy model config requires arch='entity-policy' (got {config.get('arch')!r})")
+    for key in ("d_model", "layers", "heads"):
+        value = config.get(key)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ContractError(f"config.{key} must be a positive integer")
+    ff_mult = config.get("ff_mult", 4)
+    if not isinstance(ff_mult, int) or isinstance(ff_mult, bool) or ff_mult <= 0:
+        raise ContractError("config.ff_mult must be a positive integer")
+    if config["d_model"] % config["heads"] != 0:
+        raise ContractError(
+            f"config.d_model={config['d_model']} must be divisible by config.heads={config['heads']}"
+        )
+    dropout = config.get("dropout", 0.0)
+    if not isinstance(dropout, (int, float)) or isinstance(dropout, bool) or dropout < 0:
+        raise ContractError("config.dropout must be a non-negative number")
+    for key in ("allow_skip", "deck_tokens", "build_previews", "order_gain", "null_sorts"):
+        if key in config and not isinstance(config[key], bool):
+            raise ContractError(f"config.{key} must be a boolean")
+    pc = config.get("play_candidates", 8)
+    if not isinstance(pc, int) or isinstance(pc, bool) or not 0 <= pc <= 48:
+        raise ContractError("config.play_candidates must be an integer in 0..=48")
+    mr = config.get("max_rearranges", 2)
+    if not isinstance(mr, int) or isinstance(mr, bool) or not 0 <= mr <= 255:
+        raise ContractError("config.max_rearranges must be an integer in 0..=255")
+
+
+def expected_entity_tensors(config: dict[str, Any]) -> dict[str, list[int]]:
+    d = int(config["d_model"])
+    layers = int(config["layers"])
+    ff = d * int(config.get("ff_mult", 4))
+    n_kinds = 22
+    n_centers = 335
+    out: dict[str, list[int]] = {}
+    for i, v in enumerate(ENTITY_TOK_VOCAB):
+        out[f"tok_emb.{i}.weight"] = [v, d]
+    out["tok_lin.weight"] = [d, ENTITY_TOK_FLOAT]
+    out["tok_lin.bias"] = [d]
+    for i, v in enumerate(ENTITY_GLOB_VOCAB):
+        out[f"glob_emb.{i}.weight"] = [v, d]
+    out["glob_lin.weight"] = [d, ENTITY_GLOB_FLOAT]
+    out["glob_lin.bias"] = [d]
+    out["in_norm.weight"] = [d]
+    out["in_norm.bias"] = [d]
+    for i in range(layers):
+        p = f"encoder.layers.{i}"
+        for s, shape in [
+            ("self_attn.in_proj_weight", [3 * d, d]),
+            ("self_attn.in_proj_bias", [3 * d]),
+            ("self_attn.out_proj.weight", [d, d]),
+            ("self_attn.out_proj.bias", [d]),
+            ("linear1.weight", [ff, d]),
+            ("linear1.bias", [ff]),
+            ("linear2.weight", [d, ff]),
+            ("linear2.bias", [d]),
+            ("norm1.weight", [d]),
+            ("norm1.bias", [d]),
+            ("norm2.weight", [d]),
+            ("norm2.bias", [d]),
+        ]:
+            out[f"{p}.{s}"] = shape
+    out["out_norm.weight"] = [d]
+    out["out_norm.bias"] = [d]
+    out["op_kind.weight"] = [n_kinds, d]
+    out["op_tgt.weight"] = [d, d]
+    out["op_tgt.bias"] = [d]
+    out["op_feat.weight"] = [d, 5 + ENTITY_OP_FLOAT]
+    out["op_feat.bias"] = [d]
+    out["op_cards.weight"] = [d, d]
+    out["op_cards.bias"] = [d]
+    out["op_score.0.weight"] = [d, 2 * d]
+    out["op_score.0.bias"] = [d]
+    out["op_score.2.weight"] = [1, d]
+    out["op_score.2.bias"] = [1]
+    out["ptr_q0.0.weight"] = [d, 3 * d]
+    out["ptr_q0.0.bias"] = [d]
+    out["ptr_q0.2.weight"] = [d, d]
+    out["ptr_q0.2.bias"] = [d]
+    out["ptr_k.weight"] = [d, d]
+    out["ptr_k.bias"] = [d]
+    out["ptr_upd.weight"] = [d, d]
+    out["ptr_upd.bias"] = [d]
+    out["ptr_norm.weight"] = [d]
+    out["ptr_norm.bias"] = [d]
+    out["ptr_stop.weight"] = [1, d]
+    out["ptr_stop.bias"] = [1]
+    out["dst_q.0.weight"] = [d, 3 * d]
+    out["dst_q.0.bias"] = [d]
+    out["dst_q.2.weight"] = [d, d]
+    out["dst_q.2.bias"] = [d]
+    out["dst_k.weight"] = [d, d]
+    out["dst_k.bias"] = [d]
+    out["dst_pos.weight"] = [ENTITY_MAX_DEST, d]
+    out["value.0.weight"] = [d, d]
+    out["value.0.bias"] = [d]
+    out["value.2.weight"] = [1, d]
+    out["value.2.bias"] = [1]
+    out["fx"] = [n_centers, ENTITY_FX_COLS]
+    out["fx_lin.weight"] = [d, ENTITY_FX_COLS]
+    return out
+
+
+def validate_entity_tensor_manifest(config: dict[str, Any], tensors: dict[str, dict[str, Any]]) -> None:
+    expected = expected_entity_tensors(config)
+    missing = sorted(set(expected) - set(tensors))
+    extra = sorted(set(tensors) - set(expected))
+    if missing or extra:
+        parts = []
+        if missing:
+            parts.append(f"missing tensors: {', '.join(missing[:5])}")
+        if extra:
+            parts.append(f"unexpected tensors: {', '.join(extra[:5])}")
+        raise ContractError("entity-policy tensor list mismatch: " + "; ".join(parts))
+    for name, shape in expected.items():
+        meta = tensors[name]
+        if meta["shape"] != shape:
+            raise ContractError(f"tensor {name!r} shape mismatch: {meta['shape']} != {shape}")
+        if meta["dtype"] != "float32":
+            raise ContractError(f"tensor {name!r} must be float32 for entity-policy v1")
 
 
 def format_for_selection_verbs(rows: int) -> str:
@@ -353,9 +523,12 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
     if "min_client_version" in manifest:
         _nonempty_str(manifest["min_client_version"], "min_client_version")
     arch = contract["arch"]
-    if arch["id"] != "policy":
+    if arch["id"] == "policy":
+        validate_policy_config(manifest.get("config"), arch_version=int(arch["version"]))
+    elif arch["id"] == "entity-policy":
+        validate_entity_config(manifest.get("config"))
+    else:
         raise ContractError(f"unsupported model contract arch: {arch!r}")
-    validate_policy_config(manifest.get("config"), arch_version=int(arch["version"]))
 
     st = manifest.get("safetensors")
     if not isinstance(st, dict):
@@ -379,6 +552,8 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
                 raise ContractError(
                     f"tensor {name!r} must be float32 for policy v{contract['arch']['version']}"
                 )
+    if contract["arch"] == ARCH_ENTITY_V1:
+        validate_entity_tensor_manifest(manifest["config"], tensors)
     verbs = SELECTION_VERBS.get(contract["action_schema"])
     shape = tensors.get("sel_verb.weight", {}).get("shape")
     if verbs is not None and shape is not None and shape[:1] != [verbs]:

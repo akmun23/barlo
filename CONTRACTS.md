@@ -195,6 +195,17 @@ reserved here for policy v2/AnteZero-16M, so hand reorder uses v3.)
 | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` |
 | `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/2` | `candle-policy-v2` |
 | `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v2` | `barlo-env-v2` | `policy/1` | `candle-policy-v1` |
+| `barlo-safetensors-v4` | `barlo-obs-entity-v1` | `barlo-actions-factored-v1` | `barlo-env-entity-v1` | `entity-policy/1` | `candle-entity-v1` |
+
+**Format v4 / entity-policy (2026-12-26):** `format: "barlo-safetensors-v4"`,
+`arch: {"id": "entity-policy", "version": 1}`, runtime `candle-entity-v1`,
+`obs_schema: barlo-obs-entity-v1`, `action_schema: barlo-actions-factored-v1`,
+`env_schema: barlo-env-entity-v1`. Supports the entity-token observation and
+factored op/card/destination action family used by third-party AnteZero v0.2.0
+models. Config/options and full tensor shapes are validated by the client and
+publisher. First published model: community `antezero-v020` by namecallfilter
+(format conversion of the upstream MIT release; separate from Barlo-trained
+models).
 
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
@@ -205,6 +216,7 @@ reserved here for policy v2/AnteZero-16M, so hand reorder uses v3.)
 | `1.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
 | `1.2.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
 | `1.3.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2`, `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v1`, `barlo-actions-v2` | `barlo-env-v1`, `barlo-env-v2` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
+| `1.4.0` | v1, v2, v3, `barlo-safetensors-v4` | `barlo-obs-v1`, `barlo-obs-entity-v1` | `barlo-actions-v1`, `barlo-actions-v2`, `barlo-actions-factored-v1` | `barlo-env-v1`, `barlo-env-v2`, `barlo-env-entity-v1` | `policy/1`, `policy/2`, `entity-policy/1` | `candle-policy-v1`, `candle-policy-v2`, `candle-entity-v1` | `stateless` | `[]` |
 
 The publish pipeline refuses a model unless `min_client_version` is a released
 client in this table and that client supports the model's format, schemas,
@@ -474,4 +486,5 @@ challenges, which are not simulated.
 | 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |
 | 2026-12-26 | C3, C6 | policy/2, `barlo-safetensors-v2`, `candle-policy-v2` | Added config-driven policy v2 with HL-Gauss categorical value head (`value_bins`/`value_range`), explicit contract block parsing, and client v1.2.0 support; first published model is community `antezero-16m` from happyPydog (format conversion, attributed). | `barlo-client` v1.2.0; `barlo` exporter/contracts/publisher + signed registry; old v1 clients reject format v2 before download. |
 | 2026-12-26 | C2, C5, C6 | actions v2, env v2, `barlo-safetensors-v3` | Added unreleased hand-reorder contract (append-only `REORDER_HAND`, pinned env patch); assigned format v3 to avoid colliding with published policy-v2 format v2. | `barlo` PR #4 adapted; `barlo-client` PR #1 adapted; no v3 model published. |
+| 2026-12-26 | C1, C2, C3, C5, C6 | `barlo-safetensors-v4`, `entity-policy/1`, `candle-entity-v1` | Added entity-token/factored-op model family support for third-party AnteZero v0.2.0 (community model by namecallfilter), with `barlo-obs-entity-v1`, `barlo-actions-factored-v1`, `barlo-env-entity-v1`, client 1.4.0, and full attribution/format conversion. Existing flat-policy formats unchanged; old clients reject v4 before download. | `barlo-client` v1.4.0; `barlo` exporter/contracts/registry; community mirror `nickzltk/barlo-client-community@244b68a…`. |
 | 2026-12-26 | C1, C5, C6 | candidate fixed simulator (unreleased) | Vendor + fix 12 public-information simulator issues in `barlo-internal/AnteZero-Simulator`; same obs/action lengths but changed obs values/masks, preview/determinization and replay semantics. Needs new obs/env schema ids, sim_commit/wheel hash, format/client support before publish; existing `4475dad` sim remains authoritative for published v1/v2/v3 models. | `barlo-internal` `AnteZero-Simulator/` + `docs/SIM-FIX-PLAN-2026-12-26.md`; no client/model release yet; run metadata fields added to `eval_master_canonical.py`. |

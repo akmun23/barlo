@@ -103,14 +103,14 @@ def test_changed_contract_requires_format_or_client_version_bump():
     with pytest.raises(ContractError, match="baseline contract"):
         normalize_contract(changed, format=FORMAT_V1)
 
-    v4_format = "barlo-safetensors-v4"
-    assert normalize_contract(changed, format=v4_format) == changed
+    future_format = "barlo-safetensors-v5"
+    assert normalize_contract(changed, format=future_format) == changed
     with pytest.raises(ContractError, match="does not support format"):
-        validate_for_release(changed, format=v4_format, min_client_version="0.1.0")
+        validate_for_release(changed, format=future_format, min_client_version="0.1.0")
 
     clients = copy.deepcopy(RELEASED_CLIENTS)
     clients["0.2.0"] = {
-        "formats": [FORMAT_V1, v4_format],
+        "formats": [FORMAT_V1, future_format],
         "obs_schemas": ["barlo-obs-v1", "barlo-obs-v2"],
         "action_schemas": ["barlo-actions-v1"],
         "env_schemas": ["barlo-env-v1"],
@@ -120,7 +120,7 @@ def test_changed_contract_requires_format_or_client_version_bump():
         "state_kinds": ["stateless"],
         "features": [],
     }
-    validate_for_release(changed, format=v4_format, min_client_version="0.2.0", released_clients=clients)
+    validate_for_release(changed, format=future_format, min_client_version="0.2.0", released_clients=clients)
     # A changed contract on the old format must raise min_client_version above
     # every released client that supports the old format.
     with pytest.raises(ContractError, match="already-shipped gate"):

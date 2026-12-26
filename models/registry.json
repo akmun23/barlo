@@ -3,7 +3,7 @@
   "hf_repo": "nickzltk/barlo",
   "models": {
     "barlo-green": {
-      "display_name": "Barlo Green — Green Deck / Gold Stake",
+      "display_name": "Barlo Green \u2014 Green Deck / Gold Stake",
       "description": "Green/Gold specialist: equal-weight soup of fine-tune checkpoints u600-u1000.",
       "file": "barlo_green/model.pt",
       "revision": "6c541cc125dd7cef0d50140bcc2fc24a03d7ee7a",
@@ -51,8 +51,8 @@
       }
     },
     "barlo-blue": {
-      "display_name": "Barlo Blue — Blue Deck / Gold Stake",
-      "description": "Blue/Gold model — same weights as barlo-general (v2, all-decks Gold fine-tune); no separate Blue specialist published.",
+      "display_name": "Barlo Blue \u2014 Blue Deck / Gold Stake",
+      "description": "Blue/Gold model \u2014 same weights as barlo-general (v2, all-decks Gold fine-tune); no separate Blue specialist published.",
       "file": "barlo_blue/model.pt",
       "revision": "f4d79ca21096e8697b096090e6de2840ed638af0",
       "sha256": "11998a8b05fa8115669002e4b4f4db114fa973a4adec87a93e0cb25cde6976f3",
@@ -99,7 +99,7 @@
       }
     },
     "barlo-general": {
-      "display_name": "Barlo — all 15 decks / Gold Stake",
+      "display_name": "Barlo \u2014 all 15 decks / Gold Stake",
       "description": "All-decks Gold fine-tune (soup u450-u600 of general_gold_ft3) of the upstream AnteZero Run95 generalist; all 15 decks at Gold stake.",
       "file": "barlo_general/model.pt",
       "revision": "f4d79ca21096e8697b096090e6de2840ed638af0",
@@ -178,7 +178,7 @@
       }
     },
     "barlo-plasma": {
-      "display_name": "Barlo Plasma — Plasma Deck / Gold Stake",
+      "display_name": "Barlo Plasma \u2014 Plasma Deck / Gold Stake",
       "description": "Plasma/Gold specialist: equal-weight soup of fine-tune checkpoints u550-u700.",
       "file": "barlo_plasma/model.pt",
       "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
@@ -225,7 +225,7 @@
       }
     },
     "barlo-erratic": {
-      "display_name": "Barlo Erratic — Erratic Deck / Gold Stake",
+      "display_name": "Barlo Erratic \u2014 Erratic Deck / Gold Stake",
       "description": "Erratic/Gold specialist: equal-weight soup of fine-tune checkpoints u450-u600.",
       "file": "barlo_erratic/model.pt",
       "revision": "268f06e50e128f4e22ef2cf454c4e814293ca428",
@@ -319,6 +319,98 @@
       "attribution": "AnteZero-16M by happyPydog (https://huggingface.co/happyPydog/AnteZero-16M). Independently trained reproduction of AnteZero Large; simulator, observation/action layout and policy architecture from namecallfilter/antezero (MIT, commit 4475dadcdebca50653143f1a6d8185f82c69ddc3). Safetensors export is a format conversion of the original weights.",
       "benchmarks": {
         "gold_win_rate": 0.44993882646691635
+      }
+    },
+    "antezero-v020": {
+      "display_name": "AnteZero v0.2.0",
+      "description": "Community model by namecallfilter: official AnteZero v0.2.0 entity-token policy trained on all 15 decks and all 8 stakes (6.3M params).",
+      "file": "antezero_v020/model.pt",
+      "revision": "244b68a1967bb05093ab558f8e5cf1673c14b870",
+      "sha256": "ea28506dc6a7016b73e0f921c5fe2f1b25caab34b9e13e49d9aced9d89ffaef8",
+      "bytes": 37473639,
+      "decks": "all",
+      "stakes": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8
+      ],
+      "role": "community",
+      "card": "models/antezero_v020/CARD.md",
+      "config": "models/antezero_v020/config.json",
+      "metrics": "models/antezero_v020/metrics.json",
+      "headline": "Author-reported 94% White / 12% Gold across all 15 decks (all stakes; fixed panel; not independently reproduced)",
+      "hf_repo": "nickzltk/barlo-client-community",
+      "safetensors_file": "antezero_v020/model.safetensors",
+      "safetensors_sha256": "e4a00575eeff77e991aadd9e9dd13a0b1c2a46b964f262adb5283bcc5fc4b9b3",
+      "safetensors_bytes": 25289424,
+      "model_json_file": "antezero_v020/model.json",
+      "model_json_sha256": "afba888de0e5ae6d2e1558c84bf6537a90d954592bdfde84151f523c2b460ceb",
+      "model_json_bytes": 16835,
+      "format": "barlo-safetensors-v4",
+      "min_client_version": "1.4.0",
+      "contract": {
+        "obs_schema": "barlo-obs-entity-v1",
+        "action_schema": "barlo-actions-factored-v1",
+        "env_schema": "barlo-env-entity-v1",
+        "sim_commit": "4475dadcdebca50653143f1a6d8185f82c69ddc3",
+        "arch": {
+          "id": "entity-policy",
+          "version": 1
+        },
+        "runtime": "candle-entity-v1",
+        "state": {
+          "kind": "stateless"
+        },
+        "required_features": [],
+        "optional_features": []
+      },
+      "author": "namecallfilter",
+      "author_url": "https://github.com/namecallfilter/antezero",
+      "source_url": "https://github.com/namecallfilter/antezero/releases/tag/v0.2.0",
+      "license": "MIT",
+      "attribution": "AnteZero v0.2.0 by namecallfilter (https://github.com/namecallfilter/antezero/releases/tag/v0.2.0), upstream commit 426c6ba49ebedb106caec86c920c8f729513422c. Official upstream AnteZero model, separate from Barlo. Safetensors export is a format conversion of the original model.pt weights; no retraining. Upstream AnteZero is MIT licensed.",
+      "benchmarks": {
+        "white_win_rate": 0.94,
+        "gold_win_rate": 0.12,
+        "white_by_deck": {
+          "red": 0.96,
+          "blue": 0.99,
+          "yellow": 0.97,
+          "green": 0.96,
+          "black": 0.83,
+          "magic": 0.95,
+          "nebula": 0.93,
+          "ghost": 0.93,
+          "abandoned": 0.94,
+          "checkered": 0.96,
+          "zodiac": 0.98,
+          "painted": 0.92,
+          "anaglyph": 0.94,
+          "plasma": 0.91,
+          "erratic": 0.95
+        },
+        "gold_by_deck": {
+          "red": 0.12,
+          "blue": 0.24,
+          "yellow": 0.21,
+          "green": 0.13,
+          "black": 0.03,
+          "magic": 0.15,
+          "nebula": 0.1,
+          "ghost": 0.12,
+          "abandoned": 0.11,
+          "checkered": 0.12,
+          "zodiac": 0.17,
+          "painted": 0.05,
+          "anaglyph": 0.08,
+          "plasma": 0.06,
+          "erratic": 0.1
+        }
       }
     }
   }

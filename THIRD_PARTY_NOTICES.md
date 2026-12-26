@@ -72,6 +72,30 @@ and evaluation CSV preserved. The model is an independently trained
 reproduction of AnteZero Large using the upstream AnteZero simulator,
 observation/action layout and policy architecture at commit `4475dadc…`.
 
+
+## AnteZero v0.2.0 (community model)
+
+- Original model: <https://github.com/namecallfilter/antezero/releases/tag/v0.2.0>
+- Author: **namecallfilter** (<https://github.com/namecallfilter/antezero>)
+- Release tag: `v0.2.0`, source commit `426c6ba49ebedb106caec86c920c8f729513422c`
+- Original asset: `antezero-v0.2.0.pt`
+- Original asset SHA-256: `ea28506dc6a7016b73e0f921c5fe2f1b25caab34b9e13e49d9aced9d89ffaef8`
+- Original asset size: 37,473,639 bytes
+- License: **MIT** (upstream repository; license text is the same AnteZero MIT notice above)
+
+Barlo redistributes a float32 safetensors format conversion of the original
+AnteZero v0.2.0 checkpoint (unchanged weights, no retraining; critic and
+optimizer state omitted) via `nickzltk/barlo-client-community`, with
+attribution and the original model card, source config and license preserved.
+The model is a separate third-party model by namecallfilter, not trained or
+maintained by Barlo. Its author-reported results have not been independently
+reproduced by Barlo.
+
+The observation/action/architecture contract for AnteZero v0.2.0 is
+`barlo-safetensors-v4` / `entity-policy/1` / `candle-entity-v1`, with
+observation schema `barlo-obs-entity-v1`, factored action schema
+`barlo-actions-factored-v1`, and environment schema `barlo-env-entity-v1`.
+
 ## Balatro
 
 Balatro is a game by LocalThunk, published by Playstack. Barlo is not

@@ -102,9 +102,11 @@ attributed community conversions live at
 binaries are committed to git. Model cards and raw results are in
 [`models/`](models/). To publish a better model, see
 [`models/README.md`](models/README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
-Community models (e.g. `antezero-16m` by happyPydog) include author/source
-attribution and use the policy v2 contract (`barlo-safetensors-v2`) when their
-value head or config differs from the v1 baseline.
+Community models (e.g. `antezero-16m` by happyPydog and `antezero-v020` by
+namecallfilter) include author/source attribution and use the contract version
+that matches their architecture/observation/action family
+(`barlo-safetensors-v2` for config-driven policy v2, `barlo-safetensors-v4` for
+the entity-token/factored-op family).
 
 ## Model/client compatibility (must-read for model or contract changes)
 
