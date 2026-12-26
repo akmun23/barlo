@@ -8,15 +8,19 @@ The fixed independent confirmation set is kept separate from adaptive discovery.
 from __future__ import annotations
 
 import argparse
+import collections
 import json
+import sqlite3
 import time
+import zlib
 
 import numpy as np
 import torch
+from antezero_agent.env import DECKS
 from blind_ranker import BlindRanker
 from computed import load_policy
 from imitate import cool, gpu
-from label_journal import run_batched
+from label_journal import run_batched, sha
 from own_terminal_teacher import BASE, MODEL, worlds
 from strategic_pairs import PairNative, sample
 
@@ -33,16 +37,113 @@ def paired_stats(x, y):
     return dict(n=n, gain=gain, harm=harm, mean=mean, se=float(np.sqrt(max(var, 0))))
 
 
+def coverage_sample(n, seed):
+    """Freeze diverse real shop decisions from completed own games.
+
+    Three quarters target Antes 1–4 (engine building, the main failure
+    source); the remainder ensures late-game survival and resale coverage.
+    One root per independent source seed, with balanced deck/outcome strata.
+    """
+    path = BASE / "overnight_coverage.sqlite3"
+    rng = np.random.default_rng(seed)
+    bank = collections.defaultdict(list)
+    with sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=60) as db:
+        db.execute("BEGIN")
+        for (blob,) in db.execute("select payload from games order by seed,deck"):
+            ep = json.loads(zlib.decompress(blob))
+            if not ep["outcome"]["terminated"] or ep["outcome"]["truncated"]:
+                continue
+            for r in ep["roots"]:
+                if r["family"] == "shop" and not r["picks"]:
+                    bank[r["deck"], r["ante"], ep["outcome"]["won"]].append(r)
+    for rows in bank.values():
+        rng.shuffle(rows)
+    out, used, counts = [], set(), collections.Counter()
+    while len(out) < n:
+        before = len(out)
+        for deck in DECKS:
+            early = counts[deck, "early"] < 3 * (counts[deck, "late"] + 1)
+            candidates = [k for k, rows in bank.items() if k[0] == deck and rows and (k[1] <= 4) == early]
+            if not candidates:
+                candidates = [k for k, rows in bank.items() if k[0] == deck and rows]
+            candidates.sort(key=lambda k: (counts[k], rng.random()))
+            for k in candidates:
+                rows = bank[k]
+                while rows:
+                    r = rows.pop()
+                    if r["seed"] in used:
+                        continue
+                    out.append(r)
+                    used.add(r["seed"])
+                    counts[k] += 1
+                    counts[deck, "early" if r["ante"] <= 4 else "late"] += 1
+                    break
+                else:
+                    continue
+                break
+            if len(out) >= n:
+                break
+        if before == len(out):
+            break
+    if len(out) != n:
+        raise RuntimeError(f"only {len(out)} independent shop roots available, requested {n}")
+    return out
+
+
+def frozen_shop_roots(args):
+    from pathlib import Path
+
+    import antezero_sim
+
+    dest = BASE / (args.stem + ".plan.json")
+    wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
+    meta = {
+        "roots": args.roots,
+        "seed": args.seed,
+        "native": sha(wheel),
+        "model": sha(MODEL),
+        "ranker": sha(BASE / "own_blind_ranker_extended_last.pt"),
+        "stages": [8, 8, 16],
+        "confirm": 24,
+    }
+    if dest.exists():
+        plan = json.loads(dest.read_text())
+        if plan["meta"] != meta:
+            raise ValueError("shop label plan belongs to a different configuration")
+        return plan["roots"]
+    rows = coverage_sample(args.roots, args.seed)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text(json.dumps({"meta": meta, "roots": rows}))
+    tmp.replace(dest)
+    print(
+        json.dumps(
+            {
+                "source_roots": len(rows),
+                "independent_seeds": len({r["seed"] for r in rows}),
+                "ante": dict(collections.Counter(r["ante"] for r in rows)),
+                "deck": dict(collections.Counter(r["deck"] for r in rows)),
+            }
+        ),
+        flush=True,
+    )
+    return rows
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--roots", type=int, default=120)
     p.add_argument("--slots", type=int, default=384)
+    p.add_argument("--coverage", action="store_true", help="use a frozen diverse own coverage shop panel")
+    p.add_argument("--stem", default="strategic_racing")
+    p.add_argument("--seed", type=int, default=1973)
     args = p.parse_args()
-    torch.manual_seed(1973)
+    if args.coverage and args.stem == "strategic_racing":
+        raise ValueError("choose a distinct stem for the fresh shop panel")
+    torch.manual_seed(args.seed)
     torch.set_num_threads(2)
-    rng = np.random.default_rng(1973)
+    rng = np.random.default_rng(args.seed)
     cool()
-    rows = sample(args.roots, 1973)
+    rows = frozen_shop_roots(args) if args.coverage else sample(args.roots, args.seed)
     native = PairNative(rows, args.slots)
     dev = torch.device("cuda")
     ranker = BlindRanker(str(BASE / "own_blind_ranker_extended_last.pt"))
@@ -59,13 +160,13 @@ def main():
     history = {i: {a: [] for a in cs} for i, cs in arms.items()}
     # Each successive block uses different random worlds. At least
     # 8 initial worlds; more only where the comparison remains meaningful.
-    for stage, block in enumerate((8, 8, 16, 32)):
+    for stage, block in enumerate((8, 8, 16) if args.coverage else (8, 8, 16, 32)):
         if not active:
             break
-        future = {i: worlds(i, 7892 + stage, block) for i in active}
+        future = {i: worlds(i, (8392 if args.coverage else 7892) + stage, block) for i in active}
         tasks = [(i, a, w) for i, cs in active.items() for w in future[i] for a in cs]
         d = run_batched(
-            f"strategic-racing-{stage}",
+            (f"{args.stem}-{stage}" if args.coverage else f"strategic-racing-{stage}"),
             native,
             model,
             dev,
@@ -116,11 +217,13 @@ def main():
         random = int(rng.choice(valid))
         finalist[i] = list(dict.fromkeys([base, best, random]))
         report[i] = dict(root=rows[i], actions=cs, discovery={str(a): history[i][a] for a in cs}, discovery_stats=stats)
-    dest = BASE / "strategic_racing.json"
+    dest = BASE / (args.stem + ".json")
     dest.with_suffix(".discovery.json").write_text(json.dumps(list(report.values())))
-    tasks = [(i, a, w) for i, cs in finalist.items() for w in worlds(i, 7900, 24) for a in cs]
+    tasks = [
+        (i, a, w) for i, cs in finalist.items() for w in worlds(i, 8400 if args.coverage else 7900, 24) for a in cs
+    ]
     d = run_batched(
-        "strategic-racing-confirm",
+        (f"{args.stem}-confirm" if args.coverage else "strategic-racing-confirm"),
         native,
         model,
         dev,
@@ -133,7 +236,7 @@ def main():
     native.close()
     gains = harms = 0
     for i, cs in finalist.items():
-        w = worlds(i, 7900, 24)
+        w = worlds(i, 8400 if args.coverage else 7900, 24)
         v = [[d.get((i, a, s)) for s in w] for a in cs]
         r = report[i]
         r.update(confirmation_actions=cs, confirmation=v, confirmation_seeds=w)
