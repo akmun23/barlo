@@ -9,9 +9,8 @@ from __future__ import annotations
 
 import argparse
 import contextlib
-import gzip
-import hashlib
 import json
+import time
 from pathlib import Path
 
 import antezero_sim
@@ -19,7 +18,8 @@ import numpy as np
 import torch
 from computed import load_policy, on_device
 from imitate import cool, gpu
-from label_journal import Journal, encode, sha
+from label_journal import CLEAN_NATIVE, Journal, encode, sha
+from own_curriculum import CLEAN_ACTOR, clean_games, partition
 from own_terminal_teacher import BASE, Native
 from selfplay_own import add_win_head, forward_dual
 from torch import nn
@@ -27,20 +27,11 @@ from torch import nn
 
 def examples(source, per_game):
     rows = []
-    with gzip.open(source, "rt") as f:
-        for line in f:
-            ep = json.loads(line)
-            if not ep["outcome"]["terminated"] or ep["outcome"]["truncated"] or not ep["roots"]:
-                continue
-            # Equal-weight source games; sample early, middle and late decision roots.
-            roots = ep["roots"]
-            for i in np.linspace(0, len(roots) - 1, min(per_game, len(roots)), dtype=int):
-                rows.append(dict(roots[i], outcome=ep["outcome"]))
+    for ep in clean_games(source):
+        roots = ep["roots"]
+        for i in np.linspace(0, len(roots) - 1, min(per_game, len(roots)), dtype=int):
+            rows.append(dict(roots[i], outcome=ep["outcome"]))
     return rows
-
-
-def partition(seed):
-    return int.from_bytes(hashlib.blake2b(str(int(seed)).encode(), digest_size=8).digest(), "little") % 5
 
 
 @torch.no_grad()
@@ -53,10 +44,17 @@ def extract(args, rows):
         per_game=args.roots_per_game,
         device=args.device,
         slots=args.slots,
-        version=2,
+        version="clean-behavior-value-v1",
+        source_manifest=sha(Path(args.source).with_suffix("").with_suffix(".manifest.json")),
+        precision="FP32",
+        torch=str(torch.__version__),
+        torch_threads=torch.get_num_threads(),
+        native_threads=1,
     )
     tasks = [(i,) for i in range(len(rows))]
-    journal = Journal(BASE / "own_value_features.sqlite3", "critic-readout", encode(meta))
+    if meta["model"] != CLEAN_ACTOR or meta["native"] != CLEAN_NATIVE:
+        raise ValueError("clean critic requires exact b25 actor and corrected wheel")
+    journal = Journal(BASE / "clean_value_features_599cae91.sqlite3", "critic-readout", encode(meta))
     dev = torch.device(args.device)
     model = None
     if dev.type == "cuda":
@@ -68,22 +66,24 @@ def extract(args, rows):
         if not rows:
             raise RuntimeError("no complete source games")
         for start in range(0, len(pending), args.slots):
+            while (BASE / "pause_clean_value").exists():
+                time.sleep(2)
             ix = pending[start : start + args.slots]
-            native = Native([rows[i] for i in ix], len(ix))
+            native = Native([rows[i] for i in ix], len(ix), threads=1)
             try:
                 reachable = [i for i in range(len(ix)) if native.ids[i] >= 0]
                 values = {(i,): None for i in ix}
                 if not reachable:
-                    journal.write([(i,) for i in ix], values)
-                    saved.update(values)
-                    continue
+                    raise RuntimeError("corrected harvest root is not replayable")
                 active = native.reset([(i, 69_991_000_000) for i in reachable], False)
                 on, b, comp = native.input_rows(active)
                 valid = native.verify(on, reachable)
+                if len(reachable) != len(ix) or not all(valid):
+                    raise RuntimeError("corrected harvest root replay disagrees with recorded fingerprint")
                 with gpu() if dev.type == "cuda" else contextlib.nullcontext():
                     if model is None:
                         model, _ = load_policy(args.start, native.env.groups, "cpu")
-                        model = add_win_head(model, args.start).eval()
+                        model = add_win_head(model, None).eval()
                     model.to(dev)
                     obs, sel, _, _, hctx = b
                     x = torch.from_numpy(np.concatenate([obs, sel], 1)).to(dev)
@@ -104,15 +104,15 @@ def extract(args, rows):
             finally:
                 native.close()
         if model is None:
-            native = Native(rows[:1], 1)
+            native = Native(rows[:1], 1, threads=1)
             try:
                 model, _ = load_policy(args.start, native.env.groups, "cpu")
-                model = add_win_head(model, args.start).eval()
+                model = add_win_head(model, None).eval()
             finally:
                 native.close()
         valid = [i for (i,) in tasks if saved[i,] is not None]
-        if not valid:
-            raise RuntimeError("no replay-verified critic readouts")
+        if len(valid) != len(rows):
+            raise RuntimeError("incomplete replay-verified clean critic readouts")
         x = torch.tensor([saved[i,] for i in valid], dtype=torch.float32)
         y = torch.tensor([float(rows[i]["outcome"]["won"]) for i in valid])
         split = torch.tensor([partition(rows[i]["seed"]) for i in valid])
@@ -136,8 +136,8 @@ def metrics(head, x, y):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--start", default=str(BASE / "b_25_last.pt"))
-    p.add_argument("--out", default=str(BASE / "b25_terminal_calibrated.pt"))
-    p.add_argument("--source", default=str(BASE / "overnight_coverage.jsonl.gz"))
+    p.add_argument("--out", required=True)
+    p.add_argument("--source", required=True)
     p.add_argument("--epochs", type=int, default=15)
     p.add_argument("--roots-per-game", type=int, default=3)
     p.add_argument("--slots", type=int, default=128)
@@ -145,6 +145,16 @@ def main():
     args = p.parse_args()
     torch.manual_seed(174)
     torch.set_num_threads(2)
+    if (
+        Path(args.out).exists()
+        or Path(args.out).name.startswith("own_value_pretrained")
+        or Path(args.out).parent.resolve() != BASE.resolve()
+        or min(args.epochs, args.slots, args.roots_per_game) < 1
+    ):
+        raise ValueError("clean value output must be new and isolated")
+    torch.set_float32_matmul_precision("highest")
+    torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     rows = examples(args.source, args.roots_per_game)
     x, y, split, head, meta = extract(args, rows)
     tr, va, te = split >= 2, split == 1, split == 0
@@ -192,6 +202,7 @@ def main():
         epoch=best[3],
         rows=len(y),
         split="whole seed hash%5; validation=1; test=0",
+        target="behavior-policy recorded terminal wins, not stochastic on-policy value",
         provenance=meta,
     )
     if enabled:

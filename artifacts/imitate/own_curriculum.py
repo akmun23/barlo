@@ -3,19 +3,90 @@
 from __future__ import annotations
 
 import gzip
+import hashlib
 import json
 from collections import defaultdict, deque
 from pathlib import Path
 
+import antezero_sim
 import experiment_multihorizon as mh
 import numpy as np
 from antezero_agent.env import DECKS, BalatroVecEnv, StartPool
 from independent_prep.ante_mastery_curriculum import Episode, conditional_counts, mastery_distribution
+from label_journal import CLEAN_NATIVE, sha
 from puzzle_snapshots import checkpoint_plan
 
 ROOT = Path("artifacts/imitate")
 BASE = Path("artifacts/lab/bank.jsonl.gz")
 HARVEST = ROOT / "own_harvest_69000.jsonl.gz"
+
+
+CLEAN_ACTOR = "482f665a651c91035a7f5204b6fa0afaf30eac1b734d37a44699f0a78c37728c"
+CLEAN_RANKER = "89b7682ccbd3f39d8ac40f700775010e22a88e2e176d4a637f256808815f14fe"
+
+
+def partition(seed):
+    return int.from_bytes(hashlib.blake2b(str(int(seed)).encode(), digest_size=8).digest(), "little") % 5
+
+
+def clean_games(source):
+    """Only complete, manifested corrected public games; canonical source-group split."""
+    from paired_fp32_eval import CLEAN_HARVEST_COHORTS, native_headers
+
+    source = Path(source)
+    manifest_path = source.with_suffix("").with_suffix(".manifest.json")
+    manifest = json.loads(manifest_path.read_text())
+    meta = manifest["meta"]
+    wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
+    base, count = meta["base"], meta["games"]
+    expected = dict(
+        schema="clean-public-harvest-v1",
+        precision="FP32",
+        native=CLEAN_NATIVE,
+        model=CLEAN_ACTOR,
+        ranker=CLEAN_RANKER,
+        stake=8,
+        coverage_version=2,
+    )
+    if (
+        sha(wheel) != CLEAN_NATIVE
+        or any(meta.get(k) != v for k, v in expected.items())
+        or CLEAN_HARVEST_COHORTS.get(base) != count
+        or manifest["source_path"] != source.name
+        or manifest["source_sha"] != sha(source)
+        or manifest["source_groups"] != count
+        or manifest["deck_games"] != dict.fromkeys(DECKS, count // len(DECKS))
+    ):
+        raise ValueError("unqualified clean harvest manifest")
+    headers = native_headers(range(base, base + count))
+    seen = set()
+    with gzip.open(source, "rt") as f:
+        for line in f:
+            ep = json.loads(line)
+            seed = ep["seed"]
+            if (
+                seed not in headers
+                or seed in seen
+                or ep["deck"] != DECKS[(seed - base) % 15]
+                or ep["final_script"].splitlines()[0].split()[1] != headers[seed]
+                or not ep["outcome"]["terminated"]
+                or ep["outcome"]["truncated"]
+                or not ep["roots"]
+            ):
+                raise ValueError("unqualified clean game")
+            seen.add(seed)
+            for root in ep["roots"]:
+                if (
+                    root["seed"] != seed
+                    or root["deck"] != ep["deck"]
+                    or root["outcome"] != ep["outcome"]
+                    or root["script"].splitlines()[0].split()[1] != headers[seed]
+                    or len(root["fingerprint"]) != 2
+                ):
+                    raise ValueError("unqualified clean root")
+            yield ep
+    if seen != set(headers) or len(set(headers.values())) != count:
+        raise ValueError("incomplete or aliased clean games")
 
 
 def records():
@@ -34,10 +105,10 @@ def records():
                         yield {**r, "origin": "own_b25_last"}
 
 
-def build_pool():
+def build_pool(source_rows=None):
     # One earliest blind decision per lineage/deck/ante, with native replay proof.
     unique = {}
-    for r in records():
+    for r in records() if source_rows is None else source_rows:
         key = (r["deck"], int(r["seed"]), int(r["ante"]), r["origin"])
         if key not in unique or len(r["script"]) < len(unique[key]["script"]):
             unique[key] = r
@@ -97,16 +168,26 @@ def build_pool():
 
 
 class OwnCurriculum:
-    def __init__(self, seed, start_frac=0.35, focus_deck=None):
+    def __init__(self, seed, start_frac=0.35, focus_deck=None, clean_source=None):
         self.rng = np.random.default_rng(seed)
-        self.pool, self.buckets, self.counts = build_pool()
+        if clean_source is not None:
+            train = [ep for ep in clean_games(clean_source) if partition(ep["seed"]) >= 2]
+            roots = [{**r, "origin": "clean_b25"} for ep in train for r in ep["roots"] if r["family"] == "blind"]
+            self.pool, self.buckets, self.counts = build_pool(roots)
+            if not self.counts.all():
+                raise ValueError("clean curriculum is missing a deck/ante stratum")
+            self.prior_reached, self.prior_cleared = conditional_counts(
+                Episode(DECKS.index(ep["deck"]), ep["outcome"]["ante"], ep["outcome"]["won"], True) for ep in train
+            )
+        else:
+            self.pool, self.buckets, self.counts = build_pool()
+            data = json.loads((ROOT / "fresh_68250.json").read_text())
+            baseline = data["policies"]["artifacts/imitate/b_25_last.pt"]["summary"]["by_deck"]
+            self.prior_reached = np.array([baseline[d]["reached"] for d in DECKS], float)
+            self.prior_cleared = np.array([baseline[d]["cleared"] for d in DECKS], float)
         self.start_frac = float(start_frac)
         self.focus_deck = None if focus_deck is None else DECKS.index(focus_deck)
         self.fresh_history = deque(maxlen=4000)
-        data = json.loads((ROOT / "fresh_68250.json").read_text())
-        baseline = data["policies"]["artifacts/imitate/b_25_last.pt"]["summary"]["by_deck"]
-        self.prior_reached = np.array([baseline[d]["reached"] for d in DECKS], float)
-        self.prior_cleared = np.array([baseline[d]["cleared"] for d in DECKS], float)
         self.refresh()
 
     def refresh(self):

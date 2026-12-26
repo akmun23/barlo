@@ -187,3 +187,59 @@ def test_pending_harvest_reserves_full_range_and_canonical_lineages(tmp_path, mo
         evaluate.clean_seed_guard({200})
     assert evaluate.clean_seed_guard({300}) == {300: "G300"}
     assert evaluate.clean_seed_guard({100}, own_harvest=tmp_path / "clean_coverage_fixture.jsonl.gz") == {100: "same"}
+
+
+def test_clean_value_source_rejects_wrong_native_and_missing_lineage(tmp_path, monkeypatch):
+    import gzip
+
+    import own_curriculum as curriculum
+
+    source = tmp_path / "source.jsonl.gz"
+    base, count = 79_900_000_000, 15
+    monkeypatch.setattr(evaluate, "CLEAN_HARVEST_COHORTS", {base: count})
+    monkeypatch.setattr(evaluate, "native_headers", lambda seeds: {s: f"G{s}" for s in seeds})
+    wheel = next(Path(curriculum.antezero_sim.__file__).parent.glob("*.so"))
+    monkeypatch.setattr(curriculum, "CLEAN_NATIVE", curriculum.sha(wheel))
+    outcome = dict(terminated=True, truncated=False, won=False, ante=1)
+    episodes = []
+    for i, deck in enumerate(evaluate.DECKS):
+        seed = base + i
+        script = f"seed G{seed} deck {deck} stake 8"
+        root = dict(deck=deck, seed=seed, script=script, fingerprint=[seed, 1], outcome=outcome)
+        episodes.append(dict(deck=deck, seed=seed, final_script=script, roots=[root], outcome=outcome))
+    meta = dict(
+        schema="clean-public-harvest-v1",
+        precision="FP32",
+        native=curriculum.CLEAN_NATIVE,
+        model=curriculum.CLEAN_ACTOR,
+        ranker=curriculum.CLEAN_RANKER,
+        stake=8,
+        coverage_version=2,
+        base=base,
+        games=count,
+    )
+
+    def write():
+        with gzip.open(source, "wt") as f:
+            for ep in episodes:
+                f.write(json.dumps(ep) + "\n")
+        manifest = dict(
+            meta=meta,
+            source_path=source.name,
+            source_sha=curriculum.sha(source),
+            source_groups=count,
+            deck_games=dict.fromkeys(evaluate.DECKS, 1),
+        )
+        source.with_suffix("").with_suffix(".manifest.json").write_text(json.dumps(manifest))
+
+    write()
+    assert len(list(curriculum.clean_games(source))) == count
+    meta["native"] = "historical"
+    write()
+    with pytest.raises(ValueError, match="manifest"):
+        list(curriculum.clean_games(source))
+    meta["native"] = curriculum.CLEAN_NATIVE
+    episodes[-1]["roots"][0]["script"] = "seed WRONG"
+    write()
+    with pytest.raises(ValueError, match="root"):
+        list(curriculum.clean_games(source))

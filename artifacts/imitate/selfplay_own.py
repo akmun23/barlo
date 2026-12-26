@@ -19,7 +19,8 @@ from antezero_agent.algorithms.optim import build_optimizer
 from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import Buffers, choose, forward, load_policy, on_device
 from imitate import cool, gpu
-from own_curriculum import OwnCurriculum
+from label_journal import CLEAN_NATIVE, sha
+from own_curriculum import CLEAN_ACTOR, OwnCurriculum
 from puzzle_rollout_compute import action_logp
 from selfplay import spec_rows
 from torch import nn
@@ -29,9 +30,10 @@ def add_win_head(m, path):
     m.terminal_win = nn.Sequential(nn.Linear(m.d, 128), nn.GELU(), nn.Linear(128, 1))
     nn.init.zeros_(m.terminal_win[-1].weight)
     nn.init.zeros_(m.terminal_win[-1].bias)
-    ck = torch.load(path, map_location="cpu", weights_only=True)
-    if "terminal_head" in ck:
-        m.terminal_win.load_state_dict(ck["terminal_head"])
+    if path is not None:
+        ck = torch.load(path, map_location="cpu", weights_only=True)
+        if "terminal_head" in ck:
+            m.terminal_win.load_state_dict(ck["terminal_head"])
     return m
 
 
@@ -66,10 +68,16 @@ def terminal_advantages(values, won_reward, end):
 
 
 class Arena:
-    def __init__(self, n, steps, seed, start_frac, threads=6, focus_deck=None):
+    def __init__(self, n, steps, seed, start_frac, threads=6, focus_deck=None, clean_source=None, seed_range=None):
         self.n, self.T = n, steps
         self.next = 70_000_000_000 + seed * 100_000_000
-        self.curriculum = OwnCurriculum(seed, start_frac, focus_deck)
+        self.clean = clean_source is not None
+        self.seed_end = None
+        if self.clean:
+            self.next, self.seed_end = seed_range
+            self.curriculum = OwnCurriculum(seed, start_frac, focus_deck, clean_source)
+        else:
+            self.curriculum = OwnCurriculum(seed, start_frac, focus_deck)
         self.env = env = BalatroVecEnv(n, threads=threads, **mh.options())
         self.core, self.seen = env._core, Buffers(env._core, n)
         self.buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
@@ -91,6 +99,8 @@ class Arena:
             d, a = self.curriculum.choose(self.env, int(i))
             self.deck[i], self.start_ante[i] = d, a
             self.pending[i].clear()
+        if self.seed_end is not None and self.next + len(free) > self.seed_end:
+            raise RuntimeError("reserved clean self-play seed range exhausted")
         seeds[free] = np.arange(self.next, self.next + len(free))
         self.next += len(free)
         self.core.reset_active(seeds, fresh, *self.buf)
@@ -129,9 +139,10 @@ class Arena:
                 s[t] = q
             # Stored detached low-dimensional readouts allow complete-episode terminal supervision
             # across rollout boundaries without retaining all high-dimensional observations.
-            host_ro = ro.to(torch.float16).cpu().numpy()
-            for i in range(n):
-                self.pending[i].append(host_ro[i].copy())
+            if not self.clean:
+                host_ro = ro.to(torch.float16).cpu().numpy()
+                for i in range(n):
+                    self.pending[i].append(host_ro[i].copy())
             la = action_logp(m, o[0], o[3].float(), to(z[1]).bool())
             a = (la - torch.empty_like(la).exponential_().log()).argmax(1)
             logp = la.gather(1, a[:, None])[:, 0]
@@ -156,7 +167,8 @@ class Arena:
                     win_target[starts[i] : t + 1, i] = won
                     known[starts[i] : t + 1, i] = True
                     won_reward[t, i] = won
-                    completed.append((np.stack(self.pending[i]), won))
+                    if not self.clean:
+                        completed.append((np.stack(self.pending[i]), won))
                 else:
                     # No value of the native final timeout observation is available.
                     # Never bootstrap a timeout from the next reset, or supervise it as a loss.
@@ -181,6 +193,10 @@ class Arena:
             g = rew[t] + val[t + 1] * cont - val[t] + 0.95 * cont * g
             adv[t] = g
         wa = terminal_advantages(win_val, won_reward, end)
+        if self.clean:
+            # Terminal targets for completed segments, target-policy bootstrap only for continuing segments.
+            win_target = np.clip(wa + win_val[:-1], 0, 1)
+            known = valid_adv.copy()
 
         # The shaped critic also excludes current-rollout timeout segments from the update.
         def flat(q):
@@ -225,11 +241,70 @@ def checkpoint(path, m, config, update, args):
             terminal_head=head,
             update=update,
             args=vars(args),
-            provenance="own simulator self-play and own replay starts only",
+            provenance=getattr(args, "clean_provenance", "own simulator self-play and own replay starts only"),
         ),
         tmp,
     )
     tmp.replace(output)
+
+
+def clean_preflight(args):
+    import antezero_sim
+    from own_curriculum import clean_games
+    from paired_fp32_eval import clean_seed_guard, native_headers
+
+    wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
+    source = Path(args.clean_source)
+    manifest = source.with_suffix("").with_suffix(".manifest.json")
+    if sha(args.start) != CLEAN_ACTOR or sha(wheel) != CLEAN_NATIVE:
+        raise ValueError("clean self-play requires exact own b25 actor and corrected wheel")
+    # Fully consume the validated generator before any training or reservations.
+    count = sum(1 for _ in clean_games(source))
+    ck = torch.load(args.critic, map_location="cpu", weights_only=True)
+    calibration = ck.get("terminal_calibration", {})
+    expected = dict(
+        model=CLEAN_ACTOR,
+        native=CLEAN_NATIVE,
+        source=sha(source),
+        source_manifest=sha(manifest),
+        precision="FP32",
+        version="clean-behavior-value-v1",
+    )
+    if (
+        not calibration.get("qualified")
+        or "terminal_head" not in ck
+        or any(calibration.get("provenance", {}).get(k) != v for k, v in expected.items())
+        or calibration.get("target") != "behavior-policy recorded terminal wins, not stochastic on-policy value"
+    ):
+        raise ValueError("unqualified clean terminal calibration")
+    start, end = args.seed_base, args.seed_base + args.seed_count
+    out = Path(args.out)
+    receipt = out.with_suffix(".clean.json")
+    if out.exists() or receipt.exists() or out.parent.resolve() != Path("artifacts/imitate").resolve():
+        raise ValueError("clean self-play output must be new in existing artifacts/imitate")
+    reserved = set()
+    for path in out.parent.glob("*.clean.json"):
+        prior = json.loads(path.read_text())
+        reserved.update(range(*prior["seed_range"]))
+    if reserved.intersection(range(start, end)):
+        raise ValueError("clean self-play range overlaps prior reservation")
+    headers = clean_seed_guard(range(start, end))
+    if set(headers.values()).intersection(native_headers(reserved).values()):
+        raise ValueError("clean self-play lineage overlaps prior reservation")
+    provenance = dict(
+        expected,
+        critic=sha(args.critic),
+        source_games=count,
+        seed_range=[start, end],
+        precision="FP32",
+        method="terminal-PPO-v1",
+        train_source_split="seed hash%5 >=2",
+        source_path=source.name,
+        torch=str(torch.__version__),
+    )
+    with receipt.open("x") as f:
+        json.dump(provenance, f, sort_keys=True)
+    return provenance, (start, end)
 
 
 def main():
@@ -249,15 +324,41 @@ def main():
     p.add_argument("--seed", type=int, default=1)
     p.add_argument("--focus-deck", choices=DECKS, default=None)
     p.add_argument("--head-only", action="store_true")
+    p.add_argument("--clean-source")
+    p.add_argument("--critic", help="qualified clean behavior-policy terminal calibration")
+    p.add_argument("--seed-base", type=int)
+    p.add_argument("--seed-count", type=int, default=8192)
     args = p.parse_args()
+    clean = args.clean_source is not None
+    if not clean:
+        raise ValueError(
+            "self-play training requires --clean-source and a qualified --critic; historical recipes are excluded"
+        )
+    if not args.critic or args.seed_base is None or args.seed_base < 80_100_000_000 or args.seed_count <= 0:
+        raise ValueError("clean self-play needs a new, explicit reserved seed range and critic")
+    if args.focus_deck is not None or not 0 <= args.start_frac <= 0.5:
+        raise ValueError("clean self-play retains all decks and at least half fresh full games")
+    args.terminal_mix = 1.0
+    args.clean_provenance, seeds = clean_preflight(args)
     torch.manual_seed(args.seed)
     torch.set_num_threads(2)
     cool()
+    torch.set_float32_matmul_precision("highest")
     torch.backends.cuda.matmul.allow_tf32 = False
+    torch.backends.cudnn.allow_tf32 = False
     dev = torch.device("cuda")
-    arena = Arena(args.lanes, args.steps, args.seed, args.start_frac, focus_deck=args.focus_deck)
+    arena = Arena(
+        args.lanes,
+        args.steps,
+        args.seed,
+        args.start_frac,
+        focus_deck=args.focus_deck,
+        clean_source=args.clean_source,
+        seed_range=seeds,
+    )
     m, config = load_policy(args.start, arena.env.groups)
-    m = add_win_head(m, args.start)
+    m = add_win_head(m, args.critic)
+    m.eval_fp32 = True
     if not m.v_bins:
         raise ValueError("binned shaped critic required")
     rng = np.random.default_rng(args.seed)
@@ -280,7 +381,7 @@ def main():
 
     def set_trainable(policy):
         for name, q in m.named_parameters():
-            critic = name.startswith(("v.", "terminal_win."))
+            critic = name.startswith("terminal_win.")
             q.requires_grad_(critic or (policy and (not args.head_only or name.startswith(policy_heads))))
 
     set_trainable(True)
@@ -295,15 +396,19 @@ def main():
                 )
             inp, (act, picks, old, adv, ret, val, wa, target, known, valid), complete = arena.play(m, dev)
             t1 = time.perf_counter()
-            # Before any update, re-evaluate stored action log probabilities on a sample.
-            ck = np.flatnonzero(valid)[:256]
+            # Exact FP32 behavior vs learner logp parity before any parameter update.
+            ratio_error = 0.0
             with torch.no_grad():
-                if len(ck):
-                    lp, _, _, _ = evaluate(m, dev, [z[ck] for z in inp], act[ck], picks[ck])
-                    ratio_error = float((lp - torch.from_numpy(old[ck]).to(dev)).abs().max())
-                else:
-                    ratio_error = 0.0
-            m.train()
+                for ck in np.array_split(
+                    np.flatnonzero(valid), max(1, (int(valid.sum()) + args.micro - 1) // args.micro)
+                ):
+                    if len(ck):
+                        lp, _, _, _ = evaluate(m, dev, [z[ck] for z in inp], act[ck], picks[ck])
+                        err = float((lp - torch.from_numpy(old[ck]).to(dev)).abs().max())
+                        if not np.isfinite(err) or err > 2e-5:
+                            raise RuntimeError(f"clean PPO logp parity failed: {err}")
+                        ratio_error = max(ratio_error, err)
+            m.eval()  # gradients enabled; identical dropout behavior to collection
             set_trainable(u > args.warm)
             for g in opt.param_groups:
                 g["lr"] = lr
@@ -314,9 +419,8 @@ def main():
                 nb = len(j)
                 if nb < 2:
                     continue
-                sa = (adv[j] - adv[j].mean()) / (adv[j].std() + 1e-8)
                 ta = (wa[j] - wa[j].mean()) / (wa[j].std() + 1e-8)
-                ad = (1 - args.terminal_mix) * sa + args.terminal_mix * ta if u > args.warm else sa
+                ad = ta  # pure terminal win advantage; no historical shaped value signal
                 acc = torch.zeros(5, device=dev)
                 n_known = int(known[j].sum())
                 for q in range(0, nb, args.micro):
@@ -326,7 +430,7 @@ def main():
                     d = lp - torch.from_numpy(old[i]).to(dev)
                     ratio = d.exp()
                     pg = torch.max(-A * ratio, -A * ratio.clamp(0.8, 1.2)).sum() / nb
-                    vl = m.value_loss(vo, torch.from_numpy(ret[i]).to(dev)).sum() / nb
+                    vl = w.sum() * 0  # old shaped critic is not a clean target
                     mask = torch.from_numpy(known[i]).to(dev)
                     if mask.any():
                         y = torch.from_numpy(target[i]).to(dev)
@@ -335,7 +439,7 @@ def main():
                         )
                     else:
                         wl = w.sum() * 0
-                    loss = vl + 0.25 * wl + (pg - 0.01 * ent.sum() / nb) * float(u > args.warm)
+                    loss = wl + (pg - 0.01 * ent.sum() / nb) * float(u > args.warm)
                     loss.backward()
                     acc += torch.stack(
                         [
