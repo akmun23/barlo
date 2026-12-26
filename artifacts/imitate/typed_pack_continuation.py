@@ -426,6 +426,13 @@ def run_targets(qualified_wheel_sha, max_roots=None):
         raise RuntimeError("V14 target generation needs one CPU affinity")
     torch.set_num_threads(1)
     torch.set_float32_matmul_precision("highest")
+    if (
+        json.loads(PLAN.read_text()).get("wheel_sha")
+        == "9f66efff043f38844f8f8c009b3bce8c9e888c8df2abdd65be89510eeaa3ebfe"
+    ):
+        raise RuntimeError(
+            "Historical typed source retired after voucher visibility correction; use newly harvested public roots"
+        )
     manifest, old, tasks, identity = original_tasks()
     # Deliberately refuse the pre-visibility-fix research wheel even if a
     # caller passes its hash. An independently qualified corrected wheel must

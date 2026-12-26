@@ -88,9 +88,14 @@ def test_death_direction_real_actor():
     np.testing.assert_array_equal(core.typed_current([0, 2]), core.typed_current([1, 3]))
 
 
-def test_native_redeal_preserves_public_history():
+@pytest.mark.parametrize("before_shop", [False, True])
+def test_native_redeal_preserves_public_history(before_shop):
     pool = sim.StartPool()
-    root = pool.add("seed TYPED0 deck b_red stake 8\nselect\nplay 3 4\nplay 0 1 3 5 6\ncash_out\n", [4])[0]
+    if before_shop:
+        script, count = "seed TYPED1 deck b_black stake 8\nselect\nplay 0\n", 2
+    else:
+        script, count = "seed TYPED0 deck b_red stake 8\nselect\nplay 3 4\nplay 0 1 3 5 6\ncash_out\n", 4
+    root = pool.add(script, [count])[0]
     alt = pool.with_hidden_redeal(root, "ALT-ROOT")
     core = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True)
     for i, p in enumerate((root, alt)):
@@ -104,6 +109,10 @@ def test_native_redeal_preserves_public_history():
     ]
     core.reset_active(np.full(2, 7, np.uint64), np.ones(2, np.uint8), *out)
     assert np.any(out[0][0, 8203:8207] > 0)  # real post-play public history
+    if before_shop:
+        assert np.all(out[0][:, 43] == 0)  # unseen future voucher is not observed
+    else:
+        assert np.all(out[0][:, 43] > 0)
     for a in out:
         np.testing.assert_array_equal(a[0], a[1])
     np.testing.assert_array_equal(core.typed_current([0]), core.typed_current([1]))
@@ -155,3 +164,15 @@ def test_record_resume_binds_worlds_and_raw_evidence():
         validate_record(9, [{**row, "split": "train"}], entry, old)
     with pytest.raises(ValueError, match="aggregate differs"):
         validate_record(9, [{**row, "values": [0] * 63}], entry, old)
+
+
+def test_retired_source_rejected_before_historical_labels(tmp_path, monkeypatch):
+    import typed_pack_continuation as typed
+
+    plan = tmp_path / "retired.json"
+    plan.write_text(json.dumps({"wheel_sha": "9f66efff043f38844f8f8c009b3bce8c9e888c8df2abdd65be89510eeaa3ebfe"}))
+    monkeypatch.setattr(typed, "PLAN", plan)
+    monkeypatch.setattr(typed.os, "sched_getaffinity", lambda _: {0})
+    monkeypatch.setattr(typed, "original_tasks", lambda: pytest.fail("must not read retired labels"))
+    with pytest.raises(RuntimeError, match="Historical typed source retired"):
+        typed.run_targets("corrected-wheel")

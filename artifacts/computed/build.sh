@@ -29,20 +29,24 @@ git -C "$BASE" archive "$PIN" | tar -xf - -C "$WORK"
 (cd "$WORK" && git apply "$PATCH")
 (cd "$WORK" && git apply "$ROOT/patches/antezero-research-redeal-test.patch")
 case "$VERSION" in
-    v6-budget|v7-mechanics|v8-tags|v8-voucher-public) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
+    v6-budget|v7-mechanics|v8-tags|v8-voucher-public|v15-typed-voucher-public) (cd "$WORK" && git apply "$ROOT/patches/antezero-budget-sidecar-v6.patch") ;;
 esac
-if [[ "$VERSION" == v7-mechanics || "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public ]]; then
+if [[ "$VERSION" == v7-mechanics || "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-debuffed-card-features.patch")
 fi
-if [[ "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public ]]; then
+if [[ "$VERSION" == v8-tags || "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-public-tag-context-v8.patch")
 fi
-if [[ "$VERSION" == v8-voucher-public ]]; then
+if [[ "$VERSION" == v8-voucher-public || "$VERSION" == v15-typed-voucher-public ]]; then
     (cd "$WORK" && git apply "$ROOT/patches/antezero-public-voucher-visibility.patch")
     (cd "$WORK" && git apply "$ROOT/patches/antezero-voucher-redeal-research.patch")
 fi
-cargo test --manifest-path "$WORK/sim/Cargo.toml" -- --test-threads=2
-cargo test --manifest-path "$WORK/sim/oracle/Cargo.toml" -- --test-threads=2
+if [[ "$VERSION" == v15-typed-voucher-public ]]; then
+    (cd "$WORK" && git apply "$ROOT/patches/antezero-typed-capacity-v8.patch")
+    (cd "$WORK" && git apply "$ROOT/patches/antezero-typed-current-v13.patch")
+fi
+cargo test --manifest-path "$WORK/sim/Cargo.toml" -- --test-threads="$CARGO_BUILD_JOBS"
+cargo test --manifest-path "$WORK/sim/oracle/Cargo.toml" -- --test-threads="$CARGO_BUILD_JOBS"
 mkdir -p "$OUT"
 "$MATURIN" build --release --offline -i "$PY" -m "$WORK/sim/py/Cargo.toml" --out "$OUT"
 "$PY" -I -m zipfile -e "$(find "$OUT" -maxdepth 1 -name '*.whl' -print -quit)" "$OUT/site"
