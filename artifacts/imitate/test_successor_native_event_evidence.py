@@ -174,3 +174,103 @@ def test_economy_skip_vs_small_blind():
     assert INV["tag"][group(old, "blind_tags")[0, 0]] == "tag_economy"
     assert x[0] and x[26] == 2 and x[33] == 1 and y[1] and y[33] == 0
     assert x[12] == 2 * old[12] == 2 * y[12] > 0
+
+
+def _plain_board(joker, faces, *, repeated=None):
+    """Stage visible cards by moving the actual standard-deck copies, not cloning."""
+    g=sim.Game('RARERULE','b_red',1)
+    inject_jokers(g,(joker,))
+    g.step_observed('select')
+    state=json.loads(g.state_json())
+    pool=state['hand']+state['deck']
+    chosen=[]
+    for face in faces:
+        i=next(i for i,c in enumerate(pool) if (c['rank'],c['suit'])==face)
+        chosen.append(pool.pop(i))
+    n=len(state['hand'])-len(chosen)
+    state['hand'],state['deck']=chosen+pool[:n],pool[n:]
+    for c in state['hand']:
+        c['facing']='front'
+    for c in state['deck']:
+        c['facing']='back'
+    if repeated:
+        state['hands'][repeated]['played_this_round']=1
+        state['hands'][repeated]['played']=1
+        state['hands_played_round']=1
+        state['hands_left']-=1
+    return Board(json.dumps(state))
+
+
+
+def _shown_slots(board,faces):
+    suits={name:i+1 for i,name in enumerate(('Spades','Hearts','Clubs','Diamonds'))}
+    rows=group(board.obs,'hand')
+    slots=[]
+    for rank,suit in faces:
+        match=[i for i,r in enumerate(rows) if r[0] and not r[7] and (r[2],r[3])==(rank,suits[suit])]
+        assert len(match)==1, 'staged card must be uniquely publicly shown'
+        slots.append(match[0])
+    return slots
+
+
+_PAIR=[(2,'Spades'),(2,'Hearts'),(14,'Clubs'),(4,'Spades'),(6,'Clubs'),(8,'Spades'),(10,'Clubs'),(12,'Spades')]
+
+
+@pytest.mark.parametrize('joker,effect,faces,left,right,repeated',[
+    ('j_jolly','hand_activation',_PAIR,('PLAY_PAIR',(0,1)),('PLAY',(2,)),None),
+    ('j_sly','hand_activation',_PAIR,('PLAY_PAIR',(0,1)),('PLAY',(2,)),None),
+    ('j_duo','hand_activation',_PAIR,('PLAY_PAIR',(0,1)),('PLAY',(2,)),None),
+    ('j_card_sharp','repeat_hand_activation',_PAIR,('PLAY_PAIR',(0,1)),('PLAY',(2,)),'Pair'),
+    ('j_blackboard','held_suit_activation',[(2,'Hearts'),(2,'Diamonds'),*_PAIR[2:]],('PLAY_PAIR',(0,1)),('PLAY',(2,)),None),
+    ('j_seeing_double','scoring_suit_activation',[(2,'Clubs'),(2,'Hearts'),*_PAIR[2:]],('PLAY_PAIR',(0,1)),('PLAY',(2,)),None),
+    ('j_four_fingers','flush_recognition',[(2,'Hearts'),(4,'Hearts'),(6,'Hearts'),(8,'Hearts'),(14,'Clubs'),(10,'Spades'),(11,'Diamonds'),(13,'Clubs')],('PLAY_FLUSH',(0,1,2,3)),('PLAY',(4,)),None),
+    ('j_shortcut','flush_recognition',[(5,'Hearts'),(7,'Spades'),(9,'Clubs'),(11,'Diamonds'),(13,'Hearts'),(14,'Clubs'),(2,'Diamonds'),(3,'Spades')],('PLAY_STRAIGHT',(0,1,2,3,4)),('PLAY',(5,)),None),
+    ('j_splash','extra_scoring_cards',_PAIR,('PLAY_PAIR',(0,1,2)),('PLAY_PAIR',(0,1)),None),
+])
+def test_plain_conditional_event_actual_score(joker,effect,faces,left,right,repeated):
+    b=_plain_board(joker,faces,repeated=repeated)
+    slots=_shown_slots(b,faces)
+    old,x,y=contrast(b,(idx(left[0]),tuple(slots[i] for i in left[1])),
+                     (idx(right[0]),tuple(slots[i] for i in right[1])),(effect,joker))
+    # The helper checks native last-hand chips/mult arithmetic and recognized
+    # type, so no standalone score heuristic is accepted as event proof.
+    assert group(x,'round_ctx')[0,0]>0 and group(y,'round_ctx')[0,0]>0
+    assert old[34]+1==x[34]==y[34]
+
+
+@pytest.mark.parametrize('item,effect,dh,dd',[('j_juggler','hand_size',1,0),('j_merry_andy','discard_capacity',-1,3)])
+def test_immediate_capacity_actual_acquisition(item,effect,dh,dd):
+    from test_successor_economy_modifiers import shop
+
+    g=shop()
+    template=sim.Game('CAPACITY','b_red',8)
+    inject_jokers(template,(item,))
+    offer=json.loads(template.state_json())['jokers'][0]
+    offer['added_to_deck']=False
+    state=json.loads(g.state_json())
+    replaced=state['shop_jokers'][0]['key']
+    state['shop_jokers'][0]=offer
+    state['used_jokers']=sorted((set(state['used_jokers'])-{replaced})|{item})
+    old,x,y=contrast(Board(json.dumps(state)),(idx('BUY_0'),()),(END,()),(effect,item))
+    assert x[20]-old[20]==dh and y[20]==old[20]
+    if dd:
+        assert x[14]-old[14]==dd and y[14]==old[14]
+
+
+@pytest.mark.parametrize('item,effect,extra',[('j_marble','deck_addition',()),('j_certificate','deck_addition',()),
+    ('j_riff_raff','joker_generation',()),('j_cartomancer','consumable_generation',()),
+    ('j_madness','joker_destruction',('j_joker',)),('j_ceremonial','joker_destruction',('j_joker',))])
+def test_actual_blind_lifecycle(item,effect,extra):
+    g=sim.Game('RARERULE','b_red',1)
+    inject_jokers(g,(item,*extra))
+    state=json.loads(g.state_json())
+    state['blind_tags']['Small']='tag_investment'  # deferred tag; no immediate deck/Joker/resource effect
+    old,x,y=contrast(Board(json.dumps(state)),(SELECT,()),(idx('SKIP_BLIND'),()),(effect,item))
+    assert x[1] and x[33]==old[33] and y[33]==old[33]+1
+
+
+def test_actual_dna_first_single_card_generation():
+    b=_plain_board('j_dna',_PAIR)
+    slots=_shown_slots(b,_PAIR)
+    old,x,y=contrast(b,(PLAY,(slots[2],)),(idx('PLAY_PAIR'),(slots[0],slots[1])),('generation','j_dna'))
+    assert x[29]==old[29]+1 and y[29]==old[29]

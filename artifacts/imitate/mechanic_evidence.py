@@ -255,9 +255,9 @@ def verify_native_source(native, root_index, episode):
     from contextlib import closing
 
     from harvest_coverage import BalatroVecEnv, require_v3_actor_contract, v3_replay_episode
-    from own_terminal_teacher import SuccessorNative
+    from own_terminal_teacher import SuccessorReplayNative
     require_v3_actor_contract()
-    if not isinstance(native,SuccessorNative) or not native.receipt:
+    if not isinstance(native,SuccessorReplayNative) or not native.receipt:
         raise ValueError("mechanic evidence requires exact successor native")
     root=native.rows[root_index]
     with closing(BalatroVecEnv(1,threads=1,**{**native.options(),"record":True})) as replay:
