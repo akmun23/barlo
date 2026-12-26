@@ -87,6 +87,8 @@ def test_clean_harvest_generation_and_source_export(tmp_path, monkeypatch):
     import harvest_coverage as harvest
 
     monkeypatch.setattr(harvest, "BASE", tmp_path)
+    second = 79_900_000_000
+    monkeypatch.setattr(harvest, "CLEAN_HARVEST_COHORTS", {evaluate.CLEAN_HARVEST_SEED: 15, second: 15})
     monkeypatch.setattr(evaluate, "OUT", tmp_path)
     monkeypatch.setattr(harvest, "clean_seed_guard", lambda seeds, own_harvest=None: {s: f"G{s}" for s in seeds})
     monkeypatch.setattr(harvest, "BalatroVecEnv", lambda *a, **k: SimpleNamespace(groups=[], close=lambda: None))
@@ -154,6 +156,34 @@ def test_clean_harvest_generation_and_source_export(tmp_path, monkeypatch):
         assert json.loads(db.execute("select metadata from clean_generation").fetchone()[0]) == manifest["meta"]
     harvest.main()
     assert len(calls) == 15 and old.read_bytes() == b"historical data must remain unchanged"
+    first_sha = harvest.sha(tmp_path / f"{prefix}.jsonl.gz")
+    args[args.index("--seed-base") + 1] = str(second)
+    harvest.main()
+    second_prefix = f"{prefix}_{second}"
+    second_manifest = json.loads((tmp_path / f"{second_prefix}.manifest.json").read_text())
+    assert len(calls) == 30 and second_manifest["meta"]["base"] == second
+    assert harvest.sha(tmp_path / f"{prefix}.jsonl.gz") == first_sha
+    assert second_manifest["source_sha"] == harvest.sha(tmp_path / f"{second_prefix}.jsonl.gz")
+    harvest.main()
+    assert len(calls) == 30
     args[args.index("--shard") + 1] = "30"
     with pytest.raises(ValueError, match="identity mismatch"):
         harvest.main()
+
+
+def test_pending_harvest_reserves_full_range_and_canonical_lineages(tmp_path, monkeypatch):
+    monkeypatch.setattr(evaluate, "OUT", tmp_path)
+    monkeypatch.setattr(
+        evaluate, "native_headers", lambda seeds: {int(s): "same" if s in (100, 200) else f"G{s}" for s in seeds}
+    )
+    path = tmp_path / "clean_coverage_fixture.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.execute("create table clean_generation(metadata text)")
+        db.execute("insert into clean_generation values(?)", (json.dumps(dict(base=100, games=15)),))
+    # No completed games or export: the pending generation owns its whole cohort.
+    with pytest.raises(ValueError, match="overlaps prior"):
+        evaluate.clean_seed_guard({114})
+    with pytest.raises(ValueError, match="canonical"):
+        evaluate.clean_seed_guard({200})
+    assert evaluate.clean_seed_guard({300}) == {300: "G300"}
+    assert evaluate.clean_seed_guard({100}, own_harvest=tmp_path / "clean_coverage_fixture.jsonl.gz") == {100: "same"}

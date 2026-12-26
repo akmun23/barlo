@@ -28,6 +28,7 @@ from imitate import cool, gpu
 OUT = Path("artifacts/imitate")
 CLEAN_BASELINE_SEED = 79_760_000_000
 CLEAN_HARVEST_SEED = 79_800_000_000
+CLEAN_HARVEST_COHORTS = {CLEAN_HARVEST_SEED: 3600, 79_900_000_000: 1800}
 
 
 def native_headers(seeds):
