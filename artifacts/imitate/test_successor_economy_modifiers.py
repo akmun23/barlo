@@ -29,8 +29,13 @@ def state(g):
     return json.loads(g.state_json())
 
 
-def round_game(*, dollars=30, jokers=(), voucher=None, prereq=None, seed="ECONOMY"):
-    g = sim.Game(seed, "b_red", 8)
+def round_game(*, dollars=30, jokers=(), voucher=None, prereq=None, seed="ECONOMY", deck="b_red", boss=None):
+    g = sim.Game(seed, deck, 8)
+    if boss:
+        d = state(g)
+        d["ante"], d["blind_on_deck"], d["blind_choices"]["Boss"] = 2, "Boss", boss
+        d["blind_states"] = {"Small": "Skipped", "Big": "Skipped", "Boss": "Upcoming"}
+        g.load_state(json.dumps(d))
     inject(g, jokers)
     if prereq is not None:
         g.inject(f"inject_voucher {VOUCHERS.index(prereq)}")
@@ -44,9 +49,13 @@ def round_game(*, dollars=30, jokers=(), voucher=None, prereq=None, seed="ECONOM
     return g
 
 
-def shop(*, dollars=30, jokers=(), voucher=None, prereq=None):
-    g = round_game(dollars=dollars, jokers=jokers, voucher=voucher, prereq=prereq)
+def shop(*, dollars=30, jokers=(), voucher=None, prereq=None, seed="ECONOMY", pack=None):
+    g = round_game(dollars=dollars, jokers=jokers, voucher=voucher, prereq=prereq, seed=seed)
     g.step_observed("play 1")
+    if pack:
+        d = state(g)
+        d["used_packs"] = [None, pack]
+        g.load_state(json.dumps(d))
     g.step_observed("cash_out")
     assert g.phase == "shop"
     s = state(g)
@@ -278,3 +287,169 @@ def test_double_tag_then_skip_cash_chain():
     assert b.obs[12] == 30 and b.obs[33] == 2  # two Skip Tags at $10 each
     assert not group(b.obs, "tags")[:, 0].any()
     assert skip not in b.arms(select)  # boss cannot be skipped
+
+
+def test_astronomer_free_planet_and_celestial_pack_then_sale_restore():
+    g = shop(dollars=-5, jokers=("j_astronomer", "j_jolly"), pack="p_celestial_normal_1")
+    for planet in (1, 2, 0):
+        g.inject(f"inject_cons 1 {planet} 0")
+    s = state(g)
+    offer = s["consumables"].pop()
+    assert offer["key"] == "c_mercury" and offer["cost"] == 0
+    offer.update(added_to_deck=False, facing="front")
+    old = s["shop_jokers"][0]["key"]
+    s["shop_jokers"][0] = offer
+    s["used_jokers"] = sorted(
+        (set(s["used_jokers"]) - {old})
+        | {c["key"] for zone in ("jokers", "consumables", "shop_jokers") for c in s[zone]}
+    )
+    b = Board(json.dumps(s))
+    use, open_pack, sale = (idx("BUY_USE_0"), ()), (idx("OPEN_1"), ()), (SELL, ())
+    arms = b.arms(PASS)
+    assert {use, open_pack, sale} <= arms and (BUY, ()) not in arms  # full consumable row
+    assert b.obs[12] == -5 and group(b.obs, "shop")[0, 9] == group(b.obs, "boosters")[1, 9] == 0
+    assert candidate_evidence(b.obs, use)["item"] == "c_mercury"
+    assert candidate_evidence(b.obs, open_pack)["item"] == "p_celestial_normal_1"
+    level = group(b.obs, "hand_levels")[10, 0]
+    b.step(use)
+    assert b.obs[12] == -5 and group(b.obs, "hand_levels")[10, 0] == level + 1
+    assert keys(b, "consumables") == ["c_venus", "c_earth"]
+    b.reset()
+    b.step(open_pack)
+    assert b.obs[5] == 1 and b.obs[12] == -5
+    b.reset()
+    b.step(sale)
+    assert group(b.obs, "shop")[0, 9] > 0 and group(b.obs, "boosters")[1, 9] > 0
+    assert b.obs[12] < 0 and {use, open_pack}.isdisjoint(b.arms(PASS))
+
+
+@pytest.mark.parametrize(
+    "key,deck,boss,payout",
+    [
+        ("j_to_the_moon", "b_red", None, 5),
+        ("j_to_the_moon", "b_green", None, 0),
+        ("j_cloud_9", "b_red", None, 4),
+        ("j_rocket", "b_red", "bl_hook", 3),
+        ("j_satellite", "b_red", None, 2),
+    ],
+)
+def test_income_hold_or_sell_identical_clear_cashout(key, deck, boss, payout):
+    g = round_game(dollars=25, jokers=(key, "j_jolly"), deck=deck, boss=boss)
+    if key == "j_satellite":
+        for planet in (0, 1):
+            g.inject(f"inject_cons 1 {planet} 0")
+            g.step_observed("use 0 0")
+        assert set(state(g)["planets_used"]) == {"c_mercury", "c_venus"}
+    b = Board(g.state_json())
+    sale = (SELL, ())
+    assert {sale, SINGLE} <= b.arms(SINGLE) and keys(b, "jokers")[0] == key
+    proceeds = group(b.obs, "jokers")[0, 10]
+    held_score = b.step(SINGLE)["hand_score"][0]
+    assert b.obs[2] == 1 and CASHOUT in b.arms(CASHOUT)
+    b.step(CASHOUT)
+    held_cash = b.obs[12]
+    b.reset()
+    b.step(sale)
+    assert keys(b, "jokers") == ["j_jolly"]
+    sold_score = b.step(SINGLE)["hand_score"][0]
+    b.step(CASHOUT)
+    assert held_score == sold_score and held_cash - b.obs[12] == payout - proceeds
+
+
+@pytest.mark.parametrize("key,growth", [("j_egg", 3), ("j_gift", 1)])
+def test_growth_then_sell_vs_early_sale_same_round(key, growth):
+    b = Board(round_game(dollars=0, jokers=(key, "j_jolly")).state_json())
+    sale = (SELL, ())
+    assert {sale, SINGLE} <= b.arms(SINGLE)
+    prices = group(b.obs, "jokers")[:2, 10].copy()
+    held_score = b.step(SINGLE)["hand_score"][0]
+    assert group(b.obs, "jokers")[0, 10] == prices[0] + growth
+    assert group(b.obs, "jokers")[1, 10] == prices[1] + (key == "j_gift")
+    assert sale in b.arms(CASHOUT)
+    b.step(sale)
+    b.step(CASHOUT)
+    held_cash = b.obs[12]
+    b.reset()
+    b.step(sale)
+    sold_score = b.step(SINGLE)["hand_score"][0]
+    b.step(CASHOUT)
+    assert held_score == sold_score and held_cash - b.obs[12] == growth
+
+
+@pytest.mark.parametrize("eternal", [False, True])
+def test_combined_rental_and_expiry_or_eternal_lock(eternal):
+    g = round_game(jokers=("j_jolly",))
+    g.inject(f"inject_joker {CENTERS.index('j_joker')} {0 if eternal else 4} {int(eternal)}")
+    s = state(g)
+    card = s["jokers"][1]
+    card["ability"]["rental"] = True
+    card.update(cost=1, sell_cost=1)
+    if not eternal:
+        card["ability"].update(perishable=True, perish_tally=1)
+    b = Board(json.dumps(s))
+    sale = (SELL + 1, ())
+    assert b.obs[21] == (5 if eternal else 6)
+    assert (sale in b.arms(SINGLE)) != eternal
+    b.step(SINGLE)
+    assert b.obs[12] == 27 and ((sale in b.arms(CASHOUT)) != eternal)
+    if eternal:
+        assert group(b.obs, "jokers")[1, 11] == 1
+    else:
+        assert b.obs[21] == 6 and group(b.obs, "jokers")[1, 6] == 1
+        b.step(sale)
+        assert b.obs[21] == 5 and b.obs[12] == 28 and keys(b, "jokers") == ["j_jolly"]
+
+
+def test_diet_cola_sale_creates_double_then_replicates_skip():
+    g = sim.Game("COLA-DOUBLE", "b_red", 8)
+    inject(g, ("j_diet_cola", "j_jolly"))
+    s = state(g)
+    s["ante"], s["dollars"], s["skips"] = 2, 10, 0
+    s["blind_tags"]["Small"] = "tag_skip"
+    b = Board(json.dumps(s))
+    sale, skip = (SELL, ()), (SKIP, ())
+    assert {sale, skip} <= b.arms(skip)
+    proceeds = group(b.obs, "jokers")[0, 10]
+    b.step(sale)
+    assert b.obs[12] == 10 + proceeds and int(group(b.obs, "tags")[0, 0]) in INV["tag"]
+    assert INV["tag"][int(group(b.obs, "tags")[0, 0])] == "tag_double"
+    b.step(skip)
+    assert b.obs[12] == 20 + proceeds and not group(b.obs, "tags")[:, 0].any()
+    b.reset()
+    b.step(skip)
+    assert b.obs[12] == 15
+
+
+def test_campfire_sale_growth_and_boss_reset():
+    b = Board(round_game(jokers=("j_campfire", "j_joker", "j_jolly"), boss="bl_hook").state_json())
+    sale = (SELL + 1, ())
+    assert {sale, SINGLE} <= b.arms(SINGLE)
+    assert group(b.obs, "jokers")[0, 15] == 1
+    b.step(sale)
+    assert group(b.obs, "jokers")[0, 15] == 1.25
+    b.step(SINGLE)
+    assert b.obs[2] == 1 and group(b.obs, "jokers")[0, 15] == 1
+
+
+def test_showman_native_duplicate_offer_and_checked_purchase():
+    # Fixed bounded market-only setup panel (not game rollouts or training).
+    owned = ("j_joker", "j_jolly", "j_zany")
+    for seed in range(4):
+        g = shop(dollars=300, jokers=("j_ring_master", *owned), prereq="v_overstock_norm", seed=f"SHOWMAN-DUPE-{seed}")
+        control = shop(dollars=300, jokers=owned, prereq="v_overstock_norm", seed=f"SHOWMAN-DUPE-{seed}")
+        for _ in range(12):
+            offered = state(g)["shop_jokers"]
+            assert not ({c["key"] for c in state(control)["shop_jokers"]} & set(owned))
+            hit = next((i for i, c in enumerate(offered) if c["key"] in owned), None)
+            if hit is not None:
+                b = Board(g.state_json())
+                buy = (BUY + hit, ())
+                key = offered[hit]["key"]
+                assert buy in b.arms(PASS) and candidate_evidence(b.obs, buy)["item"] == key
+                cash = b.obs[12]
+                b.step(buy)
+                assert keys(b, "jokers").count(key) == 2 and b.obs[12] == cash - offered[hit]["cost"]
+                return
+            g.step_observed("reroll")
+            control.step_observed("reroll")
+    pytest.fail("no native duplicate market witness in bounded fixed setup panel")
