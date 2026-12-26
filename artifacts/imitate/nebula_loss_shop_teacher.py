@@ -224,7 +224,7 @@ def public_build_item(obs, action):
     return key, row
 
 
-def build_selections(a, item, mask, spec, vmap):
+def build_selections(a, item, mask, spec, vmap, legal_shape=allowed):
     """Native non-hand selection: eligible bits and bounds, forced picks excluded.
 
     Death is directed; every other consumable collapses order to a mask.
@@ -235,15 +235,19 @@ def build_selections(a, item, mask, spec, vmap):
     lo, hi, bits = map(int, spec[vi])
     eligible = [p for p in range(24) if bits & (1 << p)]
     choices = itertools.permutations if item == "c_death" else itertools.combinations
-    return [p for n in range(lo, min(hi, 5) + 1) for p in choices(eligible, n) if allowed(a, p, mask, spec, vmap)]
+    return [p for n in range(lo, min(hi, 5) + 1) for p in choices(eligible, n) if legal_shape(a, p, mask, spec, vmap)]
 
 
-def broad_candidates(root, obs, mask, spec, vmap):
+def broad_candidates(root, obs, mask, spec, vmap, packet=None, packet_row=0):
     """Public native-legal build actions, including every distinct target set."""
     if root["family"] not in BROAD_BUILD_FAMILIES or not 1 <= root["ante"] <= 4:
         return None
+    from own_action_teacher import successor_legal_shape
+
+    successor = "zone_counts" in root
+    legal_shape = successor_legal_shape if successor else allowed
     base = macro(root["action"], root["picks"])
-    if not allowed(*base, mask, spec, vmap):
+    if not legal_shape(*base, mask, spec, vmap):
         return None
 
     def describe(arm):
@@ -303,15 +307,15 @@ def broad_candidates(root, obs, mask, spec, vmap):
         if family(name) not in BUILD_ZONES and name not in BUILD_EXITS | {"REROLL"}:
             continue
         item = describe(macro(a, ()))["item"]
-        for picks in build_selections(a, item, mask, spec, vmap):
+        for picks in build_selections(a, item, mask, spec, vmap,legal_shape):
             arm = macro(a, picks)
-            if allowed(*arm, mask, spec, vmap):
+            if legal_shape(*arm, mask, spec, vmap):
                 if a == base[0] and item != "c_death" and set(picks) == set(base[1]):
                     continue  # native bit-mask equivalent of the observed ordering
                 candidates.setdefault(arm, describe(arm))
     # Reordering before a pack choice can matter (e.g. copy/edition/sticker
     # interactions). Reuse the existing native permutation candidate generator.
-    for arm in mech.reorder_arms(obs, mask, spec, vmap):
+    for arm in (mech.successor_reorder_arms(mask,spec,vmap,packet,packet_row) if successor else mech.reorder_arms(obs, mask, spec, vmap)):
         candidates.setdefault(arm, describe(arm))
     facts = dict(
         cash=float(obs[12]),
@@ -327,7 +331,7 @@ def broad_candidates(root, obs, mask, spec, vmap):
         hand_levels=group(obs, "hand_levels").tolist(),
         tags=group(obs, "tags").tolist(),
         blind_tags=group(obs, "blind_tags").tolist(),
-        order_scope="long-order-incomplete"
+        order_scope="bounded-full-order" if successor else "long-order-incomplete"
         if mask[ACTIONS.index("REORDER_JOKERS")] and np.count_nonzero(group(obs, "jokers")[:, 0]) > 5
         else "native-reorder-proposals",
     )
@@ -398,13 +402,13 @@ def build_coverage(candidates, selected=()):
     ]
 
 
-def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
+def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None, packet=None,packet_row=0):
     """Variable legal arms with matched common-world probes and comparator.
 
     A missing/partial proxy never removes the actual incumbent or becomes a
     zero. All distinct offered slots survive nomination.
     """
-    proposal = broad_candidates(root, obs, mask, spec, vmap)
+    proposal = broad_candidates(root, obs, mask, spec, vmap,packet,packet_row)
     if proposal is None:
         if audit is not None:
             audit.update(reason="no-legal-catalog", coverage=[])
@@ -414,8 +418,12 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
         if audit is not None:
             audit.update(reason="forced", coverage=build_coverage(candidates))
         return None  # forced choice: catalogued but not trainable
+    from own_action_teacher import successor_legal_shape
+    successor = "zone_counts" in root
+    legal_shape = successor_legal_shape if successor else allowed
     worlds_ = [broad_world(root, stage, k) for k in range(2)]
-    values = {a: [broad_probe(g, a, w) for w in worlds_] for a in candidates}
+    # Successor exact terminal labels, no historical token-preview fallback.
+    values = {a: ([None]*len(worlds_) if successor else [broad_probe(g,a,w) for w in worlds_]) for a in candidates}
     scores = {a: float(np.mean(v)) for a, v in values.items() if all(x is not None and np.isfinite(x) for x in v)}
     alternatives = [a for a in candidates if a != base]
 
@@ -439,6 +447,9 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
         buckets[a[0], len(a[1])].append(a)
     arms = [base]
     for bucket in buckets.values():
+        if successor and family(ACTIONS[bucket[0][0]])=="REORDER":
+            arms.extend(a for a in bucket if a not in arms)
+            continue
         if base in bucket:
             pick = base
         elif control in bucket:
@@ -462,7 +473,7 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
     if control != base:
         arms.remove(control)
         arms.append(control)
-    assert 2 <= len(set(arms)) == len(arms) <= len(candidates) and all(allowed(*a, mask, spec, vmap) for a in arms)
+    assert 2 <= len(set(arms)) == len(arms) <= len(candidates) and all(legal_shape(*a, mask, spec, vmap) for a in arms)
     return dict(
         root=dict(root, focus="broad-build"),
         actions=arms,
@@ -478,7 +489,8 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
                 if not any(x[0] == a for x in candidates)
             },
             unresolved_order_reason=(
-                "bounded V19 five-prefix Joker proposals; full long orders require successor schema"
+                "bounded full-row native order proposals, not exhaustive permutations" if successor
+                else "bounded V19 five-prefix Joker proposals; full long orders require successor schema"
                 if facts["order_scope"] == "long-order-incomplete"
                 else None
             ),
@@ -491,6 +503,9 @@ def broad_nominate(g, root, obs, mask, spec, vmap, stage, audit=None):
 
 def broad_preflight(native, vmap, stage, audit=None):
     """For a future reserved source only: replay-prove roots and all selected actor arms."""
+    from own_terminal_teacher import SuccessorNative
+
+    successor = isinstance(native,SuccessorNative)
     used, selected = set(), []
     for start in range(0, len(native.rows), native.n):
         span = range(start, min(start + native.n, len(native.rows)))
@@ -503,16 +518,26 @@ def broad_preflight(native, vmap, stage, audit=None):
         proposed = {}
         for j, (i, ok) in enumerate(zip(inds, native.verify(on, inds), strict=True)):
             root = native.rows[i]
+            if successor and not ok:
+                raise ValueError("successor candidate public fingerprint mismatch")
             if not ok or seed_group(root) in used:
                 if audit is not None:
                     audit[i] = dict(reason="fingerprint-mismatch" if not ok else "lineage-already-selected")
                 continue
             kwargs = {"audit": audit.setdefault(i, {})} if audit is not None else {}
-            entry = broad_nominate(mech.visible_game(native, i), root, b[0][j], b[2][j], b[3][j], vmap, stage, **kwargs)
+            if successor:
+                from harvest_coverage import v3_capture_native
+                proof = dict(root)
+                v3_capture_native(proof,native.core,native.buf,int(on[j]))
+                if proof != root:
+                    raise ValueError("successor candidate public source evidence differs")
+                kwargs.update(packet=comp,packet_row=j)
+            entry = broad_nominate(None if successor else mech.visible_game(native, i), root, b[0][j], b[2][j], b[3][j], vmap, stage, **kwargs)
             if entry is not None:
                 proposed[i] = entry
-                native.public_computed[i] = tuple(z[j].copy() for z in comp)
-        verified = mech.actor_check(native, {i: e["actions"] for i, e in proposed.items()})
+                native.public_computed[i] = tuple(z[j].copy() for z in (comp.arrays() if successor else comp))
+        arms = {i:e["actions"] for i,e in proposed.items()}
+        verified = native.preflight_arms(arms) if successor else mech.actor_check(native,arms)
         for i, entry in proposed.items():
             lineage = seed_group(entry["root"])
             valid = all((i, a) in verified for a in entry["actions"])

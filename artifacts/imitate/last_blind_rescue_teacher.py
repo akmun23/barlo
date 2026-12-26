@@ -115,7 +115,7 @@ def candidate_arms(root, plays, values, mask, spec, vmap):
     return list(unique.values())
 
 
-def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap):
+def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=None, packet_row=0):
     """Dormant complete-legal successor round nomination, no historical plan changes.
 
     Material sales and short Psychic plays can beat an immediate score-only
@@ -125,11 +125,13 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap):
     these arms in independent terminal confirmation (not a top-three score cut).
     """
     from mechanic_coverage_audit import INV, group
+    from own_action_teacher import successor_legal_shape
 
     base = macro(root["action"], root["picks"])
-    if not allowed(*base, mask, spec, vmap):
+    if not successor_legal_shape(*base, mask, spec, vmap):
         return []
     arms = candidate_arms(root, plays, values, mask, spec, vmap) or [base]
+    arms.extend(mech.successor_reorder_arms(mask,spec,vmap,packet,packet_row))
     scalar = group(obs, "scalars")[0]
     if scalar[18] and not scalar[19]:
         for i, card in enumerate(group(obs, "jokers")):
@@ -144,7 +146,7 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap):
                 for m in plays[:2]:
                     cards = [i for i in range(24) if int(m) > 0 and int(m) & (1 << i)]
                     arms.extend(macro(PLAY, cards[:k]) for k in range(2, min(len(cards), 5)))
-    return list(dict.fromkeys(a for a in arms if allowed(*a, mask, spec, vmap)))
+    return list(dict.fromkeys(a for a in arms if successor_legal_shape(*a, mask, spec, vmap)))
 
 
 def probe(g, arm, world):

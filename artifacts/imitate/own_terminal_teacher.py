@@ -71,12 +71,18 @@ class Native:
             ids = dict(zip(counts, self.pool.add(script, counts), strict=True))
             for i, count in req:
                 self.ids[i] = ids[count]
-        self.env = BalatroVecEnv(slots, threads=threads, **mh.options())
+        self.env = BalatroVecEnv(slots, threads=threads, **self.options())
         self.core = self.env._core
         self.buf = (self.env._obs, self.env._sel, self.env._masks, self.env._specs, self.env._hctx)
-        self.computed = Buffers(self.core, slots)
+        self.computed = self.computed_buffers(slots)
         self.n = slots
         self.public_computed = {}
+
+    def options(self):
+        return mh.options()
+
+    def computed_buffers(self, slots):
+        return Buffers(self.core, slots)
 
     def reset(self, requests, reseed, lanes=None):
         active = np.zeros(self.n, np.uint8)
@@ -294,6 +300,133 @@ class Native:
 
     def close(self):
         self.env.close()
+
+
+def successor_terminal_status(info, active):
+    """An exact complete batch or an explicit failure, never a fake loss."""
+    if active.ndim != 1 or active.dtype != np.uint8 or not np.isin(active,(0,1)).all():
+        raise ValueError("successor terminal active lanes malformed")
+    live = np.flatnonzero(active)
+
+    def column(name):
+        if name not in info or np.asarray(info[name]).shape != active.shape:
+            raise ValueError(f"successor terminal status missing/malformed: {name}")
+        return np.asarray(info[name])[live]
+    for name in ("illegal", "capacity_overflow", "unsupported_public_evidence", "truncated"):
+        v = column(name)
+        if not np.isin(v, (0, 1)).all() or v.any():
+            raise ValueError(f"successor terminal batch invalid: {name}")
+    terminated, won = column("terminated"), column("won")
+    ante = column("ante")
+    if not np.isin(terminated, (0,1)).all() or not np.isin(won,(0,1)).all() or (won.astype(bool) & ~terminated.astype(bool)).any():
+        raise ValueError("successor terminal status contradictory")
+    done = terminated.astype(bool)
+    if not np.issubdtype(ante.dtype, np.integer) or not np.isin(ante[done], np.arange(1,10)).all():
+        raise ValueError("successor invalid terminal ante")
+    return [(int(lane), [bool(w), int(a)]) for lane,w,a in zip(live[done],won[done],ante[done],strict=True)]
+
+
+class SuccessorNative(Native):
+    """Dormant strict full-order teacher. No historical ranker or width fallback."""
+
+    def __init__(self, rows, slots, *, receipt, model_path, threads=2):
+        import antezero_sim as sim
+        from harvest_coverage import require_v3_actor_contract
+        from label_journal import sha
+        from successor_actor import CANONICAL_ACTIONS, CANONICAL_SELECTORS, validate_native
+
+        require_v3_actor_contract()
+        validate_native(sim, CANONICAL_ACTIONS, CANONICAL_SELECTORS, receipt, sha(next(Path(sim.__file__).parent.glob("*.so"))))
+        self.receipt = json.loads(json.dumps(receipt))
+        self.model_path = Path(model_path)
+        if not self.model_path.is_file():
+            raise ValueError("successor terminal checkpoint absent")
+        super().__init__(rows, slots, threads)
+        if self.env._cards.shape != (slots,24) or tuple(self.env.actions) != CANONICAL_ACTIONS or tuple(self.env.sel_verbs) != CANONICAL_SELECTORS:
+            self.close()
+            raise ValueError("successor terminal env actor contract differs")
+
+    def options(self):
+        from successor_actor import exact_options
+        return exact_options(mh.options())
+
+    def computed_buffers(self, slots):
+        from successor_actor import Buffers as ExactBuffers
+        return ExactBuffers(self.core, slots)
+
+    def verify_packet(self, active, root_ids):
+        on, b, packet = self.input_rows(active)
+        if len(on) != len(root_ids) or not all(self.verify(on, root_ids)):
+            raise ValueError("successor terminal replayed public root differs")
+        for j,i in enumerate(root_ids):
+            if i not in self.public_computed or not all(np.array_equal(z[j],ref) for z,ref in zip(packet.arrays(),self.public_computed[i],strict=True)):
+                raise ValueError("successor terminal public packet differs after reset/reseed")
+        return on,b,packet
+
+    def forced_arms(self, active, tasks):
+        from successor_actor import WIDTH, pad_macro
+        act = np.full(self.n,-1,np.int32)
+        picks = np.full((self.n,WIDTH),-1,np.int32)
+        for lane,task in zip(np.flatnonzero(active),tasks,strict=True):
+            arm=task[1]
+            act[lane]=action_index(arm)
+            picks[lane]=pad_macro(action_index(arm),action_cards(arm))
+        return act,picks
+
+    def checked_step(self, active, act, picks, packet):
+        from successor_actor import decision_disposition
+        on=np.flatnonzero(active)
+        decision_disposition(self.buf[2][on],self.buf[3][on],self.buf[4][on],packet.zone_counts,act[on],picks[on])
+        info=self.core.step_active(act,picks,active,*self.buf)
+        return successor_terminal_status(info,active)
+
+    def preflight_arms(self, arms):
+        tasks=[(i,a) for i,cs in arms.items() for a in cs]
+        if len(set(tasks))!=len(tasks):
+            raise ValueError("successor duplicate preflight arm")
+        for start in range(0,len(tasks),self.n):
+            batch=tasks[start:start+self.n]
+            active=self.reset([(i,0) for i,_ in batch],False)
+            _,_,packet=self.verify_packet(active,[i for i,_ in batch])
+            self.checked_step(active,*self.forced_arms(active,batch),packet)
+        return set(tasks)
+
+    @torch.no_grad()
+    def grade(self, model, dev, tasks, trace=None):
+        from successor_actor import WIDTH, actor, validate_model_mapping
+        validate_model_mapping(model)
+        if len(set(tasks)) != len(tasks) or not tasks:
+            raise ValueError("successor terminal invalid task batch")
+        results={}
+        for start in range(0,len(tasks),self.n):
+            batch=tasks[start:start+self.n]
+            active=self.reset([(i,s) for i,_,s in batch],True)
+            on,b,packet=self.verify_packet(active,[i for i,_,_ in batch])
+            act,picks=self.forced_arms(active,batch)
+            for _ in range(10001):
+                if trace is not None:
+                    for lane in on:
+                        trace(batch[lane],int(act[lane]),tuple(int(p) for p in picks[lane] if p>=0))
+                done=self.checked_step(active,act,picks,packet)
+                for lane,outcome in done:
+                    results[batch[lane]]=outcome
+                    active[lane]=0
+                if not active.any():
+                    break
+                on,b,packet=self.input_rows(active)
+                a,p,*_=actor(model,dev,*b,packet)
+                act=np.full(self.n,-1,np.int32)
+                picks=np.full((self.n,WIDTH),-1,np.int32)
+                act[on]=a.detach().cpu().numpy().astype(np.int32)
+                picks[on]=p.detach().cpu().numpy().astype(np.int32)
+            else:
+                raise ValueError("successor terminal continuation exceeded bound")
+        if set(results)!=set(tasks):
+            raise ValueError("successor terminal incomplete batch")
+        return results
+
+    def grade_refill(self, *args, **kwargs):
+        raise ValueError("successor refill scheduler not qualified")
 
 
 def worlds(i, stage, n):

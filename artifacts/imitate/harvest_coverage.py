@@ -278,10 +278,11 @@ class CoverageV3:
 
 
 def v3_transition_check(info, active):
-    if "capacity_overflow" not in info or np.asarray(info["capacity_overflow"]).shape != active.shape:
-        raise ValueError("coverage-v3 native overflow contract absent")
-    if np.asarray(info["capacity_overflow"])[active.astype(bool)].any():
-        raise ValueError("coverage-v3 public capacity overflow; generation invalid, not a loss")
+    for flag in ("capacity_overflow", "unsupported_public_evidence"):
+        if flag not in info or np.asarray(info[flag]).shape != active.shape:
+            raise ValueError(f"coverage-v3 native {flag} contract absent")
+        if np.asarray(info[flag])[active.astype(bool)].any():
+            raise ValueError(f"coverage-v3 {flag}; generation invalid, not a loss")
 
 
 def v3_replay_episode(env, episode):

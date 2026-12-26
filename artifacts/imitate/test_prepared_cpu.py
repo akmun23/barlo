@@ -1194,6 +1194,10 @@ def test_v3_successor_qualification_canary(case):
 
     def step(action, ordered):
         info = core.step_active(np.asarray([action], np.int32), np.asarray([pad_macro(action, ordered)], np.int32), active, *buf)
+        if "unsupported_public_evidence" not in info:
+            with pytest.raises(ValueError,match="unsupported_public_evidence"):
+                harvest.v3_transition_check(info,active)
+            pytest.skip("preliminary native lacks new mandatory unsupported-evidence transition flag")
         harvest.v3_transition_check(info, active)
         assert not info["illegal"][0] and not info["truncated"][0]
         return info
@@ -1301,3 +1305,122 @@ def test_v3_successor_qualification_canary(case):
 
     finally:
         env.close()
+
+
+def test_v3_successor_long_order_and_terminal_status():
+    import numpy as np
+    from own_action_teacher import successor_legal_shape
+    from own_terminal_teacher import SuccessorNative, successor_terminal_status
+    from successor_actor import (
+        HAND_ACTION,
+        HAND_SELECTOR,
+        JOKER_ACTION,
+        JOKER_SELECTOR,
+        N_ACTIONS,
+        N_SELECTORS,
+        SEL_ACTIONS,
+        WIDTH,
+        pad_macro,
+    )
+
+    m=np.zeros((2,N_ACTIONS),np.uint8)
+    sp=np.zeros((2,N_SELECTORS,3),np.int32)
+    sp[:,:,1]=-1
+    m[0,JOKER_ACTION]=m[1,HAND_ACTION]=1
+    sp[0,JOKER_SELECTOR]=[7,7,127]
+    sp[1,HAND_SELECTOR]=[8,8,255]
+    vm=np.full(N_ACTIONS,-1,np.int32)
+    vm[list(SEL_ACTIONS)]=np.arange(N_SELECTORS)
+    for row,a,n in ((0,JOKER_ACTION,7),(1,HAND_ACTION,8)):
+        arms=teacher.successor_reorder_arms(m[row],sp[row],vm)
+        assert (a,tuple(reversed(range(n)))) in arms
+        assert all(len(p)==n and successor_legal_shape(a,p,m[row],sp[row],vm) for a,p in arms)
+        assert not successor_legal_shape(a,tuple(range(5)),m[row],sp[row],vm)
+    active=np.ones(2,np.uint8)
+    info=dict(illegal=np.zeros(2,np.uint8),capacity_overflow=np.zeros(2,np.uint8),unsupported_public_evidence=np.zeros(2,np.uint8),truncated=np.zeros(2,np.uint8),terminated=np.array([1,0],np.uint8),won=np.array([1,0],np.uint8),ante=np.array([9,4],np.int32))
+    assert successor_terminal_status(info,active)==[(0,[True,9])]
+    for flag in ("illegal","capacity_overflow","unsupported_public_evidence","truncated"):
+        bad=dict(info,**{flag:np.array([0,1],np.uint8)})
+        with pytest.raises(ValueError,match=flag):
+            successor_terminal_status(bad,active)
+    with pytest.raises(ValueError,match="unsupported_public_evidence"):
+        successor_terminal_status({k:v for k,v in info.items() if k!="unsupported_public_evidence"},active)
+    with pytest.raises(ValueError,match="contradictory"):
+        successor_terminal_status(dict(info,won=np.ones(2,np.uint8)),active)
+    # Genuine exact shared pointer validator, synthetic native step response.
+    # The first long order is a full 7-Joker permutation; second all8 held.
+    native=SuccessorNative.__new__(SuccessorNative)
+    native.n=2
+    native.buf=(None,None,m,sp,np.zeros((2,32),np.int32))
+    calls=[]
+    native.core=SimpleNamespace(step_active=lambda *x: calls.append(x) or info)
+    counts=np.zeros((2,9),np.int32)
+    counts[0,1]=7
+    counts[1,0]=8
+    packet=SimpleNamespace(zone_counts=counts)
+    a,p=native.forced_arms(active,[(0,(JOKER_ACTION,tuple(reversed(range(7))))),(1,(HAND_ACTION,tuple(reversed(range(8)))))])
+    assert p.shape==(2,WIDTH) and native.checked_step(active,a,p,packet)==[(0,[True,9])]
+    assert len(calls)==1
+    bad=p.copy()
+    bad[1]=pad_macro(HAND_ACTION,range(5))
+    with pytest.raises(ValueError,match="target count"):
+        native.checked_step(active,a,bad,packet)
+    assert len(calls)==1
+    native.core=SimpleNamespace(step_active=lambda *x: dict(info,unsupported_public_evidence=np.array([0,1],np.uint8)))
+    with pytest.raises(ValueError,match="unsupported_public_evidence"):
+        native.checked_step(active,a,p,packet)
+    with pytest.raises(ValueError,match="not qualified"):
+        native.grade_refill()
+
+
+def test_v3_successor_grade_rejects_late_failure_without_partial_outcome(monkeypatch):
+    import numpy as np
+    import successor_actor as exact
+    from own_terminal_teacher import SuccessorNative
+
+    tasks=[(0,(exact.JOKER_ACTION,tuple(reversed(range(7)))),1),(1,(exact.HAND_ACTION,tuple(reversed(range(8)))),1)]
+    checked=[]
+    monkeypatch.setattr(exact,"validate_model_mapping",lambda model: checked.append(model))
+    monkeypatch.setattr(exact,"actor",lambda *args: (torch.tensor([5]),torch.full((1,exact.WIDTH),-1,dtype=torch.long)))
+
+    def teacher_fixture(fail):
+        native=SuccessorNative.__new__(SuccessorNative)
+        native.n=2
+        mask=np.zeros((2,exact.N_ACTIONS),np.uint8)
+        spec=np.zeros((2,exact.N_SELECTORS,3),np.int32)
+        spec[:,:,1]=-1
+        mask[0,exact.JOKER_ACTION]=mask[1,exact.HAND_ACTION]=1
+        spec[0,exact.JOKER_SELECTOR]=[7,7,127]
+        spec[1,exact.HAND_SELECTOR]=[8,8,255]
+        native.buf=(np.zeros((2,1)),np.zeros((2,1)),mask,spec,np.zeros((2,32),np.int32))
+        counts=np.zeros((2,9),np.int32)
+        counts[0,1]=7
+        counts[1,0]=8
+        native.reset=lambda *args: np.ones(2,np.uint8)
+        def input_rows(active):
+            on=np.flatnonzero(active)
+            return on,[b[on] for b in native.buf],SimpleNamespace(zone_counts=counts[on])
+        native.input_rows=input_rows
+        native.verify_packet=lambda active,roots:input_rows(active)
+        calls=[]
+        def step(a,p,active,*_):
+            calls.append((a.copy(),p.copy(),active.copy()))
+            first=len(calls)==1
+            if first:
+                mask[1].fill(0)
+                mask[1,5]=1
+                spec[1]=[0,-1,0]
+            return dict(illegal=np.zeros(2,np.uint8),capacity_overflow=np.zeros(2,np.uint8),truncated=np.zeros(2,np.uint8),
+                        unsupported_public_evidence=np.array([0,int(fail and not first)],np.uint8),
+                        terminated=np.array([1,0] if first else [0,1],np.uint8), won=np.array([1,0] if first else [0,0],np.uint8),ante=np.array([9,4],np.int32))
+        native.core=SimpleNamespace(step_active=step)
+        return native,calls
+
+    model=object()
+    native,calls=teacher_fixture(False)
+    assert native.grade(model,"cpu",tasks)=={tasks[0]:[True,9],tasks[1]:[False,4]}
+    assert len(calls)==2 and calls[0][1].shape==(2,exact.WIDTH) and calls[1][2].tolist()==[0,1]
+    native,calls=teacher_fixture(True)
+    with pytest.raises(ValueError,match="unsupported_public_evidence"):
+        native.grade(model,"cpu",tasks)
+    assert len(calls)==2 and checked==[model,model]

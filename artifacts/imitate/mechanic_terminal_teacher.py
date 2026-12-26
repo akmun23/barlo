@@ -109,6 +109,30 @@ def reorder_arms(obs, mask, spec, vmap):
     return out
 
 
+def successor_reorder_arms(mask,spec,vmap,packet=None,row=0):
+    """Complete *orders*, bounded material proposals, never a five-slot prefix."""
+    from own_action_teacher import successor_legal_shape
+    from successor_actor import HAND_ACTION, HAND_SELECTOR, JOKER_ACTION, JOKER_SELECTOR, WIDTH
+    out=[]
+    for a,v in ((JOKER_ACTION,JOKER_SELECTOR),(HAND_ACTION,HAND_SELECTOR)):
+        if not mask[a]:
+            continue
+        lo,hi,bits=map(int,spec[vmap[a]])
+        cards=tuple(i for i in range(WIDTH) if bits&(1<<i))
+        if not 2<=len(cards)==lo==hi:
+            raise ValueError("successor reorder is not a full row specification")
+        proposals=[cards,cards[::-1]]
+        for k in range(len(cards)-1):
+            order=list(cards)
+            order[k],order[k+1]=order[k+1],order[k]
+            proposals.append(tuple(order))
+        if packet is not None:
+            for k in np.flatnonzero(packet.order_valid[row] & (packet.order_selector[row]==v)):
+                proposals.append(tuple(int(x) for x in packet.order_picks[row,k] if x>=0))
+        out.extend((a,p) for p in dict.fromkeys(proposals) if successor_legal_shape(a,p,mask,spec,vmap))
+    return out
+
+
 def from_native(code):
     p = code.split()
     cmd = p[0]
@@ -1150,7 +1174,10 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     if v3:
         from harvest_coverage import coverage_v3_legal, v3_capture_native
         from nebula_loss_shop_teacher import public_build_item
+        from own_terminal_teacher import SuccessorNative
 
+        if not isinstance(native, SuccessorNative) or plan.get("continuation") != "exact-successor-actor" or plan.get("model_sha") != sha(native.model_path) or plan.get("ranker_sha") is not None:
+            raise ValueError("coverage-v3 requires exact successor continuation checkpoint identity (no historical ranker)")
         if (args.discovery, args.confirm) != (8, 24):
             raise ValueError("coverage-v3 uses fixed independent 8/24 world panels")
     dev = torch.device(getattr(args, "device", "cuda") if version != 1 else "cuda")
@@ -1169,7 +1196,7 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         name = f"{stem}-{phase}"
         if version != 1:
             resume_guard(name, native, tasks, version, dev=dev)
-        return run_batched(name, native, model, dev, tasks, "grade", MODEL, RANKER, version=version)
+        return run_batched(name, native, model, dev, tasks, "grade", native.model_path if v3 else MODEL, None if v3 else RANKER, version=version)
 
     for start in range(0, len(rows), native.n):
         inds = list(range(start, min(start + native.n, len(rows))))
@@ -1178,7 +1205,7 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         if not all(native.verify(on, inds)):
             raise RuntimeError("immutable plan fingerprint mismatch")
         for j, i in enumerate(inds):
-            native.public_computed[i] = tuple(z[j].copy() for z in comp)
+            native.public_computed[i] = tuple(z[j].copy() for z in (comp.arrays() if v3 else comp))
             if v3:
                 root = rows[i]
                 proof = dict(root)
@@ -1190,9 +1217,11 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
                         or {str(a): item for a, *_ in root["legal"] if (item := public_build_item(b[0][j], a)[0]) is not None} != root["public_items"]
                         or (root["family"].endswith("_pack") and [counts[6], int(b[0][j, 30])] != root["pack_current"])):
                     raise ValueError("coverage-v3 replayed actor mask/spec/HCTX/occupancy differs")
-    if v3 and len(actor_check(native, arms)) != sum(map(len, arms.values())):
-        raise ValueError("coverage-v3 native rejected immutable candidate action")
-    native.ranker = BlindRanker(str(RANKER))
+    if v3:
+        if len(native.preflight_arms(arms)) != sum(map(len, arms.values())):
+            raise ValueError("coverage-v3 native rejected immutable candidate action")
+    else:
+        native.ranker = BlindRanker(str(RANKER))
     d = grade("discovery", stage_tasks(arms, stages[0], args.discovery, seed_fn))
     finals = {}
     records = []
@@ -1283,6 +1312,8 @@ def main():
             torch.set_num_threads(2)
             if args.device == "cuda":
                 cool()
+            if plan.get("coverage_version") == 3:
+                raise ValueError("coverage-v3 qualified successor checkpoint loader/receipt not yet registered")
             native = Native(rows, args.slots, threads=2 if args.device == "cpu" else 6)
             try:
                 model, _ = load_policy(str(MODEL), native.env.groups, "cpu")

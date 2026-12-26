@@ -65,6 +65,22 @@ def allowed(a, picks, mask, spec, vmap):
     return lo <= len(picks) <= hi and all(bits & (1 << p) for p in picks)
 
 
+def successor_legal_shape(a, picks, mask, spec, vmap):
+    """Full-width candidate shape; actual ordered prefix/STOP proven at preflight."""
+    from successor_actor import pad_macro
+    if not mask[a]:
+        return False
+    try:
+        pad_macro(a,picks)
+    except ValueError:
+        return False
+    vi=vmap[a]
+    if vi<0 or spec[vi,1]<0:
+        return not picks
+    lo,hi,bits=map(int,spec[vi])
+    return lo<=len(picks)<=hi and all(bits & (1<<p) for p in picks)
+
+
 class Historical(Native):
     @torch.no_grad()
     def shortlist(self, model, dev):
