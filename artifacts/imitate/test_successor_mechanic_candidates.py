@@ -273,3 +273,87 @@ def test_burnt_same_rank_all_physical_masks_and_explicit_budget(monkeypatch):
     assert isinstance(e.value, c.CandidateTargetShortage)
     assert e.value.requested == 6 and e.value.limit == 5 and e.value.lower_bound
     assert e.value.root["picks"] == (1, 0) and e.value.root["ante"] == 8
+
+
+def test_staged_native_same_pip_bonus_seal_order_and_locked_substitutions():
+    """Actual checked Bell/Chad macro effects, staged, never a clean label root."""
+    import json
+
+    from test_successor_final_boss_candidates import Board, stage
+
+    state = json.loads(stage("bl_final_bell", ["j_hanging_chad"]))
+    first = Board(json.dumps(state))
+    locked = [i for i, v in enumerate(first.buf[4][0, :24]) if int(v) & 512]
+    assert len(locked) == 1
+    f = locked[0]
+    a, b, hidden = [i for i in range(len(state["hand"])) if i != f][:3]
+    for i, bonus in ((f, 0), (a, 10), (b, 20)):
+        h = state["hand"][i]
+        h.update(card="H_Q", rank=12, suit="Hearts", suit_nominal_original=0.003, perma_bonus=bonus)
+        h["ability"]["perma_bonus"] = bonus
+        h["seal"] = "Purple" if i == b else None
+    state["hand"][hidden]["facing"] = "back"
+    board = Board(json.dumps(state))
+    hand = group(board.obs, "hand")
+    assert all(tuple(hand[i, 2:4]) == (12, 2) for i in (f, a, b))
+    assert tuple(hand[[f, a, b], 16]) == (10, 20, 30) and hand[b, 5] == 4
+    assert hand[hidden, 7] == 1 and not c._features(hand[hidden])
+    assert [i for i, v in enumerate(board.buf[4][0, :24]) if int(v) & 512] == [f]
+    play, discard = c.PLAY, c.DISCARD
+    base = (play, (f, a))
+    arms = board.arms(base)
+    expected = {
+        (play, (f, a)): 120,
+        (play, (a, f)): 160,
+        (play, (f, b)): 140,
+        (play, (b, f)): 220,
+    }
+    assert set(expected) <= arms
+    for macro, score in expected.items():
+        board.reset()
+        # Pair L1 = 10 chips ×2 Mult. Chad retriggers first scoring
+        # card twice; ordinary Q nominal10 + its displayed permanent chips.
+        assert board.step(macro)["hand_score"][0] == score
+    board.reset()
+    controls = {frozenset(p): (act, p) for act, p in arms if act == discard}
+    # Native ordered PLAY includes the lock explicitly; unordered DISCARD
+    # removes it from selector eligibility then prepends it inside BalEnv.
+    assert not (board.buf[3][0, c.VMAP[discard], 2] & (1 << f))
+    assert {frozenset((a,)), frozenset((b,))} <= controls.keys()
+    assert all(f in p for act, p in arms if act == play)
+    assert all(f not in p for act, p in arms if act == discard)
+    before = np.asarray(board.core.public_discard_contexts_v1([0]))
+    expected_discard = np.zeros_like(before)
+    expected_discard[0, 13 + (12 - 2)] = 2  # Hearts Queen, actual two public discarded copies.
+    board.step(controls[frozenset((a,))])
+    np.testing.assert_array_equal(np.asarray(board.core.public_discard_contexts_v1([0])) - before, expected_discard)
+    assert not group(board.obs, "consumables")[:, 0].any()
+    board.reset()
+    board.step(controls[frozenset((b,))])
+    np.testing.assert_array_equal(np.asarray(board.core.public_discard_contexts_v1([0])) - before, expected_discard)
+    assert np.count_nonzero(group(board.obs, "consumables")[:, 0]) == 1  # Purple Seal discard.
+    board.reset()
+    with pytest.raises(ValueError):
+        c.s.decision_disposition(
+            board.buf[2],
+            board.buf[3],
+            board.buf[4],
+            board.counts,
+            np.array([play], np.int32),
+            c.s.pad_macro(play, (a, b))[None],
+        )
+
+    # Swap only the hidden public-unknown slot's face fields with an unseen
+    # draw card, preserving the public remaining multiset. No raw ID lookup.
+    import copy
+
+    alternate = copy.deepcopy(state)
+    h = alternate["hand"][hidden]
+    d = next(row for row in alternate["deck"] if (row["rank"], row["suit"]) != (h["rank"], h["suit"]))
+    for field in ("card", "rank", "suit", "suit_nominal_original", "key", "perma_bonus", "seal", "edition"):
+        h[field], d[field] = d[field], h[field]
+    for field in ("set", "perma_bonus"):
+        h["ability"][field], d["ability"][field] = d["ability"][field], h["ability"][field]
+    control = Board(json.dumps(alternate))
+    np.testing.assert_array_equal(control.obs, board.obs)
+    assert control.arms(base) == arms
