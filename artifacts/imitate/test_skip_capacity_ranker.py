@@ -166,3 +166,69 @@ def test_typed_export_preserves_missing_order_and_rejects_hidden_leak(tmp_path, 
     fake.change = True
     with pytest.raises(RuntimeError, match="hidden"):
         s.typed_records(fake, path)
+
+
+def test_typed_root_checkpoint_resume_and_manifest_change(tmp_path, monkeypatch):
+    import json
+
+    import strategic_capacity as s
+    from label_journal import sha
+
+    source = tmp_path / "overnight_coverage.jsonl.gz"
+    source.write_bytes(b"own source fixture")
+    rows = [dict(deck="b_red", seed=i, script=f"seed G{i} deck b_red stake 8", fingerprint=[i, 1]) for i in range(6)]
+    actions = [[0, []], [1, []]]
+    manifest = dict(
+        source_sha=sha(source),
+        model_sha="model",
+        ranker_sha="ranker",
+        wheel_sha="wheel",
+        roots=[dict(root=r, actions=actions) for r in rows],
+    )
+    path = tmp_path / "typed_capacity_targets.plan.json"
+    path.write_text(json.dumps(manifest))
+    monkeypatch.setattr(s, "BASE", tmp_path)
+    monkeypatch.setattr(s, "PAUSE", tmp_path / "pause")
+    monkeypatch.setattr(s.os, "sched_getaffinity", lambda _: {0})
+
+    class Fake:
+        def __init__(self, rows, slots):
+            self.rows = rows
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(s, "Native", Fake)
+    encountered = []
+    fail = [True]
+
+    def generate(native, manifest, ids):
+        if ids[0] == 4 and fail[0]:
+            raise RuntimeError("interrupted")
+        encountered.extend(ids)
+        return [
+            dict(
+                root_index=i,
+                deck=rows[i]["deck"],
+                seed=rows[i]["seed"],
+                fingerprint=rows[i]["fingerprint"],
+                action=a,
+                values=None,
+                status="invalid_worlds",
+            )
+            for i in ids
+            for a in actions
+        ]
+
+    monkeypatch.setattr(s, "typed_records_for", generate)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        s.run_typed_targets()
+    assert encountered == [0, 1, 2, 3]
+    fail[0] = False
+    s.run_typed_targets()
+    s.run_typed_targets()
+    assert encountered == list(range(6))
+    manifest["changed"] = True
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(ValueError, match="immutable manifest"):
+        s.run_typed_targets()

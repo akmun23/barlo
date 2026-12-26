@@ -10,8 +10,11 @@ Unavailable estimates are explicit, not treated as certain losses.
 from __future__ import annotations
 
 import argparse
+import collections
+import contextlib
 import hashlib
 import json
+import os
 import sqlite3
 import time
 from pathlib import Path
@@ -20,7 +23,8 @@ import numpy as np
 import torch
 from antezero_agent.env import ACTIONS, DECKS
 from computed import forward, load_policy, on_device
-from label_journal import sha
+from label_journal import JOURNAL as TERMINAL_JOURNAL
+from label_journal import PAUSE, Journal, encode, sha, task_hash
 from mechanic_terminal_teacher import actor_check
 from opus_strategic_ranker import (
     ANTE,
@@ -176,25 +180,47 @@ def typed_loss(prediction, target, mask):
     return torch.stack(losses).mean() if losses else prediction[mask].sum()
 
 
-def typed_records(native, plan_path):
-    """Export paired native features separately from the terminal preference labels.
-
-    Only direct no-pick actor macros have an unambiguous action-code adapter.
-    Ordered picks (including Death) must use a later native macro API, never a
-    guessed bitmask. Missing macros and invalid worlds stay explicit in records.
-    The caller writes this returned object to a separate ignored research file.
-    """
-    if not hasattr(native.core, "typed_previews"):
-        raise RuntimeError("typed records require an isolated typed-capacity wheel")
+def typed_manifest(plan_path):
     raw = plan_path.read_bytes()
     manifest = json.loads(raw)
     source = manifest.get("source_path", "overnight_coverage.jsonl.gz")
     if Path(source).name != source or manifest.get("source_sha") != sha(BASE / source):
         raise ValueError("typed export requires exact source harvest")
-    rows = [e["root"] for e in manifest["roots"]]
+    identity = dict(
+        schema="typed-capacity-v1",
+        plan_sha=hashlib.sha256(raw).hexdigest(),
+        source_sha=manifest["source_sha"],
+        plan_model=manifest["model_sha"],
+        plan_ranker=manifest["ranker_sha"],
+        plan_native=manifest["wheel_sha"],
+        target_native=sha(next(Path(__import__("antezero_sim").__file__).parent.glob("*.so"))),
+        worlds=TYPED_WORLDS,
+        world_namespace=f"TYPED-WORLD-0..{TYPED_WORLDS - 1}",
+    )
+    return manifest, identity
+
+
+def typed_records(native, plan_path):
+    """Export paired native features separately from terminal preferences."""
+    if not hasattr(native.core, "typed_previews"):
+        raise RuntimeError("typed records require an isolated typed-capacity wheel")
+    manifest, identity = typed_manifest(plan_path)
+    return {**identity, "records": typed_records_for(native, manifest, list(range(len(manifest["roots"]))))}
+
+
+def typed_records_for(native, manifest, indices):
+    """Replay exact root subset; only direct no-pick actor macros are supported.
+
+    Ordered picks (including Death) require a native macro API, never a guessed
+    bitmask. Missing macros and invalid worlds stay explicit in records.
+    """
+    if not hasattr(native.core, "typed_previews"):
+        raise RuntimeError("typed records require an isolated typed-capacity wheel")
+    entries = [manifest["roots"][i] for i in indices]
+    rows = [e["root"] for e in entries]
     if rows != native.rows:
         raise ValueError("typed export requires exact immutable plan roots")
-    arms = {i: [macro(*a) for a in e["actions"]] for i, e in enumerate(manifest["roots"])}
+    arms = {i: [macro(*a) for a in e["actions"]] for i, e in enumerate(entries)}
     direct = {i: [a for a in cs if not a[1] and plan(a[0]) is not None] for i, cs in arms.items()}
     legal = actor_check(native, direct)
     records = []
@@ -223,7 +249,7 @@ def typed_records(native, plan_path):
                 v = available.get(a)
                 records.append(
                     dict(
-                        root_index=i,
+                        root_index=indices[i],
                         deck=rows[i]["deck"],
                         seed=rows[i]["seed"],
                         fingerprint=rows[i]["fingerprint"],
@@ -237,18 +263,79 @@ def typed_records(native, plan_path):
                         else "unsupported_or_illegal_macro",
                     )
                 )
-    return dict(
-        schema="typed-capacity-v1",
-        plan_sha=hashlib.sha256(raw).hexdigest(),
-        source_sha=manifest["source_sha"],
-        plan_model=manifest["model_sha"],
-        plan_ranker=manifest["ranker_sha"],
-        plan_native=manifest["wheel_sha"],
-        target_native=sha(next(Path(__import__("antezero_sim").__file__).parent.glob("*.so"))),
-        worlds=TYPED_WORLDS,
-        world_namespace=f"TYPED-WORLD-0..{TYPED_WORLDS - 1}",
-        records=records,
-    )
+    return records
+
+
+def run_typed_targets():
+    """Durable CPU-only root-by-root target generation, outside label journals.
+
+    Each root is a transaction. Native batching is independent per root/world,
+    so a restart can resume any remaining set without changing its estimates.
+    """
+    if len(os.sched_getaffinity(0)) != 1:
+        raise RuntimeError("typed extraction requires one CPU affinity")
+    torch.set_num_threads(1)
+    path = BASE / "typed_capacity_targets.plan.json"
+    journal_path = BASE / "typed_capacity_targets.sqlite3"
+    if journal_path.resolve() == TERMINAL_JOURNAL.resolve():
+        raise RuntimeError("typed targets may not use terminal journal")
+    manifest, identity = typed_manifest(path)
+    roots = [e["root"] for e in manifest["roots"]]
+    tasks = list(range(len(roots)))
+    key = dict(**identity, task_hash=task_hash([(i, e["actions"]) for i, e in enumerate(manifest["roots"])], roots))
+    meta = encode(key)
+    # The generic Journal permits separate generations. This offline dataset
+    # deliberately rejects changed plan/wheel/world identity in the same file.
+    if journal_path.exists():
+        with contextlib.closing(sqlite3.connect(f"file:{journal_path}?mode=ro", uri=True)) as db:
+            if [m for (m,) in db.execute("select metadata from runs")] != [meta]:
+                raise ValueError("typed target journal belongs to another immutable manifest")
+    j = Journal(journal_path, "typed-capacity-v1", meta)
+    try:
+        done = j.load(tasks)
+        status = collections.Counter()
+        for i, records in done.items():
+            root = roots[i]
+            if [r["action"] for r in records] != manifest["roots"][i]["actions"] or any(
+                r["root_index"] != i
+                or r["fingerprint"] != root["fingerprint"]
+                or r["seed"] != root["seed"]
+                or r["deck"] != root["deck"]
+                for r in records
+            ):
+                raise ValueError("typed resume root identity changed")
+            status.update(r["status"] for r in records)
+        pending = [i for i in tasks if i not in done]
+        print(encode(dict(typed_roots=len(roots), resumed=len(done), manifest=key)), flush=True)
+        for start in range(0, len(pending), 4):
+            while PAUSE.exists():
+                time.sleep(2)
+            mem = next(
+                int(line.split()[1])
+                for line in Path("/proc/meminfo").read_text().splitlines()
+                if line.startswith("MemAvailable:")
+            )
+            if mem < 1_500_000:
+                print(encode(dict(paused="low available RAM", completed=len(done), mem_kib=mem)), flush=True)
+                return
+            ids = pending[start : start + 4]
+            native = Native([roots[i] for i in ids], len(ids))
+            try:
+                records = typed_records_for(native, manifest, ids)
+            finally:
+                native.close()
+            by_root = collections.defaultdict(list)
+            for r in records:
+                by_root[r["root_index"]].append(r)
+            for i in ids:
+                if len(by_root[i]) != len(manifest["roots"][i]["actions"]):
+                    raise RuntimeError("typed export must account for every candidate")
+                j.write([i], by_root)
+                done[i] = by_root[i]
+                status.update(r["status"] for r in by_root[i])
+            print(encode(dict(completed=len(done), total=len(roots), status=status)), flush=True)
+    finally:
+        j.close()
 
 
 BASE_NAMES = ["capacity " + n for n in BUDGET_NAMES]
