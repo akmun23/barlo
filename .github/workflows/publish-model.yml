@@ -2,7 +2,7 @@ name: Publish model artifacts
 
 # Export a registered model.pt to model.safetensors + model.json, upload both
 # to HF in one commit, verify the HF tree against locally computed hashes/bytes,
-# update + sign models/registry.json, and open a registry PR (PLAN.md §5.4.2).
+# update + sign models/registry.json, and open a registry PR.
 #
 # Trigger: workflow_dispatch with model_id, or tag `model-<id>-v*` (e.g.
 # `model-barlo-green-v2`). Secrets: HF_TOKEN (HF write), BARLO_REGISTRY_SIGNING_KEY

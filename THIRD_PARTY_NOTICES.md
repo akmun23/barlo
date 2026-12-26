@@ -25,12 +25,14 @@ Used by Barlo:
   observations).
 - Barlo's observation decoder, playback runner, and documentation describe
   upstream's observation/action layout and architecture.
-- Barlo and Barlo Blue weights are an export of the upstream
-  AnteZero Run95 checkpoint (`checkpoints/az_run95_d384_l8_u11900`, upstream
-  commit `31184da`), with optimizer state stripped and `glob_ctx` zero-padded
-  to 79 columns. Barlo Green is a Barlo fine-tune of that checkpoint.
-- The live-game notes in `docs/LIVE-GAME.md` reference upstream's mod and
-  bridge design (Steamodded/Lovely Lua mod + local JSON-RPC bridge).
+- Published Barlo models derive from the upstream AnteZero Run95 checkpoint
+  (`checkpoints/az_run95_d384_l8_u11900`, upstream commit `31184da`), with
+  optimizer state stripped and `glob_ctx` zero-padded to 79 columns. The
+  original Barlo release was an export of that checkpoint; current Barlo v2,
+  Barlo Blue, Barlo Green, and the Barlo specialists are attributed fine-tunes
+  and checkpoint soups of it.
+- The live-game integration in Barlo Client builds on upstream's mod and state
+  dump design (Steamodded/Lovely Lua mod + local files).
 
 Upstream MIT license text:
 

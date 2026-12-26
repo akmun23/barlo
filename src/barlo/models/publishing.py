@@ -1,6 +1,6 @@
 """Publish exported Barlo safetensors artifacts and update the signed registry.
 
-The publish flow (PLAN.md §5.4.2):
+The publish flow:
 1. Export ``model.pt`` with ``scripts/export_inference.py`` to
    ``model.safetensors`` + ``model.json``.
 2. Upload both files to Hugging Face in a single commit and capture the commit
