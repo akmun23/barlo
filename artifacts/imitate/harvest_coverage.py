@@ -640,8 +640,10 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
         native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
         if boot:
             from successor_bootstrap_teacher import Config, validate_identity
-            from successor_journal import _require_bootstrap_cohort, require_bootstrap_purpose
+            from successor_journal import PILOT_SOURCE_LIMIT, _require_bootstrap_cohort, require_bootstrap_purpose
             require_bootstrap_purpose(generation.get("purpose","source-harvest"))
+            if generation.get("purpose")=="qualification-pilot-source" and (slots>16 or len(todo)>PILOT_SOURCE_LIMIT or any(not generation["base"]<=seed<generation["base"]+PILOT_SOURCE_LIMIT or deck!=DECKS[(seed-generation["base"])%15] for deck,seed in todo)):
+                raise ValueError("pilot source exceeds approved exact prefix or slot/deck scope")
             if generation.get("purpose")=="qualification-smoke" and (len(todo)>2 or any(not generation["base"]<=seed<generation["base"]+generation["games"] for _,seed in todo)):
                 raise ValueError("bootstrap smoke exceeds predeclared two-seed scope")
             _require_bootstrap_cohort(dict(native=native_sha,source_policy_sha=generation["policy_receipt"]["policy_sha"],source_base=generation["base"],source_games=generation["games"]))
@@ -805,6 +807,54 @@ def record_shard(todo, db, group, model, ranker, slots, device="cuda", *, actor_
     return completed
 
 
+def verified_pilot_checkpoint(db,group,done,actor_receipt,policy_receipt,headers,t0):
+    """Independent exact replay/receipt of the approved durable prefix, no export/label admission."""
+    from mechanic_terminal_teacher import v3_role_root
+    from successor_actor import exact_options, validate_native
+    from successor_bootstrap_teacher import Config
+
+    if db.execute("PRAGMA quick_check").fetchall()!=[("ok",)]:
+        raise ValueError("pilot source journal integrity differs")
+    config=Config(**policy_receipt["configuration"])
+    reach=collections.Counter()
+    eligible=collections.Counter()
+    strata=collections.Counter()
+    uncertainty=collections.Counter()
+    stamps=[]
+    with contextlib.closing(BalatroVecEnv(1,threads=1,**exact_options({**mh.options(),"record":True}))) as env:
+        validate_native(antezero_sim,env.actions,env.sel_verbs,actor_receipt,actor_receipt["native"])
+        seen=set()
+        for deck,seed,blob in db.execute("SELECT deck,seed,payload FROM games WHERE run=? ORDER BY seed,deck",(group,)):
+            raw=zlib.decompress(blob)
+            ep=json.loads(raw)
+            if (deck,seed) not in done or (deck,seed) in seen or ep["deck"]!=deck or ep["seed"]!=seed or ep["source_group"]!=headers[seed]:
+                raise ValueError("pilot durable source identity differs")
+            v3_replay_episode(env,ep,bootstrap_config=config)
+            seen.add((deck,seed))
+            outcome=ep["outcome"]
+            if outcome["truncated"] or not outcome["terminated"] or ep["approximate_rng_order"] is not False:
+                raise ValueError("pilot source unresolved or approximate")
+            reach[str(outcome["ante"])]+=1
+            reach["wins"]+=int(outcome["won"])
+            strata[f'{ep["role"]}|{ep["split"]}|{ep["horizon"]}']+=1
+            for root in ep["roots"]:
+                uncertainty["roots"]+=1
+                if v3_role_root(ep,root) and not root["disposition"].startswith("deterministic-"):
+                    eligible[f'{ep["role"]}|{ep["split"]}|{ep["horizon"]}|{root["family"]}']+=1
+            for d in ep["policy_decisions"]:
+                uncertainty["decisions"]+=1
+                uncertainty["unknown_alternatives"]+=len(d["unknown"])
+                uncertainty["behavior_only"]+=int(d["evidence"]=="behavior-only-public-uncertain")
+                uncertainty["typed_shortages"]+=int(bool(d["shortage"]))
+            stamps.append((deck,seed,hashlib.sha256(raw).hexdigest()))
+        if seen!=done:
+            raise ValueError("pilot exact checked prefix differs")
+    print(json.dumps(dict(purpose="qualification-pilot-source",verified_games=len(stamps),terminal_reach=dict(reach),
+        source_strata=dict(strata),eligible_roots=dict(eligible),uncertainty=dict(uncertainty),
+        source_payload_sha=hashlib.sha256(json.dumps(stamps,separators=(",",":")).encode()).hexdigest(),
+        seconds=time.monotonic()-t0,unsupported=0,terminal_labels=0,training_admitted=False)),flush=True)
+
+
 def main():
     q = argparse.ArgumentParser()
     q.add_argument("--games", type=int, default=3600)
@@ -817,6 +867,8 @@ def main():
     q.add_argument("--coverage-version", type=int, choices=(2, 3), default=2)
     q.add_argument("--bootstrap-receipt", type=Path, help="exact fresh no-model bootstrap teacher receipt")
     q.add_argument("--actor-receipt", type=Path, help="independently qualified exact public successor actor receipt")
+    q.add_argument("--pilot-source-limit",type=int,help="approved absolute completed pilot-source checkpoint")
+    q.add_argument("--pilot-slots",type=int,default=8)
     args = q.parse_args()
     if args.games % 15 or args.shard < 15:
         raise ValueError("use deck-balanced games and shards")
@@ -829,9 +881,11 @@ def main():
     if boot:
         from successor_bootstrap_receipt import SOURCE_SCHEMA, source_stem
         from successor_bootstrap_teacher import Config, validate_identity
-        from successor_journal import _require_bootstrap_cohort, require_bootstrap_purpose
+        from successor_journal import PILOT_SOURCE_LIMIT, _require_bootstrap_cohort, require_bootstrap_purpose
         require_v3_actor_contract()
-        require_bootstrap_purpose("source-harvest")
+        require_bootstrap_purpose("qualification-pilot-source")
+        if args.pilot_source_limit!=PILOT_SOURCE_LIMIT or args.shard!=15 or not 1<=args.pilot_slots<=16 or args.export_only:
+            raise ValueError("pilot source requires exact approved absolute checkpoint, 15-game shards and bounded slots")
         if not v3 or not clean or args.clean_native_sha!=native or args.device!="cpu" or args.actor_receipt is None:
             raise ValueError("bootstrap source requires exact clean V3 CPU native and actor receipt")
         policy_receipt=json.loads(args.bootstrap_receipt.read_bytes())
@@ -840,8 +894,8 @@ def main():
         _require_bootstrap_cohort(dict(native=native,source_policy_sha=policy_receipt["policy_sha"],source_base=args.seed_base,source_games=args.games))
         from successor_actor import validate_native
         validate_native(antezero_sim,V3_ACTIONS,V3_SELECTORS,actor_receipt,native)
-    elif args.actor_receipt is not None:
-        raise ValueError("bootstrap actor receipt requires explicit bootstrap policy receipt")
+    elif args.actor_receipt is not None or args.pilot_source_limit is not None:
+        raise ValueError("bootstrap actor receipt/pilot checkpoint requires explicit bootstrap policy receipt")
     elif v3:
         require_coverage_v3(native, args.seed_base, args.games)
         raise ValueError("coverage-v3 successor checkpoint loader/receipt not yet registered; historical ranker prohibited")
@@ -877,7 +931,7 @@ def main():
         )
         if boot:
             stem=source_stem(native,policy_receipt["policy_sha"],args.seed_base)
-            meta.update(schema=SOURCE_SCHEMA,policy_kind=policy_receipt["policy_kind"],policy_receipt=policy_receipt,actor_receipt=actor_receipt,rng_order="actual-fresh-no-reseed")
+            meta.update(schema=SOURCE_SCHEMA,purpose="qualification-pilot-source",policy_kind=policy_receipt["policy_kind"],policy_receipt=policy_receipt,actor_receipt=actor_receipt,rng_order="actual-fresh-no-reseed",pilot_slots=args.pilot_slots)
         if v3:
             meta["source_partition"] = V3_PARTITION
             meta["actor_schema"] = coverage_v3_schema()
@@ -909,7 +963,7 @@ def main():
             ):
                 raise ValueError("clean harvest manifest/export identity mismatch")
         requested = set(range(args.seed_base, args.seed_base + args.games))
-        headers = clean_seed_guard(requested, own_harvest=dest, extra_reserved=all_clean_reserved_seeds() - requested)
+        headers = clean_seed_guard(requested, own_harvest=dest, extra_reserved=(all_clean_reserved_seeds() | (set(range(80400000000,80400000600)) if boot else set())) - requested)
     db = sqlite3.connect(path, timeout=60)
     db.execute("PRAGMA journal_mode=WAL")
     db.execute("PRAGMA synchronous=FULL")
@@ -926,7 +980,13 @@ def main():
                 raise ValueError("clean harvest generation identity mismatch")
     todo = [(DECKS[i % 15], args.seed_base + i) for i in range(args.games)]
     done = set(db.execute("SELECT deck,seed FROM games WHERE run=?", (group,)))
-    missing = [t for t in todo if t not in done]
+    if boot:
+        allowed=set(todo[:args.pilot_source_limit])
+        if not done<=allowed:
+            raise ValueError("pilot source journal exceeds exact approved checkpoint")
+        missing=[t for t in todo[:args.pilot_source_limit] if t not in done]
+    else:
+        missing = [t for t in todo if t not in done]
     print(json.dumps(dict(resumed=len(done), total=len(todo))), flush=True)
     if not args.export_only:
         model=ranker=None
@@ -942,10 +1002,14 @@ def main():
             while pause.exists():
                 time.sleep(2)
             shard = missing[start : start + args.shard]
-            record_shard(shard, db, group, model, ranker, len(shard), args.device,actor_receipt=actor_receipt if boot else None)
+            record_shard(shard, db, group, model, ranker, args.pilot_slots if boot else len(shard), args.device,actor_receipt=actor_receipt if boot else None)
             done.update(shard)
             print(json.dumps(dict(games=len(done), total=len(todo), seconds=time.monotonic() - t0)), flush=True)
             time.sleep(0.5)
+    if boot and len(done)==args.pilot_source_limit and done!=set(todo):
+        verified_pilot_checkpoint(db,group,done,actor_receipt,policy_receipt,headers,t0)
+        db.close()
+        return
     if clean and done != set(todo):
         db.close()
         raise RuntimeError("clean export requires all newly harvested games")

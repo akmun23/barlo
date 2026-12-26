@@ -23,11 +23,12 @@ from own_terminal_teacher import worlds
 
 SCHEMA = "successor-terminal-v3-exact"
 # No bootstrap source can be admitted before fresh disjoint reservation.
-BOOTSTRAP_SOURCE_COHORT = ('f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef', '2cb62624c16de2f127229231fda9fc9b10a9559e66640751f8750be03a47c6a7', 80400000000, 600)  # (native SHA, source policy SHA, base, games)
+BOOTSTRAP_SOURCE_COHORT = ('f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef', 'caed327120628d97456095880cf15665501fad220f5995d75ddb1ce19788953b', 80400000600, 600)  # pilot source, distinct from smoke
 # Exact independent distributional qualification must pin this native before labels.
 BOOTSTRAP_APPROXIMATION_NATIVE = "f9c9522a4c0319c111dd8fb68ad0919fd9dcf74d328635c28056741f4598beef"
 # Root-approved explicit work scope; actor qualification alone never starts a corpus.
-BOOTSTRAP_APPROVED_PURPOSES=frozenset({"qualification-smoke"})
+BOOTSTRAP_APPROVED_PURPOSES=frozenset({"qualification-pilot-source"})
+PILOT_SOURCE_LIMIT=15
 
 
 def digest(value):
