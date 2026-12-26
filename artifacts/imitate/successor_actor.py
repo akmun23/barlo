@@ -14,28 +14,98 @@ from computed import (
     COLS,
     FOOL,
     GLOB,
-    HISTORY_CONTEXT_SIZE,
     PLAYS,
-    PUBLIC_HISTORY_SIZE,
     ROWS,
-    TAG_CONTEXT_SIZE,
     Computed,
     forward,
     is_kind,
-    public_history_inputs,
 )
 from order_proposal_features import ORDER_FEATURES, ORDER_PROPOSALS, OrderProposalResidual
 from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-history-v1"
+VERSION = "research-full-order-public-context-v2"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
 PROPOSALS = 2 * ORDER_PROPOSALS
-JOKER_MEMORY_SIZE = 151
-CONTEXT_SIZE = PUBLIC_HISTORY_SIZE + JOKER_MEMORY_SIZE
+# Ordered exact schema, never infer a contract from width alone. The availability
+# segment separately distinguishes visible tags, trusted remembered history,
+# and publicly seen discards; copy/Joker memory carry their native validity.
+CONTEXT_LAYOUT = (
+    ("tags", "tag-context-v1", 96),
+    ("run_history", "public-history-v1", 48),
+    ("seen_discard", "public-discard-v1", 53),
+    ("source_availability", "tags-history-discard-v1", 3),
+    ("copy_history", "public-copy-v1", 50),
+    ("joker_memory", "public-acorn-memory-v1", 151),
+)
+CONTEXT_SIZE = sum(width for _, _, width in CONTEXT_LAYOUT)
+
+
+def context_schema():
+    at, out = 0, []
+    for name, version, width in CONTEXT_LAYOUT:
+        out.append(dict(name=name, version=version, start=at, stop=at+width))
+        at += width
+    return out
+
+
+def context_view(data, name):
+    segment = next(x for x in context_schema() if x["name"] == name)
+    return data[:, segment["start"]:segment["stop"]]
+
+
+def public_contexts(core, lanes, history_known):
+    """Fetch each exact native segment once, independently mask unavailable history."""
+    lanes = list(map(int, lanes))
+    n = len(lanes)
+    known = np.broadcast_to(np.asarray(history_known, bool), (n,))
+
+    def native(method, ids, name):
+        width = next(w for k, _, w in CONTEXT_LAYOUT if k == name)
+        x = np.asarray(getattr(core, method)(ids), np.float32)
+        if x.shape != (len(ids), width) or not np.isfinite(x).all():
+            raise ValueError(f"invalid successor {name} context")
+        return x
+
+    tags = native("tag_contexts", lanes, "tags")
+    history = np.zeros((n, 48), np.float32)
+    if known.any():
+        ids = np.flatnonzero(known)
+        history[ids] = native("public_history_contexts_v1", [lanes[i] for i in ids], "run_history")
+    discard = native("public_discard_contexts_v1", lanes, "seen_discard")
+    availability = np.column_stack([np.ones(n), known, np.ones(n)]).astype(np.float32)
+    copy = native("public_copy_contexts_v1", lanes, "copy_history")
+    memory = native("public_joker_memories", lanes, "joker_memory")
+    return np.concatenate([tags, history, discard, availability, copy, memory], 1)
+
+
+def validate_context(data, counts):
+    tag = context_view(data, "tags")
+    history = context_view(data, "run_history")
+    discard = context_view(data, "seen_discard")
+    available = context_view(data, "source_availability")
+    copy = context_view(data, "copy_history")
+    memory = context_view(data, "joker_memory")
+    ta, ha, da = available.T
+    prob, known = copy[:, :WIDTH], copy[:, WIDTH:2*WIDTH]
+    shown = np.arange(WIDTH)[None] < counts[:, :1]
+    if (not np.isin(available, [0, 1]).all()
+            or (tag[ta == 0] != 0).any() or (history[ha == 0] != 0).any() or (discard[da == 0] != 0).any()
+            or (discard < 0).any() or (discard != np.floor(discard)).any()
+            or not np.isin(known, [0, 1]).all() or ((prob < 0) | (prob > 1)).any()
+            # A visible but untracked copy has public prior .5 with validity0.
+            # Hidden/unshown slot has 0/0, never its actual history bit.
+            or not np.isin(prob[known == 0], [0, .5]).all()
+            or (prob[~shown] != 0).any() or (known[~shown] != 0).any()
+            or (copy[:, -2] < 0).any() or ((copy[:, -1] < 0) | (copy[:, -1] > 1)).any()
+            or not np.isin(memory[:, 0], [0, 1]).all() or (memory[:, 1:] < 0).any()
+            or (memory[memory[:, 0] == 0, 1:] != 0).any()
+            or (memory[:, 1:].sum(1) > counts[:, 1] + 1e-4).any()):
+        raise ValueError("invalid masked public context")
+
 JOKER_ACTION, HAND_ACTION = 140, 152
 JOKER_SELECTOR, HAND_SELECTOR = 20, 32
 
@@ -71,14 +141,7 @@ class Packet:
         counts = np.asarray(counts)
         if counts.shape != (n, 2) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any() or (counts > [24, 20]).any():
             raise ValueError("unsupported public hand/Joker capacity")
-        tag, history = self.history[:, :TAG_CONTEXT_SIZE], self.history[:, TAG_CONTEXT_SIZE:TAG_CONTEXT_SIZE+HISTORY_CONTEXT_SIZE]
-        tag_available, history_available = self.history[:, PUBLIC_HISTORY_SIZE-2:PUBLIC_HISTORY_SIZE].T
-        memory = self.history[:, PUBLIC_HISTORY_SIZE:]
-        if (not np.isin([tag_available, history_available, memory[:, 0]], [0, 1]).all()
-                or (tag[tag_available == 0] != 0).any() or (history[history_available == 0] != 0).any()
-                or (memory[:, 1:] < 0).any() or (memory[memory[:, 0] == 0, 1:] != 0).any()
-                or (memory[:, 1:].sum(1) > counts[:, 1] + 1e-4).any()):
-            raise ValueError("invalid masked public context")
+        validate_context(self.history, counts)
         for r, col in zip(*np.nonzero(self.order_valid), strict=True):
             sel = self.order_selector[r, col]
             if sel not in (JOKER_SELECTOR, HAND_SELECTOR):
@@ -112,7 +175,7 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
     """Receipt is an independent qualification result, not a caller fallback."""
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
                     actions=list(actions), selectors=list(selectors), picks=WIDTH, flags=5,
-                    history=CONTEXT_SIZE, order_proposals=PROPOSALS)
+                    context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS)
     if (len(actual_sha) != 64 or set(actual_sha) - set("0123456789abcdef")
             or tuple(native.balatro_selection_limits()) != LIMITS
             or len(actions) != N_ACTIONS or len(selectors) != N_SELECTORS
@@ -211,11 +274,8 @@ class Buffers:
         masks = [[int(v) for v in row if v > 0][:2] for row in self.base[2][on]]
         tables = pack_proposals(self.core.public_order_proposals(on.tolist(), masks), masks, counts)
         known = np.broadcast_to(np.asarray(self.history_known, bool), (self.n,))[on]
-        history = public_history_inputs(self.core, on, known)
-        memory = np.asarray(self.core.public_joker_memories(on.tolist()), np.float32)
-        if memory.shape != (len(on), JOKER_MEMORY_SIZE):
-            raise ValueError("invalid public Joker memory context")
-        packet = Packet(*(a[on] for a in self.base), np.concatenate([history, memory], 1), *tables)
+        context = public_contexts(self.core, on, known)
+        packet = Packet(*(a[on] for a in self.base), context, *tables)
         return packet.validate(counts)
 
 

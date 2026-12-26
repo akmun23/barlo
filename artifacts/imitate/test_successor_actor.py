@@ -137,7 +137,7 @@ def test_native_contract_and_overflow_not_loss():
     actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
     sha = "a"*64
     receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
-                   picks=24, flags=5, history=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS)
+                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS)
     s.validate_native(native, actions, selectors, receipt, sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
@@ -159,13 +159,15 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
         actor_counts=lambda lanes: [(3, 2)]*len(lanes),
         computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
         tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
-        public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 44), np.float32),
+        public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 48), np.float32),
+        public_discard_contexts_v1=lambda lanes: np.ones((len(lanes), 53), np.float32),
+        public_copy_contexts_v1=lambda lanes: np.zeros((len(lanes), 50), np.float32),
         public_joker_memories=lambda lanes: np.zeros((len(lanes), 151), np.float32),
         public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
     )
     b = s.Buffers(obs, 2, history_known=[True, False])
     p = b.rows(np.ones(2, np.uint8), [1, 0])
-    assert p.order_valid.sum() == 2 and np.all(p.history[:, s.PUBLIC_HISTORY_SIZE-1] == [0, 1])
+    assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability")[:, 1] == [0, 1])
     c = p.device("cpu", np.zeros((2,32), np.int32))
     assert "public_history" in c and "order" in c
     obs.public_order_proposals = lambda lanes, masks: [[(20, order, 4, [0.]*6)] for _ in lanes]
@@ -207,7 +209,8 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
     obs, sel = np.zeros((1, size), np.float32), np.zeros((1, 44), np.float32)
     ctx = np.zeros((1,32), np.int32)
     p = packet([(0,0)])
-    p.history[:, :s.PUBLIC_HISTORY_SIZE] = 1
+    for key in ("tags", "run_history", "seen_discard", "source_availability"):
+        s.context_view(p.history, key)[:] = 1
     old_c = computed.on_device("cpu", p.arrays()[:4], ctx)
     x = torch.from_numpy(np.concatenate([obs,sel],1))
     with torch.no_grad():
@@ -232,15 +235,45 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
 
 def test_masked_context_is_verified_again_at_learner_boundary():
     p = packet([(3, 2)])
-    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 1
+    memory = s.context_view(p.history, "joker_memory")
+    memory[0, 1] = 1
     with pytest.raises(ValueError, match="masked"):
         p.validate([(3, 2)])
-    p.history[0, s.PUBLIC_HISTORY_SIZE] = 1
+    memory[0, 0] = 1
     p.validate([(3, 2)])
-    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 3
+    memory[0, 1] = 3
     with pytest.raises(ValueError, match="masked"):
         p.validate([(3, 2)])
-    p.history[0, s.PUBLIC_HISTORY_SIZE+1] = 1
-    p.history[0, 96] = 1
+    memory[0, 1] = 1
+    history = s.context_view(p.history, "run_history")
+    history[0, 0] = 1
     with pytest.raises(ValueError, match="masked"):
         p.validate([(3, 2)])
+    s.context_view(p.history, "source_availability")[0, 1] = 1
+    p.validate([(3, 2)])
+    copy = s.context_view(p.history, "copy_history")
+    copy[0, :3] = [.5, 0., 1.]
+    copy[0, 26] = 1.  # visible exact evidence in third slot
+    p.validate([(3, 2)])
+    copy[0, 0] = .25  # bad unknown probability, not .5 public prior
+    with pytest.raises(ValueError, match="masked"):
+        p.validate([(3, 2)])
+    copy[0, 0], copy[0, 3] = .5, .5  # outside visible hand capacity
+    with pytest.raises(ValueError, match="masked"):
+        p.validate([(3, 2)])
+
+
+def test_same_width_reordered_segment_receipt_rejected():
+    assert s.CONTEXT_SIZE == 401
+    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS)
+    actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
+    sha = "a"*64
+    meta = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
+                picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE,
+                order_proposals=s.PROPOSALS)
+    s.validate_native(native, actions, selectors, meta, sha)
+    reordered = meta["context"][::-1]
+    with pytest.raises(ValueError, match="contract"):
+        s.validate_native(native, actions, selectors, dict(meta, context=reordered), sha)
+    with pytest.raises(ValueError, match="contract"):
+        s.validate_native(native, actions, selectors, dict(meta, context_columns=293), sha)
