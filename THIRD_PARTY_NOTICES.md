@@ -14,13 +14,18 @@ Used by Barlo:
 - The Rust Balatro simulator (`antezero_sim`) and the agent package
   (`antezero_agent`: observation/action layout, `Policy` architecture,
   evaluator helpers, trainer) are installed from the upstream repository by
-  `scripts/bootstrap.py`; they are not vendored here.
+  `scripts/setup_antezero_master.sh`; they are not vendored here.
+- `scripts/patches/antezero-training-compute.patch` contains MIT-licensed
+  upstream code context and compute-only modifications for a separate training
+  checkout of the same pinned revision.
+- `patches/antezero-env-v2.patch` contains MIT-licensed upstream code context
+  and an unreleased hand-reordering extension to the same pinned revision.
 - `src/barlo/play/ids.json` is copied from upstream
   `agent/src/antezero_agent/ids.json` (center/blind ids used to decode
   observations).
 - Barlo's observation decoder, playback runner, and documentation describe
   upstream's observation/action layout and architecture.
-- Barlo General and Barlo Blue weights are an export of the upstream
+- Barlo and Barlo Blue weights are an export of the upstream
   AnteZero Run95 checkpoint (`checkpoints/az_run95_d384_l8_u11900`, upstream
   commit `31184da`), with optimizer state stripped and `glob_ctx` zero-padded
   to 79 columns. Barlo Green is a Barlo fine-tune of that checkpoint.
@@ -49,6 +54,47 @@ EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR
 IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
 USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
+
+## AnteZero-16M (community model)
+
+- Original model: <https://huggingface.co/happyPydog/AnteZero-16M>
+- Author: **happyPydog**
+- Original revision: `30900a45ddc06c585fd7f5d89e99231ff2ca7219`
+- Original `model.pt` SHA-256: `66a92e1268f805340c83a4cceb03f7cc7ff6c058d9e4afc74c6ea2d447a5d7e8`
+- License: not specified by the original author on Hugging Face at conversion time;
+  upstream AnteZero software is MIT (notice above). Contact the original author
+  for reuse beyond this attributed mirror.
+
+Barlo redistributes a float32 safetensors format conversion of the original
+AnteZero-16M checkpoint (unchanged weights, no retraining) via
+`nickzltk/barlo-client-community`, with attribution and the original model card
+and evaluation CSV preserved. The model is an independently trained
+reproduction of AnteZero Large using the upstream AnteZero simulator,
+observation/action layout and policy architecture at commit `4475dadc…`.
+
+
+## AnteZero v0.2.0 (community model)
+
+- Original model: <https://github.com/namecallfilter/antezero/releases/tag/v0.2.0>
+- Author: **namecallfilter** (<https://github.com/namecallfilter/antezero>)
+- Release tag: `v0.2.0`, source commit `426c6ba49ebedb106caec86c920c8f729513422c`
+- Original asset: `antezero-v0.2.0.pt`
+- Original asset SHA-256: `ea28506dc6a7016b73e0f921c5fe2f1b25caab34b9e13e49d9aced9d89ffaef8`
+- Original asset size: 37,473,639 bytes
+- License: **MIT** (upstream repository; license text is the same AnteZero MIT notice above)
+
+Barlo redistributes a float32 safetensors format conversion of the original
+AnteZero v0.2.0 checkpoint (unchanged weights, no retraining; critic and
+optimizer state omitted) via `nickzltk/barlo-client-community`, with
+attribution and the original model card, source config and license preserved.
+The model is a separate third-party model by namecallfilter, not trained or
+maintained by Barlo. Its author-reported results have not been independently
+reproduced by Barlo.
+
+The observation/action/architecture contract for AnteZero v0.2.0 is
+`barlo-safetensors-v4` / `entity-policy/1` / `candle-entity-v1`, with
+observation schema `barlo-obs-entity-v1`, factored action schema
+`barlo-actions-factored-v1`, and environment schema `barlo-env-entity-v1`.
 
 ## Balatro
 

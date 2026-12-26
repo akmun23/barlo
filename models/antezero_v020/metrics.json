@@ -1,0 +1,52 @@
+{
+  "name": "AnteZero v0.2.0",
+  "author": "namecallfilter",
+  "source_url": "https://github.com/namecallfilter/antezero/releases/tag/v0.2.0",
+  "source_commit": "426c6ba49ebedb106caec86c920c8f729513422c",
+  "evaluation_protocol": "Author-reported in the upstream v0.2.0 README; greedy play without search, all 15 decks and all 8 stakes, about 1,024 games per cell (about +/-3 points), 122,880 games total. Not independently reproduced by Barlo.",
+  "all_decks": {
+    "white": 0.94,
+    "red": 0.88,
+    "green": 0.69,
+    "black": 0.63,
+    "blue": 0.55,
+    "purple": 0.32,
+    "orange": 0.21,
+    "gold": 0.12
+  },
+  "white_by_deck": {
+    "red": 0.96,
+    "blue": 0.99,
+    "yellow": 0.97,
+    "green": 0.96,
+    "black": 0.83,
+    "magic": 0.95,
+    "nebula": 0.93,
+    "ghost": 0.93,
+    "abandoned": 0.94,
+    "checkered": 0.96,
+    "zodiac": 0.98,
+    "painted": 0.92,
+    "anaglyph": 0.94,
+    "plasma": 0.91,
+    "erratic": 0.95
+  },
+  "gold_by_deck": {
+    "red": 0.12,
+    "blue": 0.24,
+    "yellow": 0.21,
+    "green": 0.13,
+    "black": 0.03,
+    "magic": 0.15,
+    "nebula": 0.10,
+    "ghost": 0.12,
+    "abandoned": 0.11,
+    "checkered": 0.12,
+    "zodiac": 0.17,
+    "painted": 0.05,
+    "anaglyph": 0.08,
+    "plasma": 0.06,
+    "erratic": 0.10
+  },
+  "notes": "Author-reported integer percentages from the upstream README table; all 15 decks and all 8 stakes. Separate third-party model by namecallfilter; not a Barlo-trained model."
+}

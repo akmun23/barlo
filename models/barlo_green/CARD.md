@@ -1,6 +1,6 @@
 # Barlo Green
 
-Green Deck, Gold Stake model. Fine-tuned from Barlo General on Green/Gold only;
+Green Deck, Gold Stake model. Fine-tuned from Barlo on Green/Gold only;
 the weights are an equal-weight average (soup) of the last five fine-tune
 checkpoints (`u600`–`u1000`).
 
@@ -25,7 +25,7 @@ Greedy play, no search, hidden cards masked, stops at the ante-8 win.
 | unseen 13B/1000 (canonical) | 390 / 1000 | 39.0% | 36.0–42.1% | 6.84 |
 
 Pooled across all 8,000 games: **37.1%** (2965/8000, 95% CI 36.0–38.1%).
-Excluding the 7B selection panel: 37.1% (2782/7500). Barlo General on Green:
+Excluding the 7B selection panel: 37.1% (2782/7500). Barlo on Green:
 33.4% on 32M/500.
 
 ## Usage
@@ -39,7 +39,7 @@ barlo eval --model barlo-green --deck b_green --stake 8 \
 
 ## Training
 
-- Initialized from Barlo General.
+- Initialized from Barlo.
 - 33M environment steps, 512 envs × 64 steps, fixed LR 1e-5, Green/Gold only.
 - Model config must keep `value_bins: 0` and `all_stakes: true` (for the
   deck/stake embeddings). Config and recipe: `config.json`,

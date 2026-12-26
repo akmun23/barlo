@@ -140,18 +140,35 @@ index 0000000..eadb1b5
 +    with pytest.raises(ValueError, match="before REORDER_HAND"):
 +        from_actions_v1(new.state_dict())
 diff --git a/agent/tests/test_rl_train.py b/agent/tests/test_rl_train.py
-index 29eea04..c610671 100644
+index 29eea04..f112c43 100644
 --- a/agent/tests/test_rl_train.py
 +++ b/agent/tests/test_rl_train.py
-@@ -112,7 +112,7 @@ def test_a_non_finite_observation_stops_the_run_with_a_dump(tmp_path, monkeypatc
+@@ -112,7 +112,11 @@ def test_a_non_finite_observation_stops_the_run_with_a_dump(tmp_path, monkeypatc
      def bad_step(self, *a, **k):
          out = step(self, *a, **k)
          calls["n"] += 1
 -        if calls["n"] == 20:   # in update 4's rollout (after update 3)
 +        if calls["n"] == 26:   # in update 4's rollout (after update 3)
++            # A terminal step immediately resets its lane; the new game's
++            # diagnostic trajectory correctly starts with no actions.
++            calls["fresh"] = bool(out[2][3] or out[3][3])
++            calls["seed"] = int(self.reset_seeds[3])
              self.obs_buffer[3, 8206] = np.inf
              self.obs_buffer[5, 10] = np.nan
          return out
+@@ -123,7 +127,11 @@ def test_a_non_finite_observation_stops_the_run_with_a_dump(tmp_path, monkeypatc
+     assert rec["update"] == 3 and rec["envs"] == [3, 5]
+     assert rec["cols"] == {"3": [8206], "5": [10]} and rec["vals"] == {"3": ["inf"], "5": ["nan"]}
+     g = rec["games"]["3"]
+-    assert {"seed", "acts", "picks", "combo"} <= set(g) and len(g["acts"]) == len(g["picks"]) > 0
++    assert {"seed", "acts", "picks", "combo"} <= set(g) and len(g["acts"]) == len(g["picks"])
++    if calls["fresh"]:
++        assert not g["acts"] and g["seed"] == calls["seed"]
++    else:
++        assert g["acts"], "a non-reset lane must retain its played actions"
+     assert (run / "ckpt.pt").read_bytes() == ck_before   # (resumed at update 2, died in update 4's rollout)
+ 
+ 
 diff --git a/sim/py/src/balatro/env.rs b/sim/py/src/balatro/env.rs
 index 5e04574..f5168ac 100644
 --- a/sim/py/src/balatro/env.rs
@@ -634,10 +651,10 @@ index 8bf6d39..eb7bcb2 100644
  struct PassOps {
 diff --git a/sim/tests/reorder_hand.rs b/sim/tests/reorder_hand.rs
 new file mode 100644
-index 0000000..89c5bed
+index 0000000..7878e4b
 --- /dev/null
 +++ b/sim/tests/reorder_hand.rs
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,312 @@
 +//! The hand reorder of the native environment (`sim::balatro`): it is only
 +//! there with `BalConfig::hand_reorder`, it moves the picked cards to the
 +//! front, and where it is not offered no order of the held cards changes what
@@ -738,7 +755,10 @@ index 0000000..89c5bed
 +		(Rank::Two, PLAIN, None),
 +	]);
 +	// High Card with a 2: 5 + 2 chips and 1 mult, +13 for the Queen, X1.5 for each King.
-+	assert_eq!(score(&kings, &[], 3), (7.0 * (1.0 * 2.25 + 13.0_f64)).floor());
++	assert_eq!(
++		score(&kings, &[], 3),
++		(7.0 * (1.0 * 2.25 + 13.0_f64)).floor()
++	);
 +	assert_eq!(score(&kings, &[2], 3), (7.0 * (14.0 * 2.25_f64)).floor());
 +
 +	let steel = hand(&[J::RaisedFist], &[
@@ -772,7 +792,9 @@ index 0000000..89c5bed
 +	assert!(offered(&hand(&[J::ShootTheMoon, J::Baron], &court)));
 +	assert!(offered(&hand(&[J::ShootTheMoon], &steel)));
 +	assert!(offered(&hand(&[J::RaisedFist], &steel)));
-+	for jokers in [&[][..], &[J::Baron, J::Mime], &[J::ShootTheMoon], &[J::RaisedFist]] {
++	for jokers in [&[][..], &[J::Baron, J::Mime], &[J::ShootTheMoon], &[
++		J::RaisedFist,
++	]] {
 +		assert!(!offered(&hand(jokers, &court)), "{jokers:?}");
 +	}
 +	assert!(!offered(&hand(&[J::Baron, J::Mime], &steel)));
@@ -806,7 +828,10 @@ index 0000000..89c5bed
 +	assert_eq!(allowed(&mut env).1, [1, 5, 0xff]);
 +	assert!(!env.step_select(num::id(ACT_REORDER_HAND), &[4, 5]).illegal);
 +	assert_eq!(allowed(&mut env).0[ACT_REORDER_HAND], 0);
-+	assert!(!env.step_select(num::id(ACT_REORDER_JOKERS), &[1, 0]).illegal);
++	assert!(
++		!env.step_select(num::id(ACT_REORDER_JOKERS), &[1, 0])
++			.illegal
++	);
 +	let mask = allowed(&mut env).0;
 +	assert_eq!((mask[ACT_REORDER_HAND], mask[ACT_REORDER_JOKERS]), (0, 0));
 +	assert!(!env.step_select(num::id(ACT_DISCARD), &[7]).illegal);
@@ -884,8 +909,14 @@ index 0000000..89c5bed
 +		J::SteelJoker,
 +		J::Smiley,
 +	];
-+	const RANKS: [Rank; 6] =
-+		[Rank::King, Rank::Queen, Rank::Jack, Rank::Nine, Rank::Three, Rank::Two];
++	const RANKS: [Rank; 6] = [
++		Rank::King,
++		Rank::Queen,
++		Rank::Jack,
++		Rank::Nine,
++		Rank::Three,
++		Rank::Two,
++	];
 +	let rng = &mut Xorshift::new(WALK_SEED);
 +	let (mut hidden, mut useful) = (0, 0);
 +	for _ in 0..6_000 {
@@ -913,10 +944,7 @@ index 0000000..89c5bed
 +		let played = rng.below(n);
 +		let play = |order: &[usize]| {
 +			let mut g = game.clone();
-+			g.areas.hand.cards = order
-+				.iter()
-+				.map(|&i| game.areas.hand.cards[i].clone())
-+				.collect();
++			g.areas.hand.cards = order.iter().map(|&i| game.areas.hand.cards[i]).collect();
 +			let at = order
 +				.iter()
 +				.position(|&i| i == played)
@@ -934,5 +962,8 @@ index 0000000..89c5bed
 +			assert!(!changed, "{jokers:?} {cards:?} playing {played}");
 +		}
 +	}
-+	assert!(hidden >= 3_000 && useful >= 300, "{hidden} hidden, {useful} useful");
++	assert!(
++		hidden >= 3_000 && useful >= 300,
++		"{hidden} hidden, {useful} useful"
++	);
 +}

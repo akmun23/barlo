@@ -1,16 +1,23 @@
 # Barlo model registry
 
-Published weights live on Hugging Face Hub at
-[`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo), pinned by commit
-revision in `models/registry.json`. No binary weights are committed to git.
+Published Barlo weights live on Hugging Face Hub at
+[`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo); attributed
+third-party/community conversions live at
+[`nickzltk/barlo-client-community`](https://huggingface.co/nickzltk/barlo-client-community).
+All are pinned by commit revision in `models/registry.json`; no binary weights
+are committed to git. Third-party entries include `author`/`author_url`/
+`source_url`/`attribution` provenance fields and are never presented as
+Barlo-trained models.
 
 | id | model | decks | stake | headline | card |
 |---|---|---|---|---|---|
 | `barlo-green` | Barlo Green | Green | Gold | 36.2% (181/500) canonical 32M/500; 37.1% (2965/8000) pooled unseen | [CARD](barlo_green/CARD.md) |
 | `barlo-blue` | Barlo Blue | Blue | Gold | 54.4% (544/1000) fresh 18B/1000; same weights as barlo-general v2 | [CARD](barlo_blue/CARD.md) |
-| `barlo-general` | Barlo General | all 15 | Gold | 37.4% (2808/7500) fresh 3B/500 vs 35.5% base (+1.89 pts, p=1.2e-4); 35.8% (5374/15000) fresh 18B/1000 | [CARD](barlo_general/CARD.md) |
+| `barlo-general` | Barlo | all 15 | Gold | 37.4% (2808/7500) fresh 3B/500 vs 35.5% base (+1.89 pts, p=1.2e-4); 35.8% (5374/15000) fresh 18B/1000 | [CARD](barlo_general/CARD.md) |
 | `barlo-plasma` | Barlo Plasma | Plasma | Gold | 24.3% (243/1000) fresh 3B+15B vs 18.4% base (+5.9 pts, p=1e-5) | [CARD](barlo_plasma/CARD.md) |
 | `barlo-erratic` | Barlo Erratic | Erratic | Gold | 29.2% (380/1300) combined vs 26.2% base (+3.0 pts, p=.010); fresh-only +1.5 pts | [CARD](barlo_erratic/CARD.md) |
+| `antezero-16m` | AnteZero-16M (community, by happyPydog) | all 15 | Gold | 44.99% (3604/8010) author-reported fixed panel | [CARD](antezero_16m/CARD.md) |
+| `antezero-v020` | AnteZero v0.2.0 (community, by namecallfilter) | all 15 | all 8 | 94% White / 12% Gold author-reported fixed panel | [CARD](antezero_v020/CARD.md) |
 
 This directory keeps the small provenance files for each model (`CARD.md`,
 `config.json`, `metrics.json`, `train_config.yaml`, raw `results/*.json`).
@@ -105,8 +112,15 @@ Entries that clients can download include, in addition to the `.pt` metadata:
 
 - `safetensors_file`, `safetensors_sha256`, `safetensors_bytes`
 - `model_json_file`, `model_json_sha256`, `model_json_bytes`
-- `format` (`barlo-safetensors-v1`)
+- `format` (`barlo-safetensors-v1`, `barlo-safetensors-v2` for
+  config-driven policy v2 / HL-Gauss value heads, or unreleased
+  `barlo-safetensors-v3` for hand reorder)
+- optional generic `benchmarks` metadata for the client's model info panel:
+  `gold_win_rate`/`white_win_rate` overall and/or `gold_by_deck`/`white_by_deck`
+  per-deck maps (missing values are shown as "no data")
 - `min_client_version`
+- optional provenance fields for community models: `author`, `author_url`,
+  `source_url`, `license`, `attribution`
 - `contract`: the model/client compatibility block (`obs_schema`,
   `action_schema`, `env_schema`, `sim_commit`, `arch`, `runtime`, `state`,
   `required_features`, `optional_features`) mirrored from `model.json` and

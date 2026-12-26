@@ -145,11 +145,103 @@ PR on `workflow_dispatch` or `model-<id>-v*` tags.
 - PPO on `BalatroCoreVecEnv` with the upstream master trainer: 512 envs ×
   64–128 steps, Muon+Adam, reward = blind-clear rewards + `win_log`, gamma 1.0,
   GAE lambda 0.95.
-- Barlo General = upstream Run95 checkpoint: 779,878,400 env steps over all
+- Barlo = upstream Run95 checkpoint: 779,878,400 env steps over all
   15 decks at Gold stake.
-- Barlo Green = Green/Gold fine-tune of Barlo General: 33M steps, fixed LR
+- Barlo Green = Green/Gold fine-tune of Barlo: 33M steps, fixed LR
   `1e-5`, Green-only games, then equal-weight soup of the last five checkpoints
   (`u600`–`u1000`).
 - Architecture constraint for any continuation: keep `value_bins: 0` and
   `all_stakes: true` (which keeps `deck_emb=True`), otherwise the checkpoint
   config or tensor shapes will not match.
+
+### Faster local PPO training
+
+The published checkpoints' training recipes and the runtime simulator pin remain
+unchanged. For new training runs, the compute-only patch at
+`scripts/patches/antezero-training-compute.patch` reduces sequence padding,
+CPU/GPU synchronization, and rollout-buffer copies. It is tied to the exact
+pinned AnteZero revision and verified against per-file hashes.
+
+After normal setup, prepare a separate patched training checkout:
+
+```bash
+python scripts/prepare_fast_training.py
+```
+
+Run the existing trainer from that checkout's `agent` directory, using the
+regular Barlo virtual environment and placing the patched source first on
+`PYTHONPATH`. For example (provide the checkpoint and any other overrides
+appropriate to the new run):
+
+```bash
+BARLO_ROOT="$PWD"
+cd .third_party/antezero-fast-training/agent
+PYTHONPATH="$PWD/src" "$BARLO_ROOT/.venv-azm/bin/python" -m antezero_agent.train \
+    "$BARLO_ROOT/models/barlo_general/train_config.yaml" \
+    init_from=/path/to/model.pt num_envs=64 num_steps=64 minibatch_size=4096 \
+    microbatch_size=256 buf_device=cpu pinned_gather=true
+```
+
+The measured benefit on a 4 GiB RTX 3050 Ti, PyTorch 2.16 / BF16, pinned simulator,
+16.4M-parameter policy, and 4,096 decisions per update:
+
+| Change | Baseline | Improved |
+|---|---:|---:|
+| Larger microbatch (32 → 256), four complete updates | 49.56 s | 29.54 s |
+| Length-sorted microbatches, one 4,096-row learning snapshot at microbatch 256 | 3.020 s | 2.502 s |
+| Additional rollout-buffer/synchronization changes, native A-B-B-A, median combined update with sorting already enabled | 5.951 s | 5.679 s |
+| Additional rollout changes, median rollout component | 3.176 s | 2.908 s |
+
+These are separate benchmarks; do not multiply them or assume 256 beats every
+larger batch on other hardware. The 256-row configuration did not exhaust
+memory on the tested GPU. Sorting rearranges floating-point accumulation: the
+snapshot's gradient relative L2 difference was 0.003964 and post-update
+parameter relative L2 difference was 1.224e-6. The native A-B-B-A test passed
+both CUDA gather and asynchronous native-buffer lifetime checks, preserved
+all sampled actions and episode counts, and produced final parameter relative
+L2 disagreement 4.721e-7. The small differences are not evidence of bitwise
+identical training or improved gameplay. No observation, action, environment,
+model architecture, checkpoint format, or published registry is changed.
+
+### Additional semantics-preserving CPU improvements
+
+The verified training checkout batches the independent TD-error and discount
+terms of GAE before its unchanged reverse recurrence. It also caches the
+vector observation layout while returning fresh views of the current native
+buffer, including after pinned-memory replacement. On one CPU thread,
+512 environments × 128 rollout steps reduced GAE from 3.23 ms to 0.99 ms
+(median of alternating benchmark repetitions), with bitwise identical
+advantages and returns. Observation-view construction fell from roughly
+10–12 μs to 2–3 μs per vector step; end-to-end larger-batch wrapper timing
+was inconclusive. The additional changes preserve model and optimizer
+tensors, training counters and curriculum state over four tiny native PPO
+updates on the published simulator wheel. These component measurements are
+not a claimed GPU or full-training throughput gain.
+
+CPU FP32 batched `barlo eval` on the exact pinned policy backend now
+compacts only unmasked-token linear and normalization work. The original
+attention dimensions, masks, parameter names, model format and stock picker
+remain unchanged. Single-game, other backends, GPU and gradient-enabled
+calls retain the original path.
+
+On CPU FP32 with the released General v2 weights, alternating batches of
+348 observations at sizes 16 and 64 reduced measured inference time by
+13.3% and 33.5%, respectively, with exact actions, ordered picks and
+values. A six-game matched run using the published native wheel preserved
+all 1,354 actual decisions and terminal outcomes and took 18.56 s versus
+16.47 s. These are local CPU measurements, not guaranteed improvements
+on every backend or batch size.
+
+Greedy CPU evaluation also avoids constructing card-pick masks for a batch
+when no action needs card selection, and otherwise retains the stock picker
+without recording unused training masks. Isolated post-encoder timing for
+homogeneous no-selection batches fell roughly 98%; mixed selection batches
+were effectively unchanged. The optimization is automatic based on the
+actual selected verbs, not a configurable threshold.
+
+Final public `barlo eval` entry-point parity also passed with the published
+wheel: three fixed literal games (24.60→20.10 s) and three fixed canonical
+games (35.68→27.33 s) reproduced every deterministic report field. These
+single paired wall times were measured under concurrent workload, not
+isolated throughput benchmarks. All 45 public tests and 126 upstream
+agent CPU tests passed with the combined edits.

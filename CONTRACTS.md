@@ -1,6 +1,6 @@
 # Cross-repo contracts
 
-_Last updated: 2026-12-25._
+_Last updated: 2026-12-26._
 
 This file is the change log and single-page reference for the six contracts
 shared by the three Barlo repos:
@@ -24,7 +24,7 @@ file and coordinating `barlo-internal` and `barlo-client` before merging.**
   the consumer first, then publish/switch the contract.
 - Update the version stamp in code/config as well as the table below (for
   example `OBS_SCHEMA_VERSION`, `SUPPORTED_REGISTRY_VERSION`,
-  `SUPPORTED_FORMATS`, or the pinned simulator commit).
+  `SUPPORTED_MODEL_FORMAT`, or the pinned simulator commit).
 - Add a row to the change log at the bottom with the date, contract, old → new
   version, reason, and the coordinating commits/PRs.
 - Never change the registry trust root without shipping a client that trusts
@@ -132,20 +132,6 @@ pipeline) carries a declarative `contract` block in addition to `format`,
 | `state` | `{"kind": "stateless"}` |
 | `required_features` / `optional_features` | `[]` |
 
-**v2: the hand reorder.** Format `barlo-safetensors-v2` has the v1 values
-except `action_schema: barlo-actions-v2` (C2) and `env_schema: barlo-env-v2`
-(C5). No model of this format is published, and none may be until a client that
-supports it is released: every client in the table below rejects the format.
-
-| `format` | obs | action | env | rows of `sel_verb.weight` |
-|---|---|---|---|---|
-| `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | 32 |
-| `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v2` | `barlo-env-v2` | 33 |
-
-A defined format accepts exactly its own contract. The next breaking change,
-such as an observation v2, therefore needs a new format name
-(`barlo-safetensors-v3`).
-
 Example `model.json` (new exports):
 
 ```json
@@ -183,10 +169,43 @@ is authoritative.
 baseline contract above. Any format other than `barlo-safetensors-v1` MUST
 carry an explicit, valid `contract` block. `barlo-safetensors-v1` only accepts
 the baseline contract; a changed schema/arch/feature MUST bump `format` (and
-normally `min_client_version`). Policy v1 currently accepts only the shipped
-client's architecture config (`d_model=384`, `layers=8`, `heads=12`,
-`deck_emb=true`, `value_bins=0`); smaller/newer variants wait for config-driven
-client support and a new contract.
+normally `min_client_version`).
+
+**Format v2 / policy v2 (2026-12-26):** `format: "barlo-safetensors-v2"`,
+`arch: {"id": "policy", "version": 2}`, runtime `candle-policy-v2`. Policy v2
+is the config-driven same-family policy: `d_model`, `layers`, `heads`,
+`deck_emb=true`, `value_bins` (0 = scalar, >0 = HL-Gauss categorical) and
+`value_range` are validated from the manifest and the full tensor list must
+match (`v.2.weight` shape `[max(1, value_bins), d_model]`, padding only for
+legacy checkpoints is handled by the exporter). Policy v1 remains frozen to
+the baseline config above. Shipped v1 clients reject format v2 before
+download via the format/min-client-version gates.
+
+**Format v3 / hand reorder (2026-12-26, unreleased):** `format: "barlo-safetensors-v3"`
+has the v1 baseline values except `action_schema: barlo-actions-v2` (C2, 153
+actions / 33 selection verbs, append-only `REORDER_HAND`) and
+`env_schema: barlo-env-v2` (C5, pinned AnteZero commit + hand-reorder patch).
+It requires source provenance (`env_schema`, `env_patch_sha256`) and rejects
+non-matching selection-verb/glob-head shapes. No v3 model is published until a
+compatible client release exists. (The original PR used format v2; v2 is
+reserved here for policy v2/AnteZero-16M, so hand reorder uses v3.)
+
+| `format` | obs | action | env | arch | runtime |
+|---|---|---|---|---|---|
+| `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` |
+| `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/2` | `candle-policy-v2` |
+| `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v2` | `barlo-env-v2` | `policy/1` | `candle-policy-v1` |
+| `barlo-safetensors-v4` | `barlo-obs-entity-v1` | `barlo-actions-factored-v1` | `barlo-env-entity-v1` | `entity-policy/1` | `candle-entity-v1` |
+
+**Format v4 / entity-policy (2026-12-26):** `format: "barlo-safetensors-v4"`,
+`arch: {"id": "entity-policy", "version": 1}`, runtime `candle-entity-v1`,
+`obs_schema: barlo-obs-entity-v1`, `action_schema: barlo-actions-factored-v1`,
+`env_schema: barlo-env-entity-v1`. Supports the entity-token observation and
+factored op/card/destination action family used by third-party AnteZero v0.2.0
+models. Config/options and full tensor shapes are validated by the client and
+publisher. First published model: community `antezero-v020` by namecallfilter
+(format conversion of the upstream MIT release; separate from Barlo-trained
+models).
 
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
@@ -194,6 +213,10 @@ client support and a new contract.
 | client | formats | obs | action | env | arch | runtime | state | features |
 |---|---|---|---|---|---|---|---|---|
 | `0.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
+| `1.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
+| `1.2.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
+| `1.3.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2`, `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v1`, `barlo-actions-v2` | `barlo-env-v1`, `barlo-env-v2` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
+| `1.4.0` | v1, v2, v3, `barlo-safetensors-v4` | `barlo-obs-v1`, `barlo-obs-entity-v1` | `barlo-actions-v1`, `barlo-actions-v2`, `barlo-actions-factored-v1` | `barlo-env-v1`, `barlo-env-v2`, `barlo-env-entity-v1` | `policy/1`, `policy/2`, `entity-policy/1` | `candle-policy-v1`, `candle-policy-v2`, `candle-entity-v1` | `stateless` | `[]` |
 
 The publish pipeline refuses a model unless `min_client_version` is a released
 client in this table and that client supports the model's format, schemas,
@@ -245,10 +268,10 @@ as a mere "new model" drop.
 |---|---|---|---|
 | C1 | Observation schema | **v1** — 8,282 floats in 18 groups (+ 44-float selection vector) | upstream commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`, `sim/src/balatro/obs.rs`; `docs/ARCHITECTURE.md` §Observation |
 | C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker; **v2** (unreleased) — v1 + `REORDER_HAND` | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
-| C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
+| C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head; **v2** — config-driven policy incl. HL-Gauss value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
 | C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields + `contract` block); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{contracts,registry,publishing,signing}.py` |
-| C5 | Simulator version | **v1** — pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`**; **v2** (unreleased) — that commit + `patches/antezero-env-v2.patch` | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
-| C6 | Model artifact format | **v1** — `model.pt` + `model.safetensors` (`barlo-safetensors-v1`) + `model.json`; **v2** (unreleased) — the same files for C2 v2 / C5 v2 | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
+| C5 | Simulator version | **v1** — pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`**; **v2** (unreleased) — commit + `patches/antezero-env-v2.patch` | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
+| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` policy v2/HL-Gauss; **v3** — `barlo-safetensors-v3` unreleased hand reorder | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
 
 ## C1 — Observation schema (v1)
 
@@ -320,27 +343,6 @@ challenges, which are not simulated.
   `REORDER_JOKERS`, `PLAY_<HAND>`. For each, the environment supplies
   `(min picks, max picks, eligible first-card mask)` plus a 32-value hand
   context (`HS_CTX`) and the 44-value selection context.
-
-### Action schema v2 (`barlo-actions-v2`, unreleased)
-
-v1 with one action and one selection verb appended; every v1 id, name and verb
-keeps its place, so the first 152 actions and 32 verbs are exactly v1.
-
-- `152`: `REORDER_HAND`, selection verb `32`. The picks (1 to 5 hand positions)
-  move to the front of the hand in pick order; the other cards keep their order
-  behind them. It costs nothing and selects nothing, so a forced card (Cerulean
-  Bell) needs no place in the picks.
-- **Legal** only while selecting a hand, when the order of the held cards may
-  change a score: a joker or card that adds Mult per held card (Raised Fist, or
-  Shoot the Moon with a Queen) together with one that multiplies it (a held
-  Steel card, or Baron with a King), or Raised Fist with several cards of the
-  lowest rank. A face-down card counts as any card, so legality never tells what
-  it is.
-- After a hand reorder it is illegal until another action that is not a reorder
-  has been taken.
-- A checkpoint of v1 becomes one of v2 with
-  `antezero_agent.models.policy.from_actions_v1`. The client gives a v1 model the
-  v1 prefix of the mask and specs, which is exactly its old input.
 
 ## C3 — Checkpoint / architecture (v1)
 
@@ -426,29 +428,32 @@ keeps its place, so the first 152 actions and 32 verbs are exactly v1.
   eval evidence, and recording the change here. Never modify the installed
   simulator in place (internal rule: changes use a named worktree + archived
   wheel).
-
-### Environment schema v2 (`barlo-env-v2`, unreleased)
-
-The same pinned commit (so `sim_commit` is unchanged) with
-`patches/antezero-env-v2.patch` applied and the option `hand_reorder` on.
-sha256 of the patch: `ee38351568fcb4df2fb7d9786608f1ea29d94e5717f2567c843643fb161e52bc`.
-With the option off, the patched simulator plays exactly by `barlo-env-v1`.
-
-- Used by: the client's vendored simulator. `scripts/bootstrap.py`, the wheels
-  and this repo's eval/play stay on v1 and refuse v2 models until such a model
-  is a release candidate.
-- To train or evaluate on it, apply the patch in a named worktree of the pinned
-  commit and build a separate wheel. Never patch the installed simulator.
+- **Candidate corrected simulator (2026-12-26, UNRELEASED):** barlo-internal
+  has vendored upstream `sim/` at `99512d0` and implemented twelve
+  public-information fixes (debuffed Smeared/Pareidolia, hidden hand-rule
+  jokers/Four Fingers/Shortcut, hidden Joker/Stone/Vampire previews, unseen
+  vouchers, reset/redeal/reorder snapshot state, hidden Idol/Mail-In/Ancient/
+  Castle target determinization, boss preview joker aging and Verdant Leaf
+  sell previews). Observation length (8,282) and action IDs are unchanged, but
+  observation values/masks, preview/determinization and replay semantics
+  change, so this is **not** compatible with `barlo-obs-v1`/`barlo-env-v1`/`v2`.
+  It requires its own `obs_schema`, `env_schema`, `sim_commit` (barlo-internal
+  fix commit + wheel hash), a new model `format`/`min_client_version`, and
+  released client support before any model trained on it can be published.
+  The pinned `4475dad` simulator and old wheels stay frozen for reproducing
+  and running existing published models. Internal experiments must record the
+  schema tuple in every eval result/`run.json` and never compare win rates
+  across old/fixed simulator schemas.
 
 ## C6 — Model artifact format (v1, `barlo-safetensors-v1`)
 
-- **Defined in:** `src/barlo/models/contracts.py` (`FORMAT_CONTRACTS`),
-  `scripts/export_inference.py` (takes the format from the number of selection
-  verbs in the checkpoint), `src/barlo/models/publishing.py`
+- **Defined in:** `scripts/export_inference.py` (`FORMAT =
+  "barlo-safetensors-v1"`), `src/barlo/models/publishing.py`
   (`SAFETENSORS_FORMAT`, `validate_export`, `build_registry_entry`),
   `models/README.md` §Registry v1.1 fields, `docs/ARCHITECTURE.md` §Client
   export and model publishing. Client constant:
-  `barlo-client/crates/barlo-core/src/compat.rs` (`SUPPORTED_FORMATS`).
+  `barlo-client/crates/barlo-core/src/models/registry.rs`
+  (`SUPPORTED_MODEL_FORMAT = "barlo-safetensors-v1"`).
 - **Artifacts per model revision** (HF `nickzltk/barlo`, under
   `barlo_<name>/`):
   - `model.pt` — torch checkpoint for Python users
@@ -479,4 +484,7 @@ With the option off, the patched simulator plays exactly by `barlo-env-v1`.
 | 2026-12-22 | C1–C6 | baseline | Initial canonical `CONTRACTS.md` capturing the current six contracts (T5). | `barlo` T5 commit; internal pinned sim `4475dadc…`. |
 | 2026-12-22 | C1–C6 | protocol | Added the non-negotiable model/client compatibility protocol (strict schema/arch gating, fail-closed validation, release ordering, future manifest fields). | Docs-only; no schema/runtime change yet. |
 | 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |
-| 2026-12-25 | C2, C5, C6 | actions v1 → v2, env v1 → v2, format v1 → v2 (all unreleased) | New action `REORDER_HAND` (id 152, selection verb 32): order the held cards, whose left-to-right order changes the score of Raised Fist and Shoot the Moon with Steel cards and Baron. v1 is unchanged and stays the only published contract. | Steps 1 and 3 of the release order: `patches/antezero-env-v2.patch`, contract code + exporter here; client support (versioned mask/specs, validation, decoder, Client Bridge Mod 0.3.0, parity fixture) in `barlo-client`, not yet released. No v2 model exists. |
+| 2026-12-26 | C3, C6 | policy/2, `barlo-safetensors-v2`, `candle-policy-v2` | Added config-driven policy v2 with HL-Gauss categorical value head (`value_bins`/`value_range`), explicit contract block parsing, and client v1.2.0 support; first published model is community `antezero-16m` from happyPydog (format conversion, attributed). | `barlo-client` v1.2.0; `barlo` exporter/contracts/publisher + signed registry; old v1 clients reject format v2 before download. |
+| 2026-12-26 | C2, C5, C6 | actions v2, env v2, `barlo-safetensors-v3` | Added unreleased hand-reorder contract (append-only `REORDER_HAND`, pinned env patch); assigned format v3 to avoid colliding with published policy-v2 format v2. | `barlo` PR #4 adapted; `barlo-client` PR #1 adapted; no v3 model published. |
+| 2026-12-26 | C1, C2, C3, C5, C6 | `barlo-safetensors-v4`, `entity-policy/1`, `candle-entity-v1` | Added entity-token/factored-op model family support for third-party AnteZero v0.2.0 (community model by namecallfilter), with `barlo-obs-entity-v1`, `barlo-actions-factored-v1`, `barlo-env-entity-v1`, client 1.4.0, and full attribution/format conversion. Existing flat-policy formats unchanged; old clients reject v4 before download. | `barlo-client` v1.4.0; `barlo` exporter/contracts/registry; community mirror `nickzltk/barlo-client-community@244b68a…`. |
+| 2026-12-26 | C1, C5, C6 | candidate fixed simulator (unreleased) | Vendor + fix 12 public-information simulator issues in `barlo-internal/AnteZero-Simulator`; same obs/action lengths but changed obs values/masks, preview/determinization and replay semantics. Needs new obs/env schema ids, sim_commit/wheel hash, format/client support before publish; existing `4475dad` sim remains authoritative for published v1/v2/v3 models. | `barlo-internal` `AnteZero-Simulator/` + `docs/SIM-FIX-PLAN-2026-12-26.md`; no client/model release yet; run metadata fields added to `eval_master_canonical.py`. |

@@ -356,6 +356,11 @@ def publish_exported_model(
         format=manifest["format"],
         contract=contract,
     )
+    provenance = manifest.get("provenance")
+    if isinstance(provenance, dict):
+        for key in ("author", "author_url", "source_url", "license", "attribution"):
+            if key not in entry and provenance.get(key):
+                entry[key] = provenance[key]
     update_registry_file(registry_path, model_id, entry)
     registry_bytes = registry_path.read_bytes()
     trusted_comment = f"timestamp:{time.time():.0f}\tfile:{registry_path.name}\tprehashed"

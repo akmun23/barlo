@@ -12,7 +12,7 @@ As far as we're aware, this is the first [Non-LLM](https://github.com/Attol8/bal
 ## Results
 
 Win rate (%), greedy, no search, hidden cards masked, stops at the ante-8 win.
-Barlo General (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
+Barlo (v2, released 2026-12-22): **37.4% (2808/7500)** on a fresh 3B/500
 paired panel vs 35.5% for the previous Run95 base (+1.89 pts, McNemar p=1.2e-4),
 and **35.8% (5374/15000)** on a fresh 18B/1000 test panel.
 
@@ -95,11 +95,18 @@ Batched evaluation runs ~100 games in ~20 s on a laptop GPU.
 
 ## Models
 
-Weights live on Hugging Face at [`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo).
+Weights live on Hugging Face at [`nickzltk/barlo`](https://huggingface.co/nickzltk/barlo);
+attributed community conversions live at
+[`nickzltk/barlo-client-community`](https://huggingface.co/nickzltk/barlo-client-community).
 `models/registry.json` pins each model's file, revision and SHA-256; no
 binaries are committed to git. Model cards and raw results are in
 [`models/`](models/). To publish a better model, see
 [`models/README.md`](models/README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Community models (e.g. `antezero-16m` by happyPydog and `antezero-v020` by
+namecallfilter) include author/source attribution and use the contract version
+that matches their architecture/observation/action family
+(`barlo-safetensors-v2` for config-driven policy v2, `barlo-safetensors-v4` for
+the entity-token/factored-op family).
 
 ## Model/client compatibility (must-read for model or contract changes)
 
