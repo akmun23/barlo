@@ -1,0 +1,78 @@
+diff --git a/sim/src/balatro/hand_eval.rs b/sim/src/balatro/hand_eval.rs
+--- a/sim/src/balatro/hand_eval.rs
++++ b/sim/src/balatro/hand_eval.rs
+@@ -338,7 +338,11 @@
+ 		suit_counts: [0; 4],
+ 		root_picks: std::array::from_fn(|_| OnceLock::new()),
+ 	};
+-	let smeared = g.areas.smeared();
++	let smeared = if hide {
++		crate::joker_belief::public_joker_active(g, Joker::Smeared).unwrap_or(false)
++	} else {
++		g.areas.smeared()
++	};
+ 	for (i, cd) in hc.iter().take(x.nh).enumerate() {
+ 		let stone = cd.is_stone() && (hide || !cd.vampired);
+ 		let id = cd.rank.id();
+diff --git a/sim/tests/core_env.rs b/sim/tests/core_env.rs
+--- a/sim/tests/core_env.rs
++++ b/sim/tests/core_env.rs
+@@ -322,6 +322,58 @@
+ }
+ 
+ #[test]
++fn smeared_declarations_use_only_public_witnesses() {
++	use sim::game::{BlindSlot, BlindStatus};
++	use sim::joker_belief::public_joker_active;
++
++	let make = |joker| {
++		let mut g = Game::new_run("SMEAR-BOUNDARY", Back::Red, Stake::Gold);
++		g.run.ante = 8;
++		g.blind_select.boss = BlindKind::FinalAcorn;
++		g.blind_select.on_deck = Some(BlindSlot::Boss);
++		g.blind_select.states[BlindSlot::Small] = BlindStatus::Skipped;
++		g.blind_select.states[BlindSlot::Big] = BlindStatus::Skipped;
++		for c in &mut g.areas.deck {
++			c.enhancement = Enhancement::Wild;
++		}
++		g.inject(Inject::joker(joker));
++		g.step_observed(Action::SelectBlind).unwrap();
++		assert!(g.areas.jokers[0].core.face_down);
++		assert_eq!(g.areas.jokers[0].core.sell_cost, 3.0);
++		g
++	};
++	let (mut smeared, mut golden) = (make(Joker::Smeared), make(Joker::Golden));
++	// Legal Acorn transition: Wild cards count all four suits either way.
++	assert_eq!(shown(&smeared, true).hctx, shown(&golden, true).hctx);
++	assert_eq!(shown(&smeared, true).mask, shown(&golden, true).mask);
++	// Synthetic diagnostic only, not a naturally reachable stock Acorn
++	// state: debuffed Wilds use printed suits for flushes, but their public
++	// scoring-suit flags are zero and cannot establish Smeared.
++	for g in [&mut smeared, &mut golden] {
++		for c in g.areas.hand.cards.iter_mut().chain(&mut g.areas.deck) {
++			c.core.debuff = true;
++		}
++		*g = Game::from_dump(&g.to_dump()).unwrap();
++		assert_eq!(public_joker_active(g, Joker::Smeared), None);
++	}
++	let (a, b) = (shown(&smeared, true), shown(&golden, true));
++	assert_eq!(a.obs, b.obs);
++	assert_eq!(a.sel, b.sel);
++	assert_eq!(a.hctx, b.hctx);
++	assert_eq!(a.mask, b.mask);
++	assert_eq!(a.specs, b.specs);
++	assert_eq!(a.mask[ACT_PLAY], 1, "generic play remains legal");
++	assert_ne!(shown(&smeared, false).hctx, shown(&golden, false).hctx);
++	// A shown Joker is known even with no deck-view scoring witness.
++	smeared.areas.jokers[0].core.face_down = false;
++	assert_eq!(public_joker_active(&smeared, Joker::Smeared), Some(true));
++	assert_eq!(shown(&smeared, true).hctx, shown(&smeared, false).hctx);
++	smeared.areas.jokers[0].core.debuff = true;
++	assert_eq!(public_joker_active(&smeared, Joker::Smeared), Some(false));
++	assert_eq!(shown(&smeared, true).hctx, b.hctx);
++}
++
++#[test]
+ fn a_visible_debuffed_face_or_suit_joker_does_not_change_card_features() {
+ 	let (start, rows, columns) = hand_rows();
+ 	let hand = start..start + rows * columns;
