@@ -368,7 +368,30 @@ def preference_loss(margin, reference, weight, objective):
     return (torch.nn.functional.softplus(-margin) * weight).sum() / weight.sum()
 
 
-def validation_change(val, objective):
+def grouped_means(keys, values):
+    groups = collections.defaultdict(list)
+    for key, value in zip(keys, values, strict=True):
+        groups[key].append(value)
+    return {key: float(np.mean(rows)) for key, rows in groups.items()}
+
+
+def grouped_validation_change(sources, seeds, changes):
+    # Each source-game contributes one estimate, regardless of how many
+    # correlated macro variants were measured. Pool each seed once across
+    # sources, then shrink small source estimates toward that common mean.
+    source_seed = grouped_means(zip(sources, seeds, strict=True), changes)
+    pooled = np.mean(list(grouped_means([seed for _, seed in source_seed], source_seed.values()).values()))
+    by_source = collections.defaultdict(list)
+    for (source, _), value in source_seed.items():
+        by_source[source].append(value)
+    return float(np.mean([(sum(values) + 16 * pooled) / (len(values) + 16) for values in by_source.values()]))
+
+
+def validation_change(val, objective, selection="legacy"):
+    if selection == "grouped":
+        return val["grouped_logistic_loss_change"]
+    if selection != "legacy":
+        raise ValueError(f"unknown preference selection: {selection}")
     strata = val["strata"].values()
     if objective == "relative":
         return np.mean([v["logistic_loss_change"] for v in strata])
@@ -403,6 +426,7 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
         "epochs": args.epochs,
         "lr": args.lr,
         "objective": getattr(args, "objective", "relative"),
+        "selection": getattr(args, "selection", "legacy"),
         "device": str(device),
         "torch": str(torch.__version__),
         "threads": torch.get_num_threads(),
@@ -416,6 +440,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
     objective = getattr(args, "objective", "relative")
+    selection = getattr(args, "selection", "legacy")
     cohort = [split(r) for r in roots]
     rng = np.random.default_rng(42)
 
@@ -490,7 +515,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
                     (torch.nn.functional.softplus(-margin[keep]) - torch.nn.functional.softplus(-rp[pp][keep])).mean()
                 ),
             }
-        return {
+        result = {
             "pairs": len(pp),
             "mean_shift": float(ds.mean()),
             "preference_accuracy": float((margin > 0).float().mean()),
@@ -504,9 +529,35 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             "retention_rms": float(retention.square().mean().sqrt()),
             "tie_rms": float(td.square().mean().sqrt()),
         }
+        if selection == "grouped":
+
+            def seed_keys(rows, indices):
+                return [seed_group(roots[rows[j][0]]) for j in indices]
+
+            def rms(rows, indices, values):
+                if not len(indices):
+                    return 0.0
+                means = grouped_means(seed_keys(rows, indices), values.square().cpu().tolist())
+                return float(np.sqrt(np.mean(list(means.values()))))
+
+            changes = torch.nn.functional.softplus(-margin) - torch.nn.functional.softplus(-rp[pp])
+            result.update(
+                grouped_logistic_loss_change=grouped_validation_change(
+                    [(pref[j][4], pref[j][5]) for j in pp], seed_keys(pref, pp), changes.cpu().tolist()
+                ),
+                grouped_retention_rms=rms(controls, cc, retention),
+                grouped_tie_rms=rms(ties, tt, td),
+            )
+        return result
 
     base_val = metrics("val")
-    best = None
+
+    def actor_state():
+        return {k: v.detach().cpu().clone() for k, v in model.state_dict().items() if not k.startswith("terminal_win.")}
+
+    # Zero change is the safe alternative. Nothing must be fitted solely
+    # because the optimizer ran; negative validation utility cannot beat it.
+    best = (0.0, actor_state(), 0, base_val) if selection == "grouped" else None
     first_epoch = 0
     resume_path = args.out.with_suffix(args.out.suffix + ".resume") if save else None
     identity = training_identity(data, roots, pref, ties, controls, args, metadata, device) if save else None
@@ -544,17 +595,14 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             opt.step()
         val = metrics("val")
-        macro_change = validation_change(val, objective)
-        quality = -macro_change - 0.8 * val["retention_rms"] - 0.4 * val["tie_rms"]
+        macro_change = validation_change(val, objective, selection)
+        prefix = "grouped_" if selection == "grouped" else ""
+        quality = -macro_change - 0.8 * val[prefix + "retention_rms"] - 0.4 * val[prefix + "tie_rms"]
         print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
         if best is None or quality > best[0]:
             best = (
                 float(quality),
-                {
-                    k: v.detach().cpu().clone()
-                    for k, v in model.state_dict().items()
-                    if not k.startswith("terminal_win.")
-                },
+                actor_state(),
                 epoch + 1,
                 val,
             )
@@ -598,6 +646,8 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     ck["distill"] = {
         **metadata,
         "objective": objective,
+        "selection": selection,
+        "selected_baseline": best[2] == 0,
         "epoch": best[2],
         "baseline_validation": base_val,
         "validation": best[3],
@@ -668,6 +718,12 @@ def main():
         choices=("relative", "absolute"),
         default="relative",
         help="Research ablation: confidence-weighted absolute paired ranking and support-regularized validation",
+    )
+    p.add_argument(
+        "--selection",
+        choices=("legacy", "grouped"),
+        default="legacy",
+        help="Evaluate each source seed once and admit unchanged incumbent as epoch zero",
     )
     p.add_argument("--run", action="store_true", help="train; default CPU audit only")
     p.add_argument(

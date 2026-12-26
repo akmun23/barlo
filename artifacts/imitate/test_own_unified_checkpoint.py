@@ -9,7 +9,8 @@ import torch
 
 
 @pytest.mark.parametrize("objective", ["relative", "absolute"])
-def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch, objective):
+@pytest.mark.parametrize("selection", ["legacy", "grouped"])
+def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch, objective, selection):
     torch.set_num_threads(2)
     device = torch.device("cpu")
 
@@ -47,10 +48,21 @@ def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch, objective):
         model.load_state_dict(torch.load(start, weights_only=True)["model"])
         return model.eval()
 
+    if selection == "grouped":
+        # Force every fitted epoch to lose against baseline to verify rejection
+        # and epoch-zero identity even after interruption and test mutation.
+        monkeypatch.setattr(trainer, "validation_change", lambda *_: 1.0)
     metadata = {"input_fixture": "native trainer optimizer regression"}
-    args = SimpleNamespace(epochs=3, lr=0.01, start=start, out=tmp_path / "full.pt", objective=objective)
+    args = SimpleNamespace(
+        epochs=3, lr=0.01, start=start, out=tmp_path / "full.pt", objective=objective, selection=selection
+    )
     trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
     full = torch.load(args.out, weights_only=True)
+    if selection == "grouped":
+        assert full["distill"]["epoch"] == 0
+        assert full["distill"]["selected_baseline"]
+        for key in full["model"]:
+            assert torch.equal(full["model"][key], actor().state_dict()[key])
     args.out = tmp_path / "resumed.pt"
     save = trainer.durable_save
 
@@ -77,6 +89,10 @@ def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch, objective):
     with pytest.raises(ValueError, match="identity mismatch"):
         trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
     args.objective = objective
+    args.selection = "grouped" if selection == "legacy" else "legacy"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
+    args.selection = selection
     trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
     resumed = torch.load(args.out, weights_only=True)
     assert not checkpoint.exists()
@@ -122,3 +138,15 @@ def test_support_regularizes_rare_source_selection():
     }
     assert trainer.validation_change(val, "relative") < 0
     assert trainer.validation_change(val, "absolute") > 0
+
+
+def test_grouped_validation_duplicates_cannot_inflate_seed_support():
+    source = ["common", "common", "rare", "rare"]
+    seeds = ["A", "B", "A", "C"]
+    changes = [0.1, 0.2, -0.5, 0.4]
+    baseline = trainer.grouped_validation_change(source, seeds, changes)
+    # Replicating one full source-seed row 500 times cannot alter its vote.
+    assert (
+        trainer.grouped_validation_change(source + ["rare"] * 500, seeds + ["A"] * 500, changes + [-0.5] * 500)
+        == baseline
+    )
