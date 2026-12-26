@@ -78,3 +78,82 @@ def test_clean_canonical_seed_alias_and_numeric_held_split(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="canonical"):
         evaluate.clean_seed_guard({200})
     assert evaluate.clean_seed_guard({300}) == {300: "G300"}
+
+
+def test_clean_harvest_generation_and_source_export(tmp_path, monkeypatch):
+    import sys
+    import zlib
+
+    import harvest_coverage as harvest
+
+    monkeypatch.setattr(harvest, "BASE", tmp_path)
+    monkeypatch.setattr(evaluate, "OUT", tmp_path)
+    monkeypatch.setattr(harvest, "clean_seed_guard", lambda seeds, own_harvest=None: {s: f"G{s}" for s in seeds})
+    monkeypatch.setattr(harvest, "BalatroVecEnv", lambda *a, **k: SimpleNamespace(groups=[], close=lambda: None))
+    actor = SimpleNamespace()
+    monkeypatch.setattr(harvest, "load_policy", lambda *a: (actor, {}))
+    monkeypatch.setattr(harvest, "BlindRanker", lambda path: path)
+    monkeypatch.setattr(harvest, "cool", lambda: pytest.fail("CPU acquired GPU cooling"))
+    model, ranker = tmp_path / "model", tmp_path / "ranker"
+    model.write_bytes(b"fixture")
+    ranker.write_bytes(b"ranker")
+    monkeypatch.setattr(harvest, "MODEL", model)
+    old = tmp_path / "overnight_coverage.jsonl.gz"
+    old.write_bytes(b"historical data must remain unchanged")
+    (tmp_path / "pause_labeling").touch()
+    calls = []
+
+    def record(todo, db, group, model, ranker, slots, device):
+        assert device == "cpu" and model.eval_fp32
+        calls.extend(todo)
+        with db:
+            for d, s in todo:
+                outcome = dict(terminated=True, truncated=False, won=True, ante=9)
+                root = dict(
+                    deck=d,
+                    seed=s,
+                    ante=1,
+                    family="shop",
+                    action=6,
+                    picks=[],
+                    fingerprint=[s, 1],
+                    script=f"seed G{s} deck {d} stake 8",
+                    opportunities=["BUY"],
+                    outcome=outcome,
+                )
+                ep = dict(deck=d, seed=s, final_script=root["script"], outcome=outcome, roots=[root])
+                db.execute("INSERT INTO games VALUES(?,?,?,?)", (group, d, s, zlib.compress(json.dumps(ep).encode())))
+
+    monkeypatch.setattr(harvest, "record_shard", record)
+    wheel = next(Path(harvest.antezero_sim.__file__).parent.glob("*.so"))
+    native = harvest.sha(wheel)
+    args = [
+        "harvest",
+        "--games",
+        "15",
+        "--seed-base",
+        str(evaluate.CLEAN_HARVEST_SEED),
+        "--shard",
+        "15",
+        "--ranker",
+        str(ranker),
+        "--device",
+        "cpu",
+        "--clean-native-sha",
+        native,
+    ]
+    monkeypatch.setattr(sys, "argv", args)
+    harvest.main()
+    assert len(calls) == 15
+    prefix = f"clean_coverage_{native[:16]}"
+    manifest = json.loads((tmp_path / f"{prefix}.manifest.json").read_text())
+    assert manifest["source_groups"] == 15 and len(manifest["deck_games"]) == 15
+    assert manifest["source_sha"] == harvest.sha(tmp_path / f"{prefix}.jsonl.gz")
+    with sqlite3.connect(tmp_path / f"{prefix}.sqlite3") as db:
+        assert db.execute("select count(*) from games").fetchone()[0] == 15
+        assert json.loads(db.execute("select metadata from clean_generation").fetchone()[0]) == manifest["meta"]
+    harvest.main()
+    assert len(calls) == 15 and old.read_bytes() == b"historical data must remain unchanged"
+    args[args.index("--shard") + 1] = "30"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        harvest.main()

@@ -121,7 +121,7 @@ def clean_seed_guard(seeds, own_panel=None, own_harvest=None):
         if own_harvest is not None and path == own_harvest.with_suffix("").with_suffix(".sqlite3"):
             continue
         with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
-            for (raw,) in db.execute("select distinct run from games"):
+            for (raw,) in db.execute("select metadata from clean_generation"):
                 m = json.loads(raw)
                 prior.update(range(m["base"], m["base"] + m["games"]))
     seeds = set(map(int, seeds))
