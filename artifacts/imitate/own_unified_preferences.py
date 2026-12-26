@@ -1,0 +1,643 @@
+"""Unified own-policy terminal-preference distillation (research only).
+
+The exact current native actor is replayed for every root; no cached old model
+features enter training. Terminal wins, not blind clears/score, distinguish
+good and bad choices. Legacy reports without exact provenance are audit or
+candidate nomination only. Test split is untouched until validation selects an
+epoch; source RNG seed (including different decks) is held out as a unit.
+"""
+
+from __future__ import annotations
+
+import argparse
+import collections
+import gzip
+import hashlib
+import itertools
+import json
+import math
+import sqlite3
+from pathlib import Path
+
+import antezero_sim as sim
+import numpy as np
+import torch
+from antezero_agent.env import ACTIONS
+from computed import load_policy
+from imitate import cool, gpu
+from label_journal import JOURNAL, encode, sha
+from own_action_teacher import allowed
+from own_terminal_teacher import BASE, MODEL, Native
+from selfplay_own import add_win_head
+from train_blind_preferences import canonical, logps, macro
+
+STEMS = (
+    "own_blind_teacher",
+    "own_blind_teacher_extended",
+    "own_blind_teacher_weak",
+    "black_opening_teacher",
+    "consumable_terminal_teacher",
+    "coverage_teacher",
+    "strategic_racing",
+    "strategic_shop_diverse",
+    "mechanic_terminal_teacher",
+    "skip_terminal_teacher",
+    "strategic_pairs",
+    "strategic_value_teacher",
+    "early_strategic_teacher",
+    "own_action_teacher",
+    "rescue_disagreement",
+)
+
+
+def arm(x):
+    return macro(x, ()) if isinstance(x, int) else macro(*x)
+
+
+def seed_group(root):
+    # The canonical game seed in the recorded script groups identical RNG
+    # lineages across decks and across different harvests.
+    head = next(s for s in root["script"].splitlines() if s.strip())
+    words = head.split()
+    if words[0] != "seed" or len(words) < 2:
+        raise ValueError("invalid native seed header")
+    return words[1]
+
+
+def split(root):
+    k = (
+        int.from_bytes(
+            hashlib.blake2b(("own-preference-v1:" + seed_group(root)).encode(), digest_size=8).digest(), "little"
+        )
+        % 20
+    )
+    return "train" if k < 14 else "val" if k < 17 else "test"
+
+
+def paired(x, y):
+    if len(x) != len(y) or len(x) < 8 or any(z is None for z in [*x, *y]):
+        return None
+    if not all(
+        isinstance(z, list) and len(z) >= 2 and type(z[0]) is bool and type(z[1]) is int and 1 <= z[1] <= 9
+        for z in [*x, *y]
+    ):
+        return None
+    gains = sum(b[0] and not a[0] for a, b in zip(x, y, strict=True))
+    harms = sum(a[0] and not b[0] for a, b in zip(x, y, strict=True))
+    n = len(x)
+    discordant = gains + harms
+    # Confidence from exact symmetric sign test on discordant pairs, weighted
+    # by effect size on ALL paired worlds. No promotion for 1 lucky result.
+    p = (
+        sum(math.comb(discordant, k) for k in range(max(gains, harms), discordant + 1)) / 2**discordant
+        if discordant
+        else 1.0
+    )
+    weight = abs(gains - harms) / n * max(0.0, 1 - 2 * p)
+    return gains, harms, n, weight
+
+
+def terminal(stem, r):
+    # A blind-clear result has an identical boolean first column to a full
+    # win! Never infer its meaning just from the row shape.
+    if stem.startswith(("own_blind_teacher", "own_boss_teacher", "discard_curriculum")):
+        return r.get("actions"), r.get("terminal"), r.get("terminal_seeds")
+    return r.get("confirmation_actions", r.get("actions")), r.get("confirmation"), r.get("confirmation_seeds")
+
+
+def journal_prefix(stem, report):
+    if stem.startswith("own_blind_teacher"):
+        return f"blind-{report.get('args', {}).get('seed')}-terminal"
+    return {
+        "coverage_teacher": "coverage-confirm",
+        "strategic_racing": "strategic-racing-confirm",
+        "black_opening_teacher": "black_opening_teacher-confirmation",
+        "skip_terminal_teacher": "skip_terminal_teacher-confirmation",
+        "consumable_terminal_teacher": "consumable_terminal_teacher-confirm",
+        "mechanic_terminal_teacher": "mechanic_terminal_teacher-confirm",
+        "strategic_shop_diverse": "strategic_shop_diverse-confirm",
+    }.get(stem, stem + "-confirm")
+
+
+class Provenance:
+    def __init__(self, model, native, ranker, qualified=()):
+        self.model, self.native, self.ranker = model, native, ranker
+        self.qualified = {native, *qualified}
+        self.db = sqlite3.connect(f"file:{JOURNAL}?mode=ro", uri=True) if JOURNAL.is_file() else None
+        self.runs = (
+            []
+            if self.db is None
+            else [(n, json.loads(m)) for n, m in self.db.execute("select name,metadata from runs")]
+        )
+        self.cache = {}
+
+    def label(self, stem, report, r, actions, values, seeds):
+        prefix = journal_prefix(stem, report) + ":"
+        # Current writer's config is useful metadata, but the definitive
+        # provenance is the durable journal row matching these actual outcomes.
+        if not seeds or len(set(seeds)) != len(seeds) or any(len(ys) != len(seeds) for ys in values):
+            return "unverified"
+        idx = r.get("root_index")
+        if idx is None:
+            # worlds(i, stage, n) encodes i*100 in the low 8 digits.
+            ix = {int(s) % 100_000_000 // 100 for s in seeds}
+            idx = next(iter(ix)) if len(ix) == 1 else None
+        if idx is None:
+            return "unverified"
+        for name, meta in self.runs:
+            if not name.startswith(prefix):
+                continue
+            if name not in self.cache:
+                self.cache[name] = {
+                    k: json.loads(v) for k, v in self.db.execute("select task,value from results where name=?", (name,))
+                }
+            bank = self.cache[name]
+            same = all(
+                encode((idx, a, s)) in bank and bank[encode((idx, a, s))] == v
+                for a, ys in zip(actions, values, strict=True)
+                for s, v in zip(seeds, ys, strict=True)
+            )
+            if same:
+                if (
+                    meta.get("model") != self.model
+                    or meta.get("ranker") != self.ranker
+                    or meta.get("native") not in self.qualified
+                ):
+                    return "different_model_native_or_ranker"
+                mode = "cpu-fp32" if "cpu" in str(meta.get("version", "")) else "gpu"
+                return f"verified:{mode}:{meta.get('native')}"
+        return "unverified"
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+
+
+def load(stems, proof, audit):
+    roots = []
+    indices = {}
+    pref = []
+    tie = []
+    seen = set()
+    status = collections.Counter()
+    source_hashes = {}
+
+    def add(root):
+        key = (seed_group(root), root["script"], tuple(root["fingerprint"]))
+        if key not in indices:
+            indices[key] = len(roots)
+            roots.append(root)
+        return indices[key]
+
+    for stem in stems:
+        path = BASE / (stem + ".json")
+        if not path.is_file():
+            status[stem, "pending"] += 1
+            continue
+        report_bytes = path.read_bytes()
+        source_hashes[stem] = hashlib.sha256(report_bytes).hexdigest()
+        report = json.loads(report_bytes)
+        for r in report.get("roots", []):
+            root = r.get("root", {})
+            if not all(k in root for k in ("script", "fingerprint", "deck", "seed")):
+                status[stem, "no_native_root"] += 1
+                continue
+            actions, vals, seeds = terminal(stem, r)
+            if actions is None or vals is None or len(actions) != len(vals):
+                status[stem, "no_terminal_evidence"] += 1
+                continue
+            if seeds is not None and (len(set(seeds)) != len(seeds) or set(seeds) & set(r.get("seeds", []))):
+                status[stem, "nonindependent_seed_panel"] += 1
+                continue
+            if not any(paired(x, y) is not None for x, y in itertools.combinations(vals, 2)):
+                status[stem, "incomplete_or_nonterminal"] += 1
+                continue
+            tag = proof.label(stem, report, r, actions, vals, seeds)
+            status[stem, tag] += 1
+            if not audit and not tag.startswith("verified:"):
+                continue
+            i = add(root)
+            for a, b in itertools.combinations(range(len(actions)), 2):
+                x, y = arm(actions[a]), arm(actions[b])
+                if canonical(x) == canonical(y):
+                    continue
+                stat = paired(vals[a], vals[b])
+                if stat is None:
+                    continue
+                g, h, n, w = stat
+                # A report copied under another stem cannot double count an
+                # identical root, exact actions and future panel.
+                key = (i, tuple(sorted((x, y))), tuple(seeds or (stem,)))
+                if key in seen:
+                    continue
+                seen.add(key)
+                if w > 0:
+                    lo, hi = (x, y) if g > h else (y, x)
+                    pref.append((i, lo, hi, w, stem, tag, g, h, n))
+                else:
+                    tie.append((i, x, y, stem, tag))
+    # Own successful and strategic actions retain incumbent behaviour. No
+    # external imitation banks; group selection uses entire source game.
+    controls = []
+    groups = set()
+    for name in ("own_risk_harvest_extended.jsonl.gz", "own_risk_harvest.jsonl.gz", "own_harvest_69000.jsonl.gz"):
+        path = BASE / name
+        if not path.is_file():
+            continue
+        with gzip.open(path, "rt") as f:
+            for line in f:
+                e = json.loads(line)
+                if not e["outcome"]["terminated"] or not e["outcome"]["won"]:
+                    continue
+                for r in e["roots"]:
+                    if not all(k in r for k in ("script", "fingerprint", "deck", "seed", "action", "picks")):
+                        continue
+                    group = seed_group(r)
+                    if group in groups:
+                        continue
+                    groups.add(group)
+                    controls.append((add(r), macro(r["action"], r["picks"])))
+                    break
+                if len(groups) >= 300:
+                    break
+        if len(groups) >= 300:
+            break
+    return roots, pref, tie, controls, {"|".join(k): v for k, v in status.items()}, source_hashes
+
+
+def validate(native, model, roots, pref, ties, controls):
+    arms = collections.defaultdict(set)
+    for i, a, b, *_ in [*pref, *ties]:
+        arms[i].update((a, b))
+    for i, a in controls:
+        arms[i].add(a)
+    data = {}
+    valid = set()
+    vmap = model.sel_vmap.cpu().numpy()
+    for start in range(0, len(roots), native.n):
+        ids = [i for i in range(start, min(start + native.n, len(roots))) if native.ids[i] >= 0 and arms[i]]
+        if not ids:
+            continue
+        active = native.reset([(i, 0) for i in ids], False)
+        on, b, c = native.input_rows(active)
+        fingerprints = native.verify(on, ids)
+        actor_obs = np.concatenate(b[:2], 1)
+        for j, i in enumerate(ids):
+            if not fingerprints[j]:
+                continue
+            data[i] = [actor_obs[j].copy(), *[z[j].copy() for z in b[2:]], *[z[j].copy() for z in c]]
+            native.public_computed[i] = tuple(z[j].copy() for z in c)
+    work = [(i, a) for i in sorted(data) for a in sorted(arms[i]) if 0 <= a[0] < len(ACTIONS)]
+    for start in range(0, len(work), native.n):
+        batch = work[start : start + native.n]
+        active = native.reset([(i, 93_200_000_000 + i) for i, _ in batch], True)
+        on, b, c = native.input_rows(active)
+        ok = native.verify(on, [i for i, _ in batch])
+        act = np.full(native.n, -1, np.int32)
+        picks = np.full((native.n, 5), -1, np.int32)
+        for j, (i, a) in enumerate(batch):
+            if (
+                not ok[j]
+                or not allowed(*a, b[2][j], b[3][j], vmap)
+                or not all(np.array_equal(z[j], ref) for z, ref in zip(c, native.public_computed[i], strict=True))
+            ):
+                active[j] = 0
+                continue
+            act[j] = a[0]
+            picks[j, : len(a[1])] = a[1]
+        info = native.core.step_active(act, picks, active, *native.buf)
+        valid.update(batch[j] for j in np.flatnonzero(active & ~info["illegal"]))
+    pp = [r for r in pref if (r[0], r[1]) in valid and (r[0], r[2]) in valid]
+    tt = [r for r in ties if (r[0], r[1]) in valid and (r[0], r[2]) in valid]
+    cc = [r for r in controls if r in valid]
+    used = sorted({r[0] for r in pp + tt + cc})
+    if not used:
+        raise RuntimeError("no replay-verified own terminal labels or controls")
+    remap = {i: j for j, i in enumerate(used)}
+    arrays = [np.stack([data[i][k] for i in used]) for k in range(len(data[used[0]]))]
+
+    def rem(rows):
+        return [(remap[r[0]], *r[1:]) for r in rows]
+
+    print(
+        json.dumps(
+            {"candidate_macros": len(work), "native_valid_macros": len(valid), "rejected": len(work) - len(valid)}
+        ),
+        flush=True,
+    )
+    return [roots[i] for i in used], arrays, rem(pp), rem(tt), rem(cc)
+
+
+def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
+    # One independently sampled source-game pair per epoch: prevent
+    # high-volume families/variants from drowning rare mechanics.
+    cohort = [split(r) for r in roots]
+    rng = np.random.default_rng(42)
+
+    def ix(rows, part):
+        return np.array([j for j, r in enumerate(rows) if cohort[r[0]] == part], int)
+
+    def lp(rows, j, col):
+        return logps(model, device, data, np.asarray([rows[k][0] for k in j]), [rows[k][col] for k in j])
+
+    def diff(rows, j):
+        return lp(rows, j, 2) - lp(rows, j, 1)
+
+    def reference(rows, f):
+        with torch.no_grad():
+            return (
+                torch.cat([f(rows, np.arange(k, min(k + 64, len(rows)))) for k in range(0, len(rows), 64)])
+                if rows
+                else torch.empty(0, device=device)
+            )
+
+    rp = reference(pref, diff)
+    rt = reference(ties, diff)
+    rc = reference(controls, lambda r, j: lp(r, j, 1))
+    bygroup = collections.defaultdict(list)
+    for j in ix(pref, "train"):
+        bygroup[seed_group(roots[pref[j][0]])].append(j)
+    if not bygroup or any(not len(ix(pref, p)) for p in ("val", "test")):
+        raise RuntimeError("not enough separate seed groups with preferences for train/val/test")
+    ctl = ix(controls, "train")
+    neutral = ix(ties, "train")
+    if len(ctl) < 8 or any(len(ix(controls, p)) < 3 for p in ("val", "test")):
+        raise RuntimeError("need independent own-winner retention controls in all three splits")
+    families = collections.Counter(pref[j][4] for j in ix(pref, "train"))
+    median = np.median(list(families.values()))
+    weights = np.array([r[3] * min(2.0, float(np.sqrt(median / max(1, families[r[4]])))) for r in pref])
+    heads = (
+        "glob_head.",
+        "verb_head.",
+        "jmove_gate.",
+        "sel_q.",
+        "sel_k.",
+        "sel_cond.",
+        "sel_verb.",
+        "sel_stop",
+        "sel_he",
+        "hand_emb.",
+        "computed.pick.",
+    )
+    for name, q in model.named_parameters():
+        q.requires_grad_(name.startswith(heads))
+    opt = torch.optim.AdamW([q for q in model.parameters() if q.requires_grad], lr=args.lr, weight_decay=0.01)
+
+    def metrics(part):
+        pp = ix(pref, part)
+        cc = ix(controls, part)
+        tt = ix(ties, part)
+        with torch.no_grad():
+            margin = diff(pref, pp)
+            ds = margin - rp[pp]
+            retention = lp(controls, cc, 1) - rc[cc] if len(cc) else torch.zeros(1, device=device)
+            td = diff(ties, tt) - rt[tt] if len(tt) else torch.zeros(1, device=device)
+        strata = {}
+        for source in sorted({(pref[j][4], pref[j][5]) for j in pp}):
+            keep = torch.tensor([(pref[j][4], pref[j][5]) == source for j in pp], device=device, dtype=torch.bool)
+            strata["|".join(source)] = {
+                "pairs": int(keep.sum()),
+                "mean_shift": float(ds[keep].mean()),
+                "accuracy": float((margin[keep] > 0).float().mean()),
+                "baseline_accuracy": float((rp[pp][keep] > 0).float().mean()),
+                "logistic_loss_change": float(
+                    (torch.nn.functional.softplus(-margin[keep]) - torch.nn.functional.softplus(-rp[pp][keep])).mean()
+                ),
+            }
+        return {
+            "pairs": len(pp),
+            "mean_shift": float(ds.mean()),
+            "preference_accuracy": float((margin > 0).float().mean()),
+            "baseline_preference_accuracy": float((rp[pp] > 0).float().mean()),
+            "logistic_loss": float(torch.nn.functional.softplus(-margin).mean()),
+            "strata": strata,
+            "positive": float((ds > 0).float().mean()),
+            "retention_rms": float(retention.square().mean().sqrt()),
+            "tie_rms": float(td.square().mean().sqrt()),
+        }
+
+    base_val = metrics("val")
+    best = None
+    for epoch in range(args.epochs):
+        chosen = np.array([rng.choice(v, p=weights[v] / weights[v].sum()) for v in bygroup.values()])
+        for q in np.array_split(rng.permutation(chosen), max(1, (len(chosen) + 15) // 16)):
+            c = rng.choice(ctl, size=min(32, len(ctl)), replace=False)
+            t = rng.choice(neutral, size=min(16, len(neutral)), replace=False) if len(neutral) else []
+            la, lb = lp(pref, q, 1), lp(pref, q, 2)
+            delta = lb - la - rp[q]
+            w = torch.tensor(weights[q], device=device, dtype=torch.float32)
+            loss = (torch.nn.functional.softplus(-delta) * w).sum() / w.sum() - 0.02 * (w * lb).sum() / w.sum()
+            loss += 0.5 * (lp(controls, c, 1) - rc[c]).square().mean()
+            if len(t):
+                loss += 0.25 * (diff(ties, t) - rt[t]).square().mean()
+            opt.zero_grad()
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
+            opt.step()
+        val = metrics("val")
+        macro_change = np.mean([v["logistic_loss_change"] for v in val["strata"].values()])
+        quality = -macro_change - 0.8 * val["retention_rms"] - 0.4 * val["tie_rms"]
+        print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
+        if best is None or quality > best[0]:
+            best = (
+                quality,
+                {
+                    k: v.detach().cpu().clone()
+                    for k, v in model.state_dict().items()
+                    if not k.startswith("terminal_win.")
+                },
+                epoch + 1,
+                val,
+            )
+    # Test was never inspected during epoch selection.
+    current = model.state_dict()
+    for k, v in best[1].items():
+        current[k] = v.to(device)
+    model.load_state_dict(current)
+    test = metrics("test")
+    if not save:
+        print(
+            json.dumps(
+                {
+                    "cpu_training_smoke": True,
+                    "epoch": best[2],
+                    "validation": best[3],
+                    "test": test,
+                    "checkpoint_written": False,
+                }
+            ),
+            flush=True,
+        )
+        return
+    ck = torch.load(args.start, map_location="cpu", weights_only=True)
+    ck["model"] = best[1]
+    ck["distill"] = {
+        **metadata,
+        "epoch": best[2],
+        "baseline_validation": base_val,
+        "validation": best[3],
+        "test": test,
+        "not_promoted": True,
+        "requires_independent_fresh_gold_eval": True,
+    }
+    tmp = args.out.with_suffix(".tmp")
+    torch.save(ck, tmp)
+    tmp.replace(args.out)
+    print(json.dumps(ck["distill"]), flush=True)
+
+
+def selftest():
+    win, lose = [True, 9], [False, 3]
+    assert paired([lose] * 8, [win] * 8)[:3] == (8, 0, 8)
+    assert paired([win] * 8, [lose] * 8)[:3] == (0, 8, 8)
+    assert paired([lose] * 8, [lose] * 8)[3] == 0
+    assert paired([lose] * 7 + [None], [win] * 8) is None
+    assert paired([[True, 1.0, 2.0]] * 8, [win] * 8) is None
+    blind = {"actions": [1, 2], "confirmation": [[win] * 8, [lose] * 8]}
+    assert terminal("own_blind_teacher_weak", blind)[1] is None
+    assert split({"script": "seed ABC deck b_red stake 8"}) == split({"script": "seed ABC deck b_black stake 8"})
+    proof = Provenance.__new__(Provenance)
+    proof.model, proof.native, proof.ranker = "m", "n", "r"
+    proof.qualified = {"n"}
+    proof.db = None
+    prefix = "consumable_terminal_teacher-confirm:test"
+    proof.runs = [(prefix, {"model": "m", "native": "n", "ranker": "r", "version": "1:cpu-fp32"})]
+    seeds = list(range(100, 108))
+    actions = [[71, []], [61, []]]
+    vals = [[win] * 8, [lose] * 8]
+    proof.cache = {
+        prefix: {
+            encode((1, a, w)): v for a, ys in zip(actions, vals, strict=True) for w, v in zip(seeds, ys, strict=True)
+        }
+    }
+    assert (
+        proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals, seeds)
+        == "verified:cpu-fp32:n"
+    )
+    assert (
+        proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals[::-1], seeds) == "unverified"
+    )
+    proof.runs[0][1]["native"] = "other"
+    assert (
+        proof.label("consumable_terminal_teacher", {}, dict(root_index=1), actions, vals, seeds)
+        == "different_model_native_or_ranker"
+    )
+    print("terminal evidence, paired signs, grouped split and strict journal provenance regression passed", flush=True)
+
+
+def main():
+    selftest()
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--sources", nargs="+", default=STEMS)
+    p.add_argument("--start", type=Path, default=MODEL)
+    p.add_argument("--out", type=Path, default=BASE / "own_unified_preferences.pt")
+    p.add_argument("--slots", type=int, default=64)
+    p.add_argument("--epochs", type=int, default=8)
+    p.add_argument("--lr", type=float, default=7e-5)
+    p.add_argument("--run", action="store_true", help="train; default CPU audit only")
+    p.add_argument(
+        "--smoke-train",
+        action="store_true",
+        help="Run one tiny CPU optimizer/selection smoke; never save or promote weights",
+    )
+    p.add_argument(
+        "--qualified-native",
+        nargs="*",
+        default=(),
+        help="Additional native SHA-256 values explicitly qualified for matching action/obs/environment contracts; default exact wheel only",
+    )
+    args = p.parse_args()
+    if args.run and args.smoke_train:
+        raise ValueError("choose training or CPU smoke, not both")
+    torch.set_num_threads(2)
+    torch.manual_seed(42)
+    wheel = next(Path(sim.__file__).parent.glob("*.so"))
+    metadata = {
+        "model": sha(args.start),
+        "native": sha(wheel),
+        "actions": hashlib.sha256(encode(ACTIONS).encode()).hexdigest(),
+    }
+    if any(len(x) != 64 or any(c not in "0123456789abcdef" for c in x) for x in args.qualified_native):
+        raise ValueError("qualified native values must be full SHA-256 hashes")
+    metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
+    metadata["qualified_native"] = list(args.qualified_native)
+    metadata["audit_only"] = not args.run
+    proof = Provenance(metadata["model"], metadata["native"], metadata["ranker"], args.qualified_native)
+    try:
+        roots, pref, ties, controls, status, source_hashes = load(args.sources, proof, not args.run)
+    finally:
+        proof.close()
+    if not roots:
+        raise RuntimeError("no own labels/controls")
+    native = Native(roots, args.slots)
+    try:
+        model, _ = load_policy(str(args.start), native.env.groups, "cpu")
+        model = add_win_head(model, str(args.start)).eval()
+        roots, data, pref, ties, controls = validate(native, model, roots, pref, ties, controls)
+    finally:
+        native.close()
+    counts = collections.Counter((split(roots[r[0]]), r[4], r[5]) for r in pref)
+    metadata.update(
+        preferences=len(pref),
+        controls=len(controls),
+        retained_ties=len(ties),
+        by_source={"|".join(k): v for k, v in counts.items()},
+        qualification=status,
+        report_sha256=source_hashes,
+        input_shapes=[list(x.shape[1:]) for x in data],
+        verified_preferences=sum(r[5].startswith("verified:") for r in pref),
+        reversed_preferences=sum(r[7] > r[6] for r in pref),
+        source_groups={p: len({seed_group(r) for r in roots if split(r) == p}) for p in ("train", "val", "test")},
+    )
+    print(json.dumps(metadata), flush=True)
+    if not args.run and pref:
+        # Real own-data CPU forward/backward smoke without updating or saving.
+        sample = pref[: min(4, len(pref))]
+        ids = np.asarray([r[0] for r in sample])
+        la = logps(model, torch.device("cpu"), data, ids, [r[1] for r in sample])
+        lb = logps(model, torch.device("cpu"), data, ids, [r[2] for r in sample])
+        loss = torch.nn.functional.softplus(la - lb).mean()
+        loss.backward()
+        grads = [q.grad for q in model.parameters() if q.grad is not None]
+        assert torch.isfinite(loss) and grads and all(torch.isfinite(g).all() for g in grads)
+        model.zero_grad()
+        print(
+            json.dumps(
+                dict(
+                    cpu_preference_smoke=len(sample),
+                    loss=float(loss.detach()),
+                    finite_grad_tensors=len(grads),
+                    checkpoint_written=False,
+                )
+            ),
+            flush=True,
+        )
+    if args.smoke_train:
+
+        def limited(rows, n):
+            return [r for part in ("train", "val", "test") for r in [x for x in rows if split(roots[x[0]]) == part][:n]]
+
+        args.epochs = 1
+        train(
+            model,
+            data,
+            roots,
+            limited(pref, 4),
+            limited(ties, 3),
+            limited(controls, 8),
+            args,
+            metadata,
+            torch.device("cpu"),
+            save=False,
+        )
+    if args.run:
+        if not pref:
+            raise RuntimeError("no exact-provenance terminal preferences; audit-only old labels are nominations")
+        cool()
+        with gpu():
+            device = torch.device("cuda")
+            train(model.to(device), data, roots, pref, ties, controls, args, metadata, device)
+
+
+if __name__ == "__main__":
+    main()
