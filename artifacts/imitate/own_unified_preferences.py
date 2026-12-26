@@ -40,6 +40,7 @@ STEMS = (
     "nebula_shop_teacher",
     "boss_reroll_teacher",
     "sticker_economy_teacher",
+    "seal_terminal_teacher",
     "consumable_terminal_teacher",
     "coverage_teacher",
     "strategic_racing",
