@@ -1,0 +1,173 @@
+diff --git a/sim/src/balatro/bal_env.rs b/sim/src/balatro/bal_env.rs
+index 417e3fa..01e583a 100644
+--- a/sim/src/balatro/bal_env.rs
++++ b/sim/src/balatro/bal_env.rs
+@@ -3,7 +3,7 @@
+ use std::sync::Arc;
+ 
+ use super::action_ids::{
+-	ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_JOKERS, ACT_REROLL_BOSS, ACT_SELECT_BLIND, ACT_SKIP_BLIND,
++	ACT_CASH_OUT, ACT_PLAY, ACT_REORDER_JOKERS,
+ 	MAX_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK, SEL_VERB_USE_CONS,
+ 	decode_non_select_action, hand_verb_target, sel_verb_index, simple_action, verb_card,
+ };
+@@ -321,14 +321,11 @@ impl BalEnv {
+ 				return;
+ 			}
+ 			let m = self.legality().live_mask();
++			// Blind selection is automatic only when it is the sole legal
++			// action. Selling can fund a boss reroll; pre-blind consumables,
++			// sales and Joker order can also change the next blind's effects.
+ 			let next_act = if self.g.flow.state == State::RoundEval && m[ACT_CASH_OUT] != 0 {
+ 				Some(Action::CashOut)
+-			} else if self.g.flow.state == State::BlindSelect
+-				&& m[ACT_SELECT_BLIND] != 0
+-				&& m[ACT_SKIP_BLIND] == 0
+-				&& m[ACT_REROLL_BOSS] == 0
+-			{
+-				Some(Action::SelectBlind)
+ 			} else {
+ 				let mut only = None;
+ 				let mut n = 0usize;
+diff --git a/sim/src/balatro/hand_eval.rs b/sim/src/balatro/hand_eval.rs
+index 1e7f36e..202d6ab 100644
+--- a/sim/src/balatro/hand_eval.rs
++++ b/sim/src/balatro/hand_eval.rs
+@@ -5,7 +5,7 @@ use std::ops::Range;
+ use std::sync::OnceLock;
+ 
+ use crate::card::{CardMask, HandSort, SuitTest};
+-use crate::data::{BlindKind, HandType, Joker, Suit};
++use crate::data::{HandType, Joker, Suit};
+ use crate::game::{Areas, Game, State};
+ use crate::num;
+ 
+@@ -370,11 +370,9 @@ pub(super) fn core_ctx(g: &Game, hide: bool) -> Option<CoreCtx> {
+ 			}
+ 		}
+ 	}
+-	let lo = if g.blind.active(BlindKind::Psychic) {
+-		5usize
+-	} else {
+-		1usize
+-	};
++	// Psychic debuffs short plays, but they are legal and not dominated:
++	// e.g. Matador pays on a debuffed hand and a short play preserves cards.
++	let lo = 1usize;
+ 	let hi = 5usize;
+ 	let forced_cnt = num::index(x.forced.count_ones());
+ 	if lo.max(forced_cnt).max(1) <= hi.min(x.nh).min(5) {
+diff --git a/sim/tests/core_env.rs b/sim/tests/core_env.rs
+index 0dcfa59..504d319 100644
+--- a/sim/tests/core_env.rs
++++ b/sim/tests/core_env.rs
+@@ -6,11 +6,11 @@ use std::mem;
+ use std::sync::Arc;
+ 
+ use sim::balatro::{
+-	ACT_DISCARD, ACT_PLAY, ACT_PLAY_HAND, ACT_SELECT_BLIND, BalConfig, BalEnv, HCTX_FORCED, HS_CTX,
++	ACT_DISCARD, ACT_PLAY, ACT_PLAY_HAND, ACT_REROLL_BOSS, ACT_SELL_JOKER, ACT_SELECT_BLIND, BalConfig, BalEnv, HCTX_FORCED, HS_CTX,
+ 	N_ACTIONS, N_SEL_VERBS, OBS_GROUPS, OBS_SIZE, SEL_F, SPEC_WIDTH, SelSpec, StartPoint,
+ 	deck_metrics, sel_verb_index,
+ };
+-use sim::data::{Back, BlindKind, Enhancement, HandType, Joker, Rank, Seal, Suit};
++use sim::data::{Back, BlindKind, Enhancement, HandType, Joker, Rank, Seal, Suit, TagKind, Voucher};
+ use sim::hand_eval::{self, EvalFlags};
+ use sim::inject::Inject;
+ use sim::rng::Xorshift;
+@@ -597,3 +597,95 @@ fn options_that_break_the_episode_or_its_rewards_are_refused() {
+ 		);
+ 	}
+ }
++
++
++#[test]
++fn preboss_sale_can_fund_directors_cut_before_selecting() {
++	let mut g = Game::new_run("SELLBOSS", Back::Red, Stake::White);
++	g.blind_select.skip_tags.small = Some(TagKind::Economy);
++	g.blind_select.skip_tags.big = Some(TagKind::Economy);
++	g.step(Action::SkipBlind).unwrap();
++	g.step(Action::SkipBlind).unwrap();
++	g.inject(Inject::Voucher(Voucher::DirectorsCut));
++	g.inject(Inject::joker(Joker::Joker));
++	g.run.dollars = 9.0;
++	assert!(g.check(Action::RerollBoss).is_err());
++	assert!(g.check(Action::SellJoker(0)).is_ok());
++	let mut env = env_at(g, BalConfig::default());
++	let m = see(&mut env).mask;
++	assert_eq!((m[ACT_SELECT_BLIND], m[ACT_SELL_JOKER], m[ACT_REROLL_BOSS]), (1, 1, 0));
++	assert!(!env.step_select(num::id(ACT_SELL_JOKER), &[]).illegal);
++	assert_eq!(see(&mut env).mask[ACT_REROLL_BOSS], 1);
++	assert!(!env.step_select(num::id(ACT_REROLL_BOSS), &[]).illegal);
++	assert!(env.game().blind_select.boss_rerolled);
++}
++
++#[test]
++fn psychic_short_play_matador_and_midround_luchador_remain_legal() {
++	let mut g = first_round("PSYCHICSALE");
++	g.inject(Inject::joker(Joker::Matador));
++	g.inject(Inject::joker(Joker::Luchador));
++	g.blind.kind = Some(BlindKind::Psychic);
++	g.blind.chips = 1_000_000.0;
++	let cash = g.run.dollars;
++	let mut env = env_at(g, BalConfig::default());
++	assert_eq!(see(&mut env).mask[ACT_PLAY], 1);
++	assert_eq!(see(&mut env).hctx[28], 1);
++	assert!(!env.step_select(num::id(ACT_PLAY), &[0]).illegal);
++	assert_eq!(env.game().run.dollars, cash + 8.0);
++	assert_eq!(env.game().round.chips, 0.0);
++	assert_eq!(see(&mut env).mask[ACT_SELL_JOKER + 1], 1);
++	assert!(!env.step_select(num::id(ACT_SELL_JOKER + 1), &[]).illegal);
++	assert!(env.game().blind.disabled);
++	assert!(!env.step_select(num::id(ACT_PLAY), &[0]).illegal);
++	assert!(env.game().round.chips > 0.0);
++}
++
++#[test]
++fn voucher_rollback_keeps_boss_and_changes_only_ante_budget() {
++	let mut g = Game::new_run("ROLLBACK", Back::Red, Stake::White);
++	g.run.ante = 4;
++	let boss = g.blind_select.boss;
++	let hands = g.round.base_hands;
++	let discards = g.round.base_discards;
++	g.inject(Inject::Voucher(Voucher::Hieroglyph));
++	assert_eq!((g.run.ante, g.round.base_hands, g.round.base_discards), (3, hands - 1.0, discards));
++	g.inject(Inject::Voucher(Voucher::Petroglyph));
++	assert_eq!((g.run.ante, g.round.base_hands, g.round.base_discards), (2, hands - 1.0, discards - 1.0));
++	assert_eq!(g.blind_select.boss, boss);
++}
++
++#[test]
++fn double_investment_tag_pays_twice_after_boss() {
++	let mut g = Game::new_run("DOUBLETAG", Back::Red, Stake::White);
++	g.blind_select.skip_tags.small = Some(TagKind::Double);
++	g.blind_select.skip_tags.big = Some(TagKind::Investment);
++	g.step(Action::SkipBlind).unwrap();
++	g.step(Action::SkipBlind).unwrap();
++	assert_eq!(g.tags.held.iter().filter(|t| t.kind == TagKind::Investment && !t.triggered).count(), 2);
++	g.step(Action::SelectBlind).unwrap();
++	g.run.dollars = 0.0;
++	g.round.chips = g.blind.chips;
++	g.step(Action::Play(sim::CardMask::first(5))).unwrap();
++	assert_eq!(g.round.cash_out, g.blind.dollars + g.round.hands_left + 50.0);
++}
++
++#[test]
++fn green_deck_rent_and_interest_follow_visible_round_budget() {
++	for (back, green) in [(Back::Green, true), (Back::Red, false)] {
++		let mut g = Game::new_run("GREENRENT", back, Stake::Gold);
++		g.inject(Inject::joker(Joker::Joker));
++		g.areas.jokers[0].ability.rental = true;
++		g.step(Action::SelectBlind).unwrap();
++		g.run.dollars = 20.0;
++		g.round.chips = g.blind.chips;
++		g.step(Action::Play(sim::CardMask::first(1))).unwrap();
++		assert_eq!(g.run.dollars, 17.0);
++		let payout = g.blind.dollars + if green {
++			2.0 * g.round.hands_left + g.round.discards_left
++		} else { g.round.hands_left + 3.0 };
++		assert_eq!(g.round.cash_out, payout);
++		g.step(Action::CashOut).unwrap();
++		assert_eq!(g.run.dollars, 17.0 + payout);
++	}
++}
