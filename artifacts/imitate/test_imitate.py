@@ -57,6 +57,22 @@ def draw(m, z):
     return a, pk, logp.index_add(0, r, e)
 
 
+def test_cpu_computed_does_not_mutate_public_fool_feature():
+    from computed import COLS, FOOL, GLOB, PLAYS, ROWS
+
+    comp = [
+        np.zeros((2, GLOB), np.float32),
+        np.zeros((2, ROWS, COLS), np.float32),
+        np.zeros((2, PLAYS), np.int32),
+        np.zeros((2, PLAYS, 2), np.float32),
+    ]
+    comp[0][:, FOOL] = [4, 7]
+    result = on_device(DEV, comp, np.zeros((2, 24), np.int32))
+    assert result["fool"].tolist() == [4, 7]
+    assert result["glob"][:, FOOL].tolist() == [0, 0]
+    assert comp[0][:, FOOL].tolist() == [4, 7]
+
+
 def test_untrained_layers_change_nothing(world):
     m, z = world
     x, c = torch.from_numpy(z[0]), on_device(DEV, z[4:], z[3])

@@ -101,6 +101,8 @@ def on_device(dev, comp, hctx):
         for k, v in zip(("glob", "items", "plays", "values"), comp)
     }
     c["fool"] = c["glob"][:, FOOL].long()
+    if c["glob"].device.type == "cpu":
+        c["glob"] = c["glob"].clone()
     c["glob"][:, FOOL] = 0
     bits = ((np.asarray(hctx)[:, :24] >> 9) & 1) << np.arange(24)
     c["forced"] = torch.from_numpy(bits.sum(1).astype(np.int32)).to(dev)

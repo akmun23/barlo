@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import sqlite3
@@ -86,7 +87,9 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
     """
     if not tasks:
         return {}
-    meta = signature(tasks, native.rows, model_path, ranker_path, method, version)
+    cuda = torch.device(dev).type == "cuda"
+    # Never resume a GPU policy journal with potentially different CPU arithmetic.
+    meta = signature(tasks, native.rows, model_path, ranker_path, method, version if cuda else f"{version}:cpu-fp32")
     j = Journal(JOURNAL, name, meta)
     try:
         result = j.load(tasks)
@@ -96,13 +99,14 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
             while PAUSE.exists():
                 time.sleep(2)
             batch = pending[start : start + native.n]
-            with gpu():
+            with gpu() if cuda else contextlib.nullcontext():
                 model.to(dev).eval()
                 try:
                     values = getattr(native, method)(model, dev, batch, *extra)
                 finally:
                     model.to("cpu")
-                    torch.cuda.empty_cache()
+                    if cuda:
+                        torch.cuda.empty_cache()
             j.write(batch, values)
             result.update(values)
             print(encode(dict(journal=name, completed=len(result), total=len(tasks))), flush=True)

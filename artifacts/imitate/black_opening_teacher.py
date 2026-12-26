@@ -146,6 +146,7 @@ def main():
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     p.add_argument("--shop-worlds", type=int, default=3)
+    p.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     p.add_argument("--run", action="store_true")
     args = p.parse_args()
     args.roots = 240
@@ -164,7 +165,7 @@ def main():
         # stem and independent seed namespaces, rather than duplicate it.
         skip.STEM = STEM
         skip.worlds = lambda i, stage, n: worlds(i, stage + 17, n)
-        skip.label(args, report)
+        skip.label(args, report, args.device)
 
 
 if __name__ == "__main__":

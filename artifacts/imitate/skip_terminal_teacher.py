@@ -181,14 +181,16 @@ def prepare(native):
     return arms
 
 
-def label(args, report):
+def label(args, report, device="cuda"):
     native = Native(report["roots"], args.slots)
     try:
         arms = prepare(native)
         model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
         model.eval()
         native.ranker = BlindRanker(str(RANKER))
-        dev = torch.device("cuda")
+        dev = torch.device(device)
+        if dev.type == "cpu":
+            model.eval_fp32 = True
         stages = (("discovery", 8280, args.discovery), ("confirmation", 8281, args.confirm))
         all_results = {}
         for name, stage, n in stages:
@@ -213,8 +215,14 @@ def label(args, report):
             harms += int(t[1, 1, 3])
             records.append(r)
         out = dict(
-            roots=records, eligible=len(arms), incomplete=incomplete, gains=gains, harms=harms,
-            config=report["config"], source_run=report["source_run"],
+            roots=records,
+            eligible=len(arms),
+            incomplete=incomplete,
+            gains=gains,
+            harms=harms,
+            config=report["config"],
+            source_run=report["source_run"],
+            execution=dev.type,
         )
         atomic_json(BASE / (STEM + ".json"), out)
         print(json.dumps({k: v for k, v in out.items() if k != "roots"}), flush=True)
