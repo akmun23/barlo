@@ -357,6 +357,32 @@ def sync_directory(path):
         os.close(fd)
 
 
+def preference_loss(margin, reference, weight, objective):
+    # The arms are already ordered inferior -> superior by paired terminal
+    # wins. Absolute supervision corrects wrong incumbent rankings rather than
+    # merely moving their odds relative to the reference.
+    if objective == "relative":
+        margin = margin - reference
+    elif objective != "absolute":
+        raise ValueError(f"unknown preference objective: {objective}")
+    return (torch.nn.functional.softplus(-margin) * weight).sum() / weight.sum()
+
+
+def validation_change(val, objective):
+    strata = val["strata"].values()
+    if objective == "relative":
+        return np.mean([v["logistic_loss_change"] for v in strata])
+    if objective != "absolute":
+        raise ValueError(f"unknown preference objective: {objective}")
+    # Shrink sparse source estimates toward the pooled change with 16
+    # independent source-game equivalents. Correlated pairs from one seed
+    # cannot inflate its source support. This fixed prior uses validation only.
+    pooled = val["logistic_loss_change"]
+    return np.mean(
+        [(v["seed_groups"] * v["logistic_loss_change"] + 16 * pooled) / (v["seed_groups"] + 16) for v in strata]
+    )
+
+
 def training_identity(data, roots, pref, ties, controls, args, metadata, device):
     # Hash actual validated arrays (including controls), ordered root identity,
     # legal ordered arms and exact deck/seed-group partition. Counts alone
@@ -376,6 +402,7 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
         "metadata": metadata,
         "epochs": args.epochs,
         "lr": args.lr,
+        "objective": getattr(args, "objective", "relative"),
         "device": str(device),
         "torch": str(torch.__version__),
         "threads": torch.get_num_threads(),
@@ -388,6 +415,7 @@ def training_identity(data, roots, pref, ties, controls, args, metadata, device)
 def train(model, data, roots, pref, ties, controls, args, metadata, device, save=True):
     # One independently sampled source-game pair per epoch: prevent
     # high-volume families/variants from drowning rare mechanics.
+    objective = getattr(args, "objective", "relative")
     cohort = [split(r) for r in roots]
     rng = np.random.default_rng(42)
 
@@ -454,6 +482,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             keep = torch.tensor([(pref[j][4], pref[j][5]) == source for j in pp], device=device, dtype=torch.bool)
             strata["|".join(source)] = {
                 "pairs": int(keep.sum()),
+                "seed_groups": len({seed_group(roots[pref[j][0]]) for j in pp if (pref[j][4], pref[j][5]) == source}),
                 "mean_shift": float(ds[keep].mean()),
                 "accuracy": float((margin[keep] > 0).float().mean()),
                 "baseline_accuracy": float((rp[pp][keep] > 0).float().mean()),
@@ -467,6 +496,9 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             "preference_accuracy": float((margin > 0).float().mean()),
             "baseline_preference_accuracy": float((rp[pp] > 0).float().mean()),
             "logistic_loss": float(torch.nn.functional.softplus(-margin).mean()),
+            "logistic_loss_change": float(
+                (torch.nn.functional.softplus(-margin) - torch.nn.functional.softplus(-rp[pp])).mean()
+            ),
             "strata": strata,
             "positive": float((ds > 0).float().mean()),
             "retention_rms": float(retention.square().mean().sqrt()),
@@ -502,9 +534,8 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             c = rng.choice(ctl, size=min(32, len(ctl)), replace=False)
             t = rng.choice(neutral, size=min(16, len(neutral)), replace=False) if len(neutral) else []
             la, lb = lp(pref, q, 1), lp(pref, q, 2)
-            delta = lb - la - rp[q]
             w = torch.tensor(weights[q], device=device, dtype=torch.float32)
-            loss = (torch.nn.functional.softplus(-delta) * w).sum() / w.sum() - 0.02 * (w * lb).sum() / w.sum()
+            loss = preference_loss(lb - la, rp[q], w, objective) - 0.02 * (w * lb).sum() / w.sum()
             loss += 0.5 * (lp(controls, c, 1) - rc[c]).square().mean()
             if len(t):
                 loss += 0.25 * (diff(ties, t) - rt[t]).square().mean()
@@ -513,7 +544,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
             torch.nn.utils.clip_grad_norm_(model.parameters(), 0.5)
             opt.step()
         val = metrics("val")
-        macro_change = np.mean([v["logistic_loss_change"] for v in val["strata"].values()])
+        macro_change = validation_change(val, objective)
         quality = -macro_change - 0.8 * val["retention_rms"] - 0.4 * val["tie_rms"]
         print(json.dumps({"epoch": epoch + 1, "validation": val, "quality": quality}), flush=True)
         if best is None or quality > best[0]:
@@ -566,6 +597,7 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
     ck["model"] = best[1]
     ck["distill"] = {
         **metadata,
+        "objective": objective,
         "epoch": best[2],
         "baseline_validation": base_val,
         "validation": best[3],
@@ -631,6 +663,12 @@ def main():
     p.add_argument("--slots", type=int, default=64)
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--lr", type=float, default=7e-5)
+    p.add_argument(
+        "--objective",
+        choices=("relative", "absolute"),
+        default="relative",
+        help="Research ablation: confidence-weighted absolute paired ranking and support-regularized validation",
+    )
     p.add_argument("--run", action="store_true", help="train; default CPU audit only")
     p.add_argument(
         "--device",

@@ -8,7 +8,8 @@ import pytest
 import torch
 
 
-def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("objective", ["relative", "absolute"])
+def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch, objective):
     torch.set_num_threads(2)
     device = torch.device("cpu")
 
@@ -47,7 +48,7 @@ def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch):
         return model.eval()
 
     metadata = {"input_fixture": "native trainer optimizer regression"}
-    args = SimpleNamespace(epochs=3, lr=0.01, start=start, out=tmp_path / "full.pt")
+    args = SimpleNamespace(epochs=3, lr=0.01, start=start, out=tmp_path / "full.pt", objective=objective)
     trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
     full = torch.load(args.out, weights_only=True)
     args.out = tmp_path / "resumed.pt"
@@ -72,9 +73,52 @@ def test_exact_epoch_resume_and_mismatch(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match="identity mismatch"):
         trainer.train(actor(), changed, roots, pref, ties, controls, args, metadata, device)
     assert checkpoint.is_file() and not args.out.exists()
+    args.objective = "absolute" if objective == "relative" else "relative"
+    with pytest.raises(ValueError, match="identity mismatch"):
+        trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
+    args.objective = objective
     trainer.train(actor(), data, roots, pref, ties, controls, args, metadata, device)
     resumed = torch.load(args.out, weights_only=True)
     assert not checkpoint.exists()
     assert full["distill"] == resumed["distill"]
     for key in full["model"]:
         assert torch.equal(full["model"][key], resumed["model"][key])
+    # Drastically change held-test observations. Epoch selection and fitted
+    # tensors must be entirely invariant; only final test diagnostics may vary.
+    held = [data[0].copy()]
+    held[0][-4:] *= -100
+    args.out = tmp_path / "altered_test.pt"
+    trainer.train(actor(), held, roots, pref, ties, controls, args, metadata, device)
+    altered = torch.load(args.out, weights_only=True)
+    assert altered["distill"]["epoch"] == full["distill"]["epoch"]
+    assert altered["distill"]["validation"] == full["distill"]["validation"]
+    for key in full["model"]:
+        assert torch.equal(full["model"][key], altered["model"][key])
+
+
+def test_absolute_confident_order_and_ties():
+    margin = torch.tensor([-5.0, -0.5, 2.0], requires_grad=True)
+    reference = margin.detach()
+    weights = torch.ones(3)
+    absolute = trainer.preference_loss(margin, reference, weights, "absolute")
+    relative = trainer.preference_loss(margin, reference, weights, "relative")
+    gradient = torch.autograd.grad(absolute, margin)[0]
+    assert gradient[0] < gradient[1] < gradient[2] < 0
+    assert torch.allclose(torch.autograd.grad(relative, margin)[0], torch.full((3,), -1 / 6))
+    assert trainer.preference_loss(-margin, reference, weights, "absolute") != absolute
+    win, lose = [True, 9], [False, 3]
+    assert trainer.paired([lose] * 8, [win] * 8)[3] > 0
+    assert trainer.paired([win] * 8, [lose] * 8)[3] > 0
+    assert trainer.paired([win] * 8, [win] * 8)[3] == 0
+
+
+def test_support_regularizes_rare_source_selection():
+    val = {
+        "logistic_loss_change": 0.1,
+        "strata": {
+            "coverage": {"pairs": 100, "seed_groups": 80, "logistic_loss_change": 0.1},
+            "rare": {"pairs": 100, "seed_groups": 1, "logistic_loss_change": -1.0},
+        },
+    }
+    assert trainer.validation_change(val, "relative") < 0
+    assert trainer.validation_change(val, "absolute") > 0
