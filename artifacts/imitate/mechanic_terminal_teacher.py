@@ -1153,6 +1153,8 @@ def prepared_plan(stem, args):
     path = BASE / f"{stem}.plan.json"
     raw = path.read_bytes()
     plan = json.loads(raw)
+    if plan.get("coverage_version") == 3:
+        raise ValueError("coverage-v3 requires the exact successor journal route")
     stages = PREPARED[stem]
     if tuple(plan.get("stages", ())) != stages:
         raise ValueError("prepared plan has absent or conflicting world namespace")
@@ -1274,14 +1276,8 @@ def prepared_generation_guard(stem, version, journal=None):
 
 
 def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1, plan=None):
-    v3 = plan is not None and plan.get("coverage_version") == 3
-    if v3:
-        from own_terminal_teacher import SuccessorNative
-
-        if not isinstance(native, SuccessorNative) or plan.get("continuation") != "exact-successor-actor" or plan.get("model_sha") != sha(native.model_path) or plan.get("ranker_sha") is not None:
-            raise ValueError("coverage-v3 requires exact successor continuation checkpoint identity (no historical ranker)")
-        if (args.discovery, args.confirm) != (8, 24):
-            raise ValueError("coverage-v3 uses fixed independent 8/24 world panels")
+    if plan is not None and plan.get("coverage_version") == 3:
+        raise ValueError("coverage-v3 requires the exact successor journal route")
     dev = torch.device(getattr(args, "device", "cuda") if version != 1 else "cuda")
     if version != 1:
         journal_version(version, dev)
@@ -1298,23 +1294,17 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         name = f"{stem}-{phase}"
         if version != 1:
             resume_guard(name, native, tasks, version, dev=dev)
-        return run_batched(name, native, model, dev, tasks, "grade", native.model_path if v3 else MODEL, None if v3 else RANKER, version=version)
+        return run_batched(name, native, model, dev, tasks, "grade", MODEL, RANKER, version=version)
 
-    if v3:
-        entries = v3_plan_entries(native, plan["source_role"])
-        if (encode(entries) != encode(plan["roots"]) or rows != native.rows
-                or arms != {i: e["actions"] for i, e in enumerate(entries)}):
-            raise ValueError("coverage-v3 immutable nominations differ from native replay")
-    else:
-        for start in range(0, len(rows), native.n):
-            inds = list(range(start, min(start + native.n, len(rows))))
-            active = native.reset([(i, 0) for i in inds], False)
-            on, _, comp = native.input_rows(active)
-            if not all(native.verify(on, inds)):
-                raise RuntimeError("immutable plan fingerprint mismatch")
-            for j, i in enumerate(inds):
-                native.public_computed[i] = tuple(z[j].copy() for z in comp)
-        native.ranker = BlindRanker(str(RANKER))
+    for start in range(0, len(rows), native.n):
+        inds = list(range(start, min(start + native.n, len(rows))))
+        active = native.reset([(i, 0) for i in inds], False)
+        on, _, comp = native.input_rows(active)
+        if not all(native.verify(on, inds)):
+            raise RuntimeError("immutable plan fingerprint mismatch")
+        for j, i in enumerate(inds):
+            native.public_computed[i] = tuple(z[j].copy() for z in comp)
+    native.ranker = BlindRanker(str(RANKER))
     d = grade("discovery", stage_tasks(arms, stages[0], args.discovery, seed_fn))
     finals = {}
     records = []
@@ -1322,11 +1312,11 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
         w = seed_fn(i, stages[0], args.discovery)
         vals = [score(d, i, a, w) for a in cs]
         valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
-        if not v3 and (0 not in valid or len(valid) < 2):
+        if 0 not in valid or len(valid) < 2:
             continue
         # Every nominated arm is retained for independent confirmation,
         # including worst and tied controls, not only discovery winners.
-        finals[i] = cs if v3 else [cs[j] for j in valid]
+        finals[i] = [cs[j] for j in valid]
         records.append({"root_index": i, "root": rows[i], "actions": cs, "discovery": vals, "seeds": w})
     atomic(BASE / f"{stem}.discovery.json", records)
     c = grade("confirm", stage_tasks(finals, stages[1], args.confirm, seed_fn))
@@ -1343,12 +1333,47 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     report = {"roots": records, "eligible": len(arms), "gains": gains, "harms": harms}
     if version != 1 and (dev.type == "cpu" or stem in CLEAN_STEMS):
         report["prepared_receipt"] = {"version": version}
-    if v3:
-        manifest = json.loads((BASE / plan["source_manifest"]).read_text())
-        report["coverage_v3_receipt"] = validate_v3_plan(plan, manifest, report, raise_on_failure=False)
     atomic(BASE / f"{stem}.json", report)
-    if v3 and not report["coverage_v3_receipt"]["complete"]:
-        raise ValueError("coverage-v3 complete-graph or independent-strata gate failed; report retained, no training")
+
+
+def successor_cli(args):
+    from harvest_coverage import require_v3_actor_contract
+    from successor_journal import (
+        generation_identity,
+        grade_successor_plan,
+        load_verified_reader,
+        plan_arms,
+        require_aggregate_mechanic_prelabel,
+        stem_for,
+    )
+
+    require_v3_actor_contract()
+    require_aggregate_mechanic_prelabel()
+    if (args.prepared or args.clean_manifest or args.slots is None or args.slots <= 0
+            or (args.discovery, args.confirm) != (8, 24)
+            or args.successor_checkpoint is None or args.successor_receipt is None):
+        raise ValueError("successor route requires explicit plan/checkpoint/receipt, slots and exact 8/24 panels")
+    from own_terminal_teacher import SuccessorNative
+
+    raw = args.successor_plan.read_bytes()
+    receipt = json.loads(args.successor_receipt.read_bytes())
+    native_hash = sha(next(Path(sim.__file__).parent.glob("*.so")))
+    identity = generation_identity(raw, receipt, native_sha=native_hash,
+                                   model_sha=sha(args.successor_checkpoint), device=args.device, slots=args.slots)
+    stem = stem_for(identity)
+    plan_path = BASE / f"{stem}.plan.json"
+    if args.successor_plan.resolve() != plan_path.resolve():
+        raise ValueError("successor terminal plan has noncanonical path")
+    rows, _ = plan_arms(json.loads(raw))
+    native = SuccessorNative(rows, args.slots, receipt=receipt, model_path=args.successor_checkpoint,
+                             threads=2 if args.device == "cpu" else 6)
+    try:
+        route = grade_successor_plan if args.run else load_verified_reader
+        result = route(native, plan_path, BASE / f"{stem}.json", BASE / f"{stem}.sqlite3", device=args.device)
+        print(json.dumps({"successor": stem, "mode": "grade" if args.run else "verified-reader",
+                          "roots": len(rows), "complete": result is not None}), flush=True)
+    finally:
+        native.close()
 
 
 def main():
@@ -1361,10 +1386,18 @@ def main():
     p.add_argument(
         "--clean-manifest", type=Path, help="prepare corrected terminal curriculum from a completed clean manifest"
     )
+    p.add_argument("--successor-plan", type=Path, help="exact successor grade (--run) or verified reader")
+    p.add_argument("--successor-checkpoint", type=Path)
+    p.add_argument("--successor-receipt", type=Path)
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     args = p.parse_args()
+    if args.successor_plan is not None:
+        successor_cli(args)
+        return
+    if args.successor_checkpoint is not None or args.successor_receipt is not None:
+        raise ValueError("successor checkpoint/receipt requires explicit successor plan")
     if args.device == "cpu" and not args.prepared:
         raise ValueError("CPU FP32 is supported only for explicit prepared curriculums")
     if args.clean_manifest is not None:
@@ -1405,8 +1438,6 @@ def main():
             torch.set_num_threads(2)
             if args.device == "cuda":
                 cool()
-            if plan.get("coverage_version") == 3:
-                raise ValueError("coverage-v3 qualified successor checkpoint loader/receipt not yet registered")
             native = Native(rows, args.slots, threads=2 if args.device == "cpu" else 6)
             try:
                 model, _ = load_policy(str(MODEL), native.env.groups, "cpu")

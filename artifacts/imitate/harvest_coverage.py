@@ -756,14 +756,14 @@ def main():
     clean = args.clean_native_sha is not None
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     native = sha(wheel)
-    if clean or (known_clean_native(native) and not args.export_only):
-        require_clean_native(native)
     v3 = args.coverage_version == 3
     if v3:
         require_coverage_v3(native, args.seed_base, args.games)
         if not clean:
             raise ValueError("coverage-v3 requires clean FP32 harvest")
         raise ValueError("coverage-v3 successor checkpoint loader/receipt not yet registered; historical ranker prohibited")
+    if clean or (known_clean_native(native) and not args.export_only):
+        require_clean_native(native)
     if clean and (native != args.clean_native_sha or (not v3 and CLEAN_HARVEST_COHORTS.get(args.seed_base) != args.games)):
         raise ValueError("clean harvest requires exact qualified wheel and predeclared seed/game cohort")
     if not clean and args.device != "cuda":

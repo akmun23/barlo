@@ -342,3 +342,26 @@ def test_successor_writer_atomic_batch_and_resume_prefix(tmp_path):
             _resume_prefix(j,tasks,2)
     finally:
         j.close()
+
+
+def test_successor_cli_fails_before_reads_and_legacy_refuses_v3(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    import harvest_coverage as harvest
+    import mechanic_terminal_teacher as teacher
+
+    args = SimpleNamespace(successor_plan=tmp_path / 'not-read.plan.json')
+    with pytest.raises(ValueError, match='not qualified'):
+        teacher.successor_cli(args)
+    monkeypatch.setattr(harvest, 'require_v3_actor_contract', lambda: None)
+    with pytest.raises(ValueError, match='aggregate mechanic prelabel'):
+        teacher.successor_cli(args)
+    # Historical grading refuses even an empty fake plan before model/native work.
+    with pytest.raises(ValueError, match='exact successor journal route'):
+        teacher.execute_plan('unused', [], {}, None, None, None, (), None,
+                             plan={'coverage_version': 3})
+    stem = next(iter(teacher.PREPARED))
+    monkeypatch.setattr(teacher, 'BASE', tmp_path)
+    (tmp_path / f'{stem}.plan.json').write_text('{"coverage_version":3}')
+    with pytest.raises(ValueError, match='exact successor journal route'):
+        teacher.prepared_plan(stem, SimpleNamespace(slots=1, discovery=8, confirm=24))
