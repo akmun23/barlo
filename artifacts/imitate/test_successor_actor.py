@@ -133,11 +133,12 @@ def test_bell_explicit_play_and_death_order():
 
 
 def test_native_contract_and_overflow_not_loss():
-    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS)
+    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
+                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"])
     actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
     sha = "a"*64
     receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
-                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS)
+                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS, precision="fp32")
     s.validate_native(native, actions, selectors, receipt, sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
@@ -159,13 +160,14 @@ def test_single_combined_packet_and_exact_native_mask_provenance():
         actor_counts=lambda lanes: [(3, 2)]*len(lanes),
         computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
         tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
+        public_history_complete=lambda lanes: [i == 0 for i in lanes],
         public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 48), np.float32),
         public_discard_contexts_v1=lambda lanes: np.ones((len(lanes), 53), np.float32),
         public_copy_contexts_v1=lambda lanes: np.zeros((len(lanes), 50), np.float32),
         public_joker_memories=lambda lanes: np.zeros((len(lanes), 151), np.float32),
         public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
     )
-    b = s.Buffers(obs, 2, history_known=[True, False])
+    b = s.Buffers(obs, 2)
     p = b.rows(np.ones(2, np.uint8), [1, 0])
     assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability")[:, 1] == [0, 1])
     c = p.device("cpu", np.zeros((2,32), np.int32))
@@ -227,7 +229,7 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
         new_mask = nn.functional.pad(old_mask, (0,1))
         assert torch.equal(out[0][:,:-1], old[0])
         assert torch.equal(action_logp(new,out[0],out[3],new_mask)[:,:-1], old_lp)
-        spec = np.full((1,s.N_SELECTORS,3),-1,np.int32)
+        spec = np.tile(np.array([0,-1,0],np.int32),(1,s.N_SELECTORS,1))
         a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p,[(0,0)])
         assert a.item() == old_lp.argmax().item()
         assert (picks == -1).all() and lp.item() == old_lp.max().item()
@@ -265,12 +267,13 @@ def test_masked_context_is_verified_again_at_learner_boundary():
 
 def test_same_width_reordered_segment_receipt_rejected():
     assert s.CONTEXT_SIZE == 401
-    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS)
+    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
+                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"])
     actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
     sha = "a"*64
     meta = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
                 picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE,
-                order_proposals=s.PROPOSALS)
+                order_proposals=s.PROPOSALS, precision="fp32")
     s.validate_native(native, actions, selectors, meta, sha)
     reordered = meta["context"][::-1]
     with pytest.raises(ValueError, match="contract"):
@@ -311,3 +314,26 @@ def test_public_pointer_hand_type_known_modifiers_debuffs_and_forced():
     hf[3,4,2] = 2
     chosen[3,4] = True
     assert torch.equal(new,Policy._eval_hand(chosen,Policy._prep_hand_info((hf,mods))))
+
+
+def test_full_spec_and_cashout_native_actor_contract():
+    mask = np.zeros((2, s.N_ACTIONS),np.uint8)
+    spec = np.tile(np.array([0,-1,0],np.int32),(2,s.N_SELECTORS,1))
+    # Cashout alongside a legal sale and non-target consumption.
+    mask[0,[5,41,71]]=1
+    # Another lane has both full reorder gates and legal PLAY.
+    mask[1,[s.JOKER_ACTION,s.HAND_ACTION,0]]=1
+    spec[1,20]=[7,7,127]
+    spec[1,32]=[8,8,255]
+    spec[1,0]=[1,5,255]
+    s.validate_specs(mask,spec,[(0,2),(8,7)])
+    spec[0,0]=[1,5,3]
+    with pytest.raises(ValueError,match="stale"):
+        s.validate_specs(mask,spec,[(0,2),(8,7)])
+    spec[0,0]=[0,-1,0]
+    spec[1,20]=[5,5,31]
+    with pytest.raises(ValueError,match="order"):
+        s.validate_specs(mask,spec,[(0,2),(8,7)])
+    flags=np.array([[1,0,0,0,0]],np.uint8)
+    with pytest.raises(ValueError,match="illegal"):
+        s.transition_flags(flags,[1])
