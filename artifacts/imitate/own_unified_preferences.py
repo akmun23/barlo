@@ -180,7 +180,15 @@ class Provenance:
         if not isinstance(version, str) or version != cm.get("version"):
             return {}
         parts = version.split(":")
-        if len(parts) != 7 or parts[:2] != ["prepared-1", "cuda-bf16"] or parts[5] != digest:
+        if (
+            len(parts) != 7
+            or parts[0] != "prepared-1"
+            or parts[1] not in ("cuda-bf16", "cpu-fp32")
+            or parts[5] != digest
+        ):
+            return {}
+        receipt = report.get("prepared_receipt")
+        if (parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
             return {}
         slots, discovery, confirm = map(int, parts[2:5])
         if slots <= 0 or not (0 < discovery <= 100 and 0 < confirm <= 100) or not parts[6]:
@@ -258,7 +266,11 @@ class Provenance:
             self.prepared_cache[stem] = (report, prepared)
         row = self.prepared_cache[stem][1].get(r.get("root_index"))
         if row == r and row is not None and (actions, values, seeds) == terminal(stem, row):
-            return f"verified:gpu:{self.native}"
+            # The complete receipt above already established a single,
+            # exact generation across both device-bound stages.
+            version = next(m["version"] for name, m in self.runs if name.startswith(f"{stem}-discovery:"))
+            mode = "cpu-fp32" if version.split(":")[1] == "cpu-fp32" else "gpu"
+            return f"verified:{mode}:{self.native}"
         return "unverified"
 
     def label(self, stem, report, r, actions, values, seeds):

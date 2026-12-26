@@ -62,7 +62,7 @@ def action_cards(arm):
 
 
 class Native:
-    def __init__(self, rows, slots):
+    def __init__(self, rows, slots, threads=6):
         self.rows = rows
         self.pool = StartPool()
         self.ids = [-1] * len(rows)
@@ -71,7 +71,7 @@ class Native:
             ids = dict(zip(counts, self.pool.add(script, counts), strict=True))
             for i, count in req:
                 self.ids[i] = ids[count]
-        self.env = BalatroVecEnv(slots, threads=6, **mh.options())
+        self.env = BalatroVecEnv(slots, threads=threads, **mh.options())
         self.core = self.env._core
         self.buf = (self.env._obs, self.env._sel, self.env._masks, self.env._specs, self.env._hctx)
         self.computed = Buffers(self.core, slots)

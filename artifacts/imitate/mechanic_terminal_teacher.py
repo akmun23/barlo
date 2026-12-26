@@ -27,7 +27,7 @@ from antezero_agent.env import ACTIONS
 from blind_ranker import BlindRanker
 from computed import greedy, load_policy
 from imitate import cool
-from label_journal import JOURNAL, encode, run_batched, sha, signature
+from label_journal import JOURNAL, encode, journal_version, run_batched, sha, signature
 from mechanic_coverage_audit import SPECTRALS, family, group, touched_item
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
@@ -379,16 +379,20 @@ def prepared_plan(stem, args):
     # Bind grouping/precision and counts to the complete plan, including source
     # provenance, rather than allowing a changed restart to form a new panel.
     digest = hashlib.sha256(raw).hexdigest()
-    version = f"prepared-1:cuda-bf16:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
+    device = getattr(args, "device", "cuda")
+    precision = {"cuda": "cuda-bf16", "cpu": "cpu-fp32"}.get(device)
+    if precision is None:
+        raise ValueError("unsupported prepared device")
+    version = f"prepared-1:{precision}:{args.slots}:{args.discovery}:{args.confirm}:{digest}:{torch.__version__}"
     return plan, rows, arms, stages, version
 
 
-def resume_guard(name, native, tasks, version, journal=None):
+def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
     """Reject incompatible restart and partial/non-prefix batch checkpoints."""
     journal = JOURNAL if journal is None else journal
     if not journal.exists():
         return
-    meta = signature(tasks, native.rows, MODEL, RANKER, "grade", version)
+    meta = signature(tasks, native.rows, MODEL, RANKER, "grade", journal_version(version, dev))
     with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
         matches = [(n, m) for n, m in db.execute("SELECT name,metadata FROM runs") if n.startswith(name + ":")]
         if not matches:
@@ -401,12 +405,51 @@ def resume_guard(name, native, tasks, version, journal=None):
         raise ValueError(f"incomplete or non-prefix prepared checkpoint for {name}")
 
 
+def prepared_generation_guard(stem, version, journal=None):
+    """Check BOTH stage identities before writing either stage."""
+    journal = JOURNAL if journal is None else journal
+    found = []
+    if journal.exists():
+        with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
+            found = [
+                (name, json.loads(meta))
+                for name, meta in db.execute("SELECT name,metadata FROM runs")
+                if name.startswith((f"{stem}-discovery:", f"{stem}-confirm:"))
+            ]
+    expected = json.loads(signature([], [], MODEL, RANKER, "grade", version))
+    expected.pop("tasks")
+    phases = {}
+    for phase in ("discovery", "confirm"):
+        runs = [(name, m) for name, m in found if name.startswith(f"{stem}-{phase}:")]
+        if len(runs) > 1 or any(
+            {k: v for k, v in m.items() if k != "tasks"} != expected
+            or not isinstance(m.get("tasks"), str)
+            or name != f"{stem}-{phase}:" + hashlib.sha256(encode(m).encode()).hexdigest()[:20]
+            for name, m in runs
+        ):
+            raise ValueError(f"incompatible prepared generation for {stem}-{phase}")
+        phases[phase] = bool(runs)
+    if phases["confirm"] and not phases["discovery"]:
+        raise ValueError("prepared confirmation exists without discovery generation")
+    if not found and any((BASE / f"{stem}{suffix}").exists() for suffix in (".json", ".discovery.json")):
+        raise ValueError("prepared report exists without matching journal generation")
+
+
 def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version=1):
+    dev = torch.device(getattr(args, "device", "cuda") if version != 1 else "cuda")
+    if version != 1:
+        journal_version(version, dev)
+        prepared_generation_guard(stem, version)
+        if dev.type == "cpu":
+            model.float()
+            model.eval_fp32 = True
+            torch.set_float32_matmul_precision("highest")
+
     def grade(phase, tasks):
         name = f"{stem}-{phase}"
         if version != 1:
-            resume_guard(name, native, tasks, version)
-        return run_batched(name, native, model, torch.device("cuda"), tasks, "grade", MODEL, RANKER, version=version)
+            resume_guard(name, native, tasks, version, dev=dev)
+        return run_batched(name, native, model, dev, tasks, "grade", MODEL, RANKER, version=version)
 
     for start in range(0, len(rows), native.n):
         inds = list(range(start, min(start + native.n, len(rows))))
@@ -442,17 +485,25 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
             good = [(a, b) for a, b in zip(vals[0], y, strict=True) if a is not None and b is not None]
             gains += sum(b[0] and not a[0] for a, b in good)
             harms += sum(a[0] and not b[0] for a, b in good)
-    atomic(BASE / f"{stem}.json", dict(roots=records, eligible=len(arms), gains=gains, harms=harms))
+    report = dict(roots=records, eligible=len(arms), gains=gains, harms=harms)
+    if version != 1 and dev.type == "cpu":
+        report["prepared_receipt"] = {"version": version}
+    atomic(BASE / f"{stem}.json", report)
 
 
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--slots", type=int)
     p.add_argument("--prepared", choices=tuple(PREPARED), help="execute an existing SHA-bound plan with explicit slots")
+    p.add_argument(
+        "--device", choices=("cuda", "cpu"), default="cuda", help="prepared execution precision: CUDA BF16 or CPU FP32"
+    )
     p.add_argument("--run", action="store_true")
     p.add_argument("--discovery", type=int, default=8)
     p.add_argument("--confirm", type=int, default=24)
     args = p.parse_args()
+    if args.device == "cpu" and not args.prepared:
+        raise ValueError("CPU FP32 is supported only for explicit prepared curriculums")
     if args.prepared:
         plan, rows, arms, stages, version = prepared_plan(args.prepared, args)
         print(
@@ -476,8 +527,9 @@ def main():
             except BlockingIOError as exc:
                 raise RuntimeError(f"prepared curriculum already running: {args.prepared}") from exc
             torch.set_num_threads(2)
-            cool()
-            native = Native(rows, args.slots)
+            if args.device == "cuda":
+                cool()
+            native = Native(rows, args.slots, threads=2 if args.device == "cpu" else 6)
             try:
                 model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
                 model.eval()

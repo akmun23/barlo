@@ -83,6 +83,18 @@ class Journal:
         self.db.close()
 
 
+def journal_version(version, dev):
+    """Preserve old identities; prepared versions already bind precision."""
+    device = torch.device(dev).type
+    if isinstance(version, str) and version.startswith("prepared-1:"):
+        parts = version.split(":")
+        precision = {"cuda": "cuda-bf16", "cpu": "cpu-fp32"}.get(device)
+        if len(parts) != 7 or precision is None or parts[1] != precision:
+            raise ValueError("prepared version/device precision mismatch")
+        return version
+    return version if device == "cuda" else f"{version}:cpu-fp32"
+
+
 def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path=None, *, extra=(), version=1):
     """Release GPU memory/lock and fsync results after each complete batch.
 
@@ -90,11 +102,19 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
     completed batch. Remove it to resume; Ctrl-C or a process restart also
     preserves the completed chunks. No unfinished game receives a fake loss.
     """
+    cuda = torch.device(dev).type == "cuda"
+    bound_version = journal_version(version, dev)
+    prepared_cpu = isinstance(version, str) and version.startswith("prepared-1:") and not cuda
+    if prepared_cpu and (
+        not getattr(model, "eval_fp32", False)
+        or torch.get_float32_matmul_precision() != "highest"
+        or any(p.is_floating_point() and p.dtype != torch.float32 for p in model.parameters())
+    ):
+        raise ValueError("prepared CPU requires explicit FP32 actor and highest matmul precision")
     if not tasks:
         return {}
-    cuda = torch.device(dev).type == "cuda"
     # Never resume a GPU policy journal with potentially different CPU arithmetic.
-    meta = signature(tasks, native.rows, model_path, ranker_path, method, version if cuda else f"{version}:cpu-fp32")
+    meta = signature(tasks, native.rows, model_path, ranker_path, method, bound_version)
     j = Journal(JOURNAL, name, meta)
     try:
         result = j.load(tasks)
@@ -107,7 +127,8 @@ def run_batched(name, native, model, dev, tasks, method, model_path, ranker_path
             with gpu() if cuda else contextlib.nullcontext():
                 model.to(dev).eval()
                 try:
-                    values = getattr(native, method)(model, dev, batch, *extra)
+                    with torch.autocast("cpu", enabled=False) if prepared_cpu else contextlib.nullcontext():
+                        values = getattr(native, method)(model, dev, batch, *extra)
                 finally:
                     model.to("cpu")
                     if cuda:
