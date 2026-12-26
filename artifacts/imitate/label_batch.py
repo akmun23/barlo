@@ -36,14 +36,18 @@ HARVEST_THREADS = 6
 
 
 def numpy_moves(result):
-    return (result[0].cpu().numpy().astype(np.int32), result[1].cpu().numpy().astype(np.int32))
+    actions, picks = result[:2]
+    if actions.is_cuda:
+        moves = torch.cat((actions[:, None], picks), 1).int().cpu().numpy()
+        return moves[:, 0], moves[:, 1:]
+    return actions.cpu().numpy().astype(np.int32), picks.cpu().numpy().astype(np.int32)
 
 
-def root_at(b, a, p, packet, prints, j):
+def root_at(b, a, p, packet, fingerprint, j):
     """What proves that a replayed decision is the one in row `j` of the batch, and the model's move there."""
     return dict(
         ante=int(b[0][j, 10]), state=int(b[0][j, :10].argmax()), action=int(a[j]), picks=[int(x) for x in p[j] if x >= 0],
-        hctx=b[4][j].tolist(), zone_counts=packet.zone_counts[j].tolist(), fingerprint=[int(v) for v in prints[j]])
+        hctx=b[4][j].tolist(), zone_counts=packet.zone_counts[j].tolist(), fingerprint=[int(v) for v in fingerprint])
 
 
 @torch.no_grad()
@@ -58,14 +62,13 @@ def harvest(model, dev, n, base, antes, wanted=None):
         env.set_deck(i, DECKS[i % len(DECKS)], 8)
     core.reset_active(np.arange(n, dtype=np.uint64) + base, live, *buf)
     while live.any():
-        on = np.flatnonzero(live)
-        b = [z[on] for z in buf]
         try:
-            packet = seen.rows(live, on)
+            on, b, packet, result = seen.decide(model, dev, buf, live)
         except exact.UnsupportedPublicEvidence as e:
             live[[i for i, _ in e.details]] = 0
             continue
-        a, p = numpy_moves(exact.actor(model, dev, *b, packet))
+        a, p = numpy_moves(result)
+        prints = None
         for j, i in enumerate(on):
             kind, ante = kinds[i % len(kinds)], int(b[0][j, 10])
             if int(b[0][j, :10].argmax()) not in PHASES[kind] or not antes[0] <= ante <= antes[1] or b[2][j].sum() < 2:
@@ -74,8 +77,10 @@ def harvest(model, dev, n, base, antes, wanted=None):
                 continue
             matched[i] += 1
             if rng.random() * matched[i] < 1:
+                if prints is None:
+                    prints = core.policy_fingerprints(on, *buf)
                 roots[int(i)] = dict(
-                    root_at(b, a, p, packet, core.policy_fingerprints(on.astype(np.int64), *buf), j),
+                    root_at(b, a, p, packet, prints[j], j),
                     seed=base + int(i), deck=DECKS[i % len(DECKS)], kind=kind, script=core.recorded_scripts([int(i)])[0])
         act, picks = np.full(n, -1, np.int32), np.full_like(env._cards, -1)
         act[on], picks[on] = a, p
@@ -230,13 +235,13 @@ class Labeller(SuccessorNative):
             going[list(fresh)] = 0
             while going.any():
                 try:
-                    on, b, packet = self.input_rows(going)
+                    on, _, _, result = self.computed.decide(model, dev, self.buf, going)
                 except exact.UnsupportedPublicEvidence as e:
                     for lane in {i for i, _ in e.details}:
                         results[job[lane]] = None
                         live[lane] = going[lane] = 0
                     continue
-                act[on], picks[on] = numpy_moves(exact.actor(model, dev, *b, packet))
+                act[on], picks[on] = numpy_moves(result)
                 break
             for lane, (_, (a, p), _) in fresh.items():
                 act[lane], picks[lane] = a, exact.pad_macro(a, p)
@@ -246,17 +251,17 @@ class Labeller(SuccessorNative):
             info = self.core.step_active(act, picks, live, *self.buf)
             if info["illegal"][on].any():
                 raise RuntimeError("illegal move while playing out")
-            for lane in on:
-                blinds[lane] += int(info["blinds"][lane])
-                if (info["truncated"][lane] or info["terminated"][lane]) and len(results) % 200 == 0:
+            blinds[on] += info["blinds"][on]
+            finished = (info["truncated"] | info["terminated"]).astype(bool)
+            for lane in on[finished[on]]:
+                if len(results) % 200 == 0:
                     print(f"  {len(results)}/{len(tasks)}", flush=True)
                 if info["truncated"][lane]:
                     results[job[lane]] = None
                 elif info["terminated"][lane]:
                     results[job[lane]] = [int(info["won"][lane]), int(info["ante"][lane]), int(blinds[lane]),
                                           int(info["approximate_rng_order"][lane])]
-                if info["truncated"][lane] or info["terminated"][lane]:
-                    live[lane] = 0
+                live[lane] = 0
 
 
 def one_sided(better, worse):

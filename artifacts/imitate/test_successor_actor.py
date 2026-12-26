@@ -1,4 +1,4 @@
-"""Small synthetic CPU tests; no native successor wheel or real model loaded."""
+"""Successor packet and actor CPU tests. No trained checkpoint required."""
 from types import SimpleNamespace
 
 import numpy as np
@@ -166,32 +166,36 @@ def test_native_contract_and_overflow_not_loss():
         packet([(8, 7)], [(0, 0, 20, [0, 2, 1])])
 
 def test_single_combined_packet_and_exact_native_mask_provenance():
-    order = [1, 0] + [-1]*22
+    source = packet([(3, 2)] * 2, [(0, 0, 20, [1, 0]), (1, 0, 20, [1, 0])])
+    availability = s.context_view(source.history, "source_availability")
+    availability[1, 1] = 0
+
+    def contexts(lanes, counts, history):
+        counts[:] = source.zone_counts[lanes]
+        history[:] = source.history[lanes]
+
+    def orders(lanes, plays, *tables):
+        np.testing.assert_array_equal(plays, source.plays[lanes])
+        for table, expected in zip(tables, source.arrays()[5:10], strict=True):
+            table[:] = expected[lanes]
+
     obs = SimpleNamespace(
-        actor_public_config=lambda: (True,False),
-        actor_zone_counts=lambda lanes: zones([(3, 2)]*len(lanes)),
+        actor_public_config=lambda: (True, False),
         computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
-        tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
-        public_history_complete=lambda lanes: [i == 0 for i in lanes],
-        public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 48), np.float32),
-        public_discard_contexts_v1=lambda lanes: np.ones((len(lanes), 53), np.float32),
-        public_copy_contexts_v1=lambda lanes: np.zeros((len(lanes), 50), np.float32),
-        public_joker_memories=lambda lanes: np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
-        public_resource_contexts_v1=lambda lanes:resources(len(lanes)),
-        public_hidden_slot_contexts_v1=lambda lanes: np.tile(np.array([1.]+[0.]*256,np.float32),(len(lanes),1)),
-        public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
+        public_contexts_into=contexts,
+        public_orders_into=orders,
     )
     b = s.Buffers(obs, 2)
     with pytest.raises(s.UnsupportedPublicEvidence, match="run-history-unknown") as e:
         b.rows(np.ones(2,np.uint8),[1,0])
     assert e.value.details == ((1,"run-history-unknown"),)
     assert e.value.contexts[1].shape == (673,)
-    obs.public_history_complete=lambda lanes: [True]*len(lanes)
+    availability[1, 1] = 1
     p = b.rows(np.ones(2, np.uint8), [1, 0])
     assert p.order_valid.sum() == 2 and np.all(s.context_view(p.history, "source_availability") == 1)
     c = p.device("cpu", np.zeros((2,32), np.int32))
     assert "public_history" in c and "order" in c
-    obs.public_order_proposals = lambda lanes, masks: [[(20, order, 4, [0.]*6)] for _ in lanes]
+    source.order_masks[0, 0] = 4
     with pytest.raises(ValueError, match="unqualified"):
         b.rows(np.ones(2, np.uint8), [0, 1])
 
@@ -376,7 +380,11 @@ def test_native_actor_capacity_overflow_each_zone(zone):
         s.validate_zone_counts(counts,1,[7])
     assert e.value.details == ((7,name,limit+1,limit),)
     # Unsupported roots must stop before any computed/native actor input.
-    core = SimpleNamespace(actor_public_config=lambda:(True,False),actor_zone_counts=lambda lanes: counts,
+    def contexts(lanes, output, history):
+        output[:] = counts
+        history.fill(0)
+
+    core = SimpleNamespace(actor_public_config=lambda:(True,False),public_contexts_into=contexts,
                            computed=lambda *a: pytest.fail("computed an overflow root"))
     with pytest.raises(s.CapacityOverflow,match=name):
         s.Buffers(core,1).rows(np.ones(1,np.uint8),[0])
@@ -466,17 +474,16 @@ def test_hidden_marks_exact_ranges_relation_semantics_and_unavailable():
 
 
 def test_clean_unsupported_root_preserved_before_compute_and_oracle_config_rejected():
+    source = packet([(2, 2)])
+    s.context_view(source.history, "hidden_slot_marks")[0, 0] = 0
+
+    def contexts(lanes, counts, history):
+        counts[:] = source.zone_counts[lanes]
+        history[:] = source.history[lanes]
+
     core=SimpleNamespace(
         actor_public_config=lambda:(True,False),
-        actor_zone_counts=lambda lanes:zones([(2,2)]*len(lanes)),
-        public_history_complete=lambda lanes:[True]*len(lanes),
-        tag_contexts=lambda lanes:np.zeros((len(lanes),96),np.float32),
-        public_history_contexts_v1=lambda lanes:np.zeros((len(lanes),48),np.float32),
-        public_discard_contexts_v1=lambda lanes:np.zeros((len(lanes),53),np.float32),
-        public_copy_contexts_v1=lambda lanes:np.zeros((len(lanes),50),np.float32),
-        public_joker_memories=lambda lanes:np.tile(np.array([1.]+[0.]*150,np.float32),(len(lanes),1)),
-        public_resource_contexts_v1=lambda lanes:resources(len(lanes)),
-        public_hidden_slot_contexts_v1=lambda lanes:np.zeros((len(lanes),257),np.float32),
+        public_contexts_into=contexts,
         computed=lambda *a:pytest.fail("computed an unsupported hidden root"),
     )
     b=s.Buffers(core,1)
@@ -596,3 +603,60 @@ def test_resource_and_fool_contract_strict():
     native.balatro_fool_center_map=lambda:[(0,0)]
     with pytest.raises(ValueError,match="contract"):
         s.validate_native(native,a,b,receipt,sha)
+
+
+def test_mixed_order_tables_use_first_two_positive_masks_per_lane():
+    p = packet([(4, 2), (3, 5)], [
+        (0, 0, s.JOKER_SELECTOR, [1, 0]),
+        (1, 0, s.HAND_SELECTOR, [2, 0, 1]),
+    ])
+    p.plays[1, :6] = [-1, 1, 0, 2, -1, 3]
+    with pytest.raises(ValueError, match="unqualified"):
+        p.validate()
+    p.order_masks[1, 0] = 2
+    p.validate()
+    p.order_picks[1, 0, 1] = -1
+    p.order_picks[1, 0, 3] = 0
+    with pytest.raises(ValueError, match="permutation"):
+        p.validate()
+
+
+def test_relation_representatives_are_local_to_each_lane():
+    p = packet([(5, 0), (5, 0)])
+    _, marks = s.hidden_slot_view(p.history)
+    marks[:, :5, 0] = 1
+    marks[0, :5, 7] = [0, 7, 7, 9, 7]
+    marks[1, :5, 7] = [9, 0, 7, 7, 9]
+    p.validate()
+    _, encoded = s.hidden_slot_view(s.encoder_context(p.history))
+    np.testing.assert_array_equal(encoded[:, :5, 7] * s.HIDDEN_SLOTS,
+                                  [[0, 2, 2, 4, 2], [1, 0, 3, 3, 1]])
+
+
+def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
+    import experiment_multihorizon as mh
+    from antezero_agent.env import BalatroVecEnv, DECKS
+
+    env = BalatroVecEnv(3, threads=2, **s.exact_options(mh.options()))
+    try:
+        for i in range(3):
+            env.set_deck(i, DECKS[i], 8)
+        core = env._core
+        active = np.array([1, 0, 1], np.uint8)
+        buf = env._obs, env._sel, env._masks, env._specs, env._hctx
+        core.reset_active(np.arange(3, dtype=np.uint64) + 71, active, *buf)
+        lanes = [2, 0]
+        batch = s.Buffers(core, 3).rows(active, lanes)
+        np.testing.assert_array_equal(batch.zone_counts, core.actor_zone_counts(lanes))
+        segments = (core.tag_contexts(lanes), core.public_history_contexts_v1(lanes),
+                    core.public_discard_contexts_v1(lanes), np.ones((2, 3)),
+                    core.public_copy_contexts_v1(lanes), core.public_joker_memories(lanes),
+                    core.public_hidden_slot_contexts_v1(lanes), core.public_resource_contexts_v1(lanes))
+        expected = np.concatenate(segments, axis=1).astype(np.float32)
+        assert batch.history.tobytes() == expected.tobytes()
+        with pytest.raises(ValueError, match="shape"):
+            core.public_contexts_into(lanes, batch.zone_counts, batch.history[:, :-1])
+        with pytest.raises(ValueError, match="inactive"):
+            s.Buffers(core, 3).rows(active, [2, 2])
+    finally:
+        env.close()

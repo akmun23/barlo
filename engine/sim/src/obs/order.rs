@@ -341,16 +341,21 @@ struct Outcome { useful:f64, clear:f64, cash:f64, loss:f64, inventory:Inventory 
 /// A full actual play in a common public hypothetical world. For held order,
 /// preserve the same original selected cards AND their original scoring order;
 /// recompute slots after arranging the held cards using the actor's exact moves.
-fn ordered_outcomes(worlds:&[Game],order:&[usize],held:bool,mask:CardMask,need:f64)->Option<Vec<Outcome>> {
-    let mut scratch=Scratch::default();
+fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool,mask:CardMask,need:f64)->Option<Vec<Outcome>> {
+    // A permutation and its scoring slots are shared by all paired worlds.
+    let moves: Vec<_> = ordered_front_moves(order).collect();
+    let plan = if held {
+        let selected = mask.indices().map(|p| order.iter().position(|&i| i == p)).collect::<Option<Vec<_>>>()?;
+        Some(ordered_play_plan(order.len(), &selected)?)
+    } else {
+        None
+    };
     worlds.iter().map(|world| {
         let q=scratch.copy(world,&world.rng);
-        for (from,to) in ordered_front_moves(order) {
+        for &(from,to) in &moves {
             q.step(if held {Action::MoveHand{from,to}} else {Action::MoveJoker{from,to}}).ok()?;
         }
-        let mask=if held {
-            let selected:Vec<usize>=mask.indices().map(|p|order.iter().position(|&i|i==p)).collect::<Option<Vec<_>>>()?;
-            let (moves,n,mask)=ordered_play_plan(q.areas.hand.cards.len(),&selected)?;
+        let mask=if let Some((moves,n,mask))=plan {
             for &(from,to) in &moves[..n] {q.step(Action::MoveHand{from,to}).ok()?;}
             mask
         } else {mask};
@@ -437,12 +442,13 @@ pub fn order_proposals(g:&Game,masks:&[CardMask],can_joker:bool,can_held:bool)->
     let Ok(worlds)=worlds else {return Vec::new();};
     let need=(g.blind.chips-g.round.chips).max(1.0);
     let identity:Vec<usize>=(0..g.areas.jokers.len()).collect();
-    let bases:Vec<_>=masks.iter().filter_map(|&m|ordered_outcomes(&worlds,&identity,false,m,need).map(|b|(m,b))).collect();
+    let mut scratch = Scratch::default();
+    let bases:Vec<_>=masks.iter().filter_map(|&m|ordered_outcomes(&mut scratch,&worlds,&identity,false,m,need).map(|b|(m,b))).collect();
     let mut result=Vec::new();
     for (held,enabled,action) in [(false,can_joker,ACT_REORDER_JOKERS),(true,can_held,ACT_REORDER_HAND)] {
         if !enabled{continue;}
         let mut rows:Vec<_>=candidate_orders(g,held).into_iter().filter_map(|order| {
-            let (mask,features)=bases.iter().filter_map(|(m,b)|ordered_outcomes(&worlds,&order,held,*m,need)
+            let (mask,features)=bases.iter().filter_map(|(m,b)|ordered_outcomes(&mut scratch,&worlds,&order,held,*m,need)
                 .and_then(|a|paired_features(b,&a)).map(|f|(*m,f))).max_by(|a,b|a.1[0].total_cmp(&b.1[0]))?;
             let mut picks=[-1;MAX_PICKS];for (p,&i) in picks.iter_mut().zip(&order){*p=num::id(i);}
             Some(OrderProposal{selector:num::id(sel_verb_index(action).expect("ordered selector")),picks,mask:mask.bits(),features})

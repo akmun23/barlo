@@ -66,7 +66,7 @@ def validate_zone_counts(counts, n, lanes=None):
     counts = np.asarray(counts)
     if counts.shape != (n, len(ZONE_LIMITS)) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any():
         raise ValueError("invalid native actor zone occupancy")
-    ids = list(range(n)) if lanes is None else list(lanes)
+    ids = range(n) if lanes is None else lanes
     if len(ids) != n:
         raise ValueError("actor zone lane count mismatch")
     overflow = [(ids[i], ZONE_LIMITS[j][0], int(counts[i,j]), ZONE_LIMITS[j][1])
@@ -117,38 +117,25 @@ def context_schema():
     return out
 
 
+_CONTEXT_SLICES = {x["name"]: slice(x["start"], x["stop"]) for x in context_schema()}
+
+
 def context_view(data, name):
-    segment = next(x for x in context_schema() if x["name"] == name)
-    return data[:, segment["start"]:segment["stop"]]
+    return data[:, _CONTEXT_SLICES[name]]
+
+
+def _context_rows(core, lanes):
+    counts = np.empty((len(lanes), len(ZONE_LIMITS)), np.int32)
+    context = np.empty((len(lanes), CONTEXT_SIZE), np.float32)
+    core.public_contexts_into(lanes, counts, context)
+    if not np.isfinite(context).all():
+        raise ValueError("invalid successor public context")
+    return counts, context
 
 
 def public_contexts(core, lanes):
-    """Fetch each exact native segment once, independently mask unavailable history."""
-    lanes = list(map(int, lanes))
-    n = len(lanes)
-    known = np.asarray(core.public_history_complete(lanes))
-    if known.shape != (n,) or known.dtype != np.bool_:
-        raise ValueError("invalid native history availability")
-
-    def native(method, ids, name):
-        width = next(w for k, _, w in CONTEXT_LAYOUT if k == name)
-        x = np.asarray(getattr(core, method)(ids), np.float32)
-        if x.shape != (len(ids), width) or not np.isfinite(x).all():
-            raise ValueError(f"invalid successor {name} context")
-        return x
-
-    tags = native("tag_contexts", lanes, "tags")
-    history = np.zeros((n, 48), np.float32)
-    if known.any():
-        ids = np.flatnonzero(known)
-        history[ids] = native("public_history_contexts_v1", [lanes[i] for i in ids], "run_history")
-    discard = native("public_discard_contexts_v1", lanes, "seen_discard")
-    availability = np.column_stack([np.ones(n), known, np.ones(n)]).astype(np.float32)
-    copy = native("public_copy_contexts_v1", lanes, "copy_history")
-    memory = native("public_joker_memories", lanes, "joker_memory")
-    hidden = native("public_hidden_slot_contexts_v1", lanes, "hidden_slot_marks")
-    resource = native("public_resource_contexts_v1", lanes, "resource_context")
-    return np.concatenate([tags, history, discard, availability, copy, memory, hidden, resource], 1)
+    """Raw public rows including explicitly unavailable evidence."""
+    return _context_rows(core, list(map(int, lanes)))[1]
 
 
 def hidden_slot_view(data):
@@ -173,7 +160,7 @@ def validate_hidden_context(data, counts):
 
 def require_clean_context(data, lanes=None):
     """Explicit unsupported root disposition, not a silently masked training example."""
-    ids = list(range(len(data))) if lanes is None else list(lanes)
+    ids = range(len(data)) if lanes is None else lanes
     if len(ids) != len(data):
         raise ValueError("public evidence lane mismatch")
     available = context_view(data,"source_availability")
@@ -197,11 +184,11 @@ def encoder_context(data):
     """
     out = data.copy()
     _, marks = hidden_slot_view(out)
-    for row in marks:
-        groups = {}
-        for slot, rel in enumerate(row[:,7]):
-            if rel > 0:
-                row[slot,7] = groups.setdefault(int(rel), slot+1) / HIDDEN_SLOTS
+    relations = marks[:, :, 7]
+    rows, slots = np.nonzero(relations > 0)
+    if len(rows):
+        same = relations[rows] == relations[rows, slots, None]
+        relations[rows, slots] = (same.argmax(1) + 1) / HIDDEN_SLOTS
     return out
 
 
@@ -245,6 +232,9 @@ def fool_center_map():
     tarot="fool magician high_priestess empress emperor heirophant lovers chariot justice hermit wheel_of_fortune strength hanged_man death temperance devil tower star moon sun judgement world".split()
     planets="mercury venus earth mars jupiter saturn uranus neptune pluto planet_x ceres eris".split()
     return [(0,0)]+[(base+i,IDS["center"]["c_"+name]+1) for base,names in ((1,tarot),(31,planets)) for i,name in enumerate(names)]
+
+
+_FOOL_IDS = tuple(key for key, _ in fool_center_map())
 
 
 def public_fool_center(packet,row):
@@ -378,19 +368,30 @@ class Packet:
                 raise ValueError("invalid successor packet")
         validate_context(self.history, counts)
         require_clean_context(self.history)
-        for r in range(n):
-            public_fool_center(self,r)
-        for r, col in zip(*np.nonzero(self.order_valid), strict=True):
+        return self._validate_proposals_and_fool()
+
+    def _validate_proposals_and_fool(self):
+        if not np.isin(self.glob[:, FOOL], _FOOL_IDS).all():
+            raise ValueError("invalid compact public Fool identity")
+        r, col = np.nonzero(self.order_valid)
+        if len(r):
             sel = self.order_selector[r, col]
-            if sel not in (JOKER_SELECTOR, HAND_SELECTOR):
+            if ((sel != JOKER_SELECTOR) & (sel != HAND_SELECTOR)).any():
                 raise ValueError("unknown order proposal selector")
-            size = counts[r, int(sel == JOKER_SELECTOR)]
+            for selector in (JOKER_SELECTOR, HAND_SELECTOR):
+                if ((self.order_valid & (self.order_selector == selector)).sum(1) > ORDER_PROPOSALS).any():
+                    raise ValueError("order proposal overflow")
+            size = np.where(sel == JOKER_SELECTOR, self.zone_counts[r, 1], self.zone_counts[r, 0])[:, None]
             picks = self.order_picks[r, col]
-            public = [int(m) for m in self.plays[r] if m > 0][:2]
-            if self.order_masks[r, col] not in public:
-                raise ValueError("unqualified order proposal mask")
-            if size < 2 or sorted(picks[:size]) != list(range(size)) or (picks[size:] != -1).any():
+            slots = np.arange(WIDTH)
+            # Sorting puts the -1 padding first, followed by 0 .. size-1.
+            if ((size < 2).any() or (picks[slots >= size] != -1).any()
+                    or (np.sort(picks, axis=1) != np.maximum(slots - (WIDTH - size), -1)).any()):
                 raise ValueError("order proposal is not a full public permutation")
+            positive = self.plays > 0
+            public = positive & (positive.cumsum(1) <= 2)
+            if not (public[r] & (self.plays[r] == self.order_masks[r, col, None])).any(1).all():
+                raise ValueError("unqualified order proposal mask")
         invalid = ~self.order_valid
         if ((self.order_picks[invalid] != -1).any() or (self.order_features[invalid] != 0).any()
                 or (self.order_selector[invalid] != -1).any() or (self.order_masks[invalid] != 0).any()):
@@ -399,14 +400,17 @@ class Packet:
 
     def device(self, dev, hctx):
         require_clean_context(self.history)
+        return self._device_inputs(dev, hctx)
+
+    def _device_inputs(self, dev, hctx):
         c = dict(zip(("glob", "items", "plays", "values", "public_history"),
-                     (torch.from_numpy(np.ascontiguousarray(v)).to(dev) for v in (*self.arrays()[:4],encoder_context(self.history))), strict=True))
-        c["order"] = tuple(torch.from_numpy(np.ascontiguousarray(v)).to(dev) for v in self.arrays()[5:9])
+                     (torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True) for v in (*self.arrays()[:4],encoder_context(self.history))), strict=True))
+        c["order"] = tuple(torch.from_numpy(np.ascontiguousarray(v)).to(dev, non_blocking=True) for v in self.arrays()[5:9])
         c["fool"] = c["glob"][:, FOOL].long()
         c["glob"] = c["glob"].clone()
         c["glob"][:, FOOL] = 0
         bits = ((np.asarray(hctx)[:, :WIDTH] >> 9) & 1) << np.arange(WIDTH)
-        c["forced"] = torch.from_numpy(bits.sum(1).astype(np.int32)).to(dev)
+        c["forced"] = torch.from_numpy(bits.sum(1).astype(np.int32)).to(dev, non_blocking=True)
         return c
 
 
@@ -461,7 +465,10 @@ def unpack_macro(action, row, *, cap=None):
 
 
 def validate_specs(mask, spec, counts):
-    counts = validate_zone_counts(counts, len(mask))
+    _validate_specs(mask, spec, validate_zone_counts(counts, len(mask)))
+
+
+def _validate_specs(mask, spec, counts):
     if (mask.shape != (len(counts), N_ACTIONS) or spec.shape != (len(counts), N_SELECTORS, 3)
             or mask.dtype != np.uint8 or spec.dtype != np.int32 or (mask > 1).any()):
         raise ValueError("successor mask/spec mismatch")
@@ -496,35 +503,8 @@ def transition_flags(flags, active):
     return flags[:, :4]
 
 
-def pack_proposals(rows, masks, counts):
-    """Native table carries the exact public candidate it evaluated."""
-    if len(rows) != len(masks) or len(rows) != len(counts):
-        raise ValueError("proposal lane count mismatch")
-    n = len(rows)
-    picks = np.full((n, PROPOSALS, WIDTH), -1, np.int32)
-    features = np.zeros((n, PROPOSALS, ORDER_FEATURES), np.float32)
-    valid = np.zeros((n, PROPOSALS), bool)
-    selector = np.full((n, PROPOSALS), -1, np.int32)
-    source_mask = np.zeros((n, PROPOSALS), np.int32)
-    for r, proposals in enumerate(rows):
-        if len(proposals) > PROPOSALS:
-            raise ValueError("order proposal overflow")
-        seen, per_selector = set(), {JOKER_SELECTOR: 0, HAND_SELECTOR: 0}
-        for j, (sel, order, mask, f) in enumerate(proposals):
-            if sel not in per_selector or mask not in masks[r]:
-                raise ValueError("unqualified order proposal")
-            key = sel, tuple(order), mask
-            per_selector[sel] += 1
-            if (key in seen or per_selector[sel] > ORDER_PROPOSALS or len(order) != WIDTH
-                    or len(f) != ORDER_FEATURES or not np.isfinite(np.asarray(f, np.float32)).all()):
-                raise ValueError("invalid or duplicate order proposal")
-            seen.add(key)
-            picks[r, j], features[r, j], valid[r, j], selector[r, j], source_mask[r, j] = order, f, True, sel, mask
-    return picks, features, valid, selector, source_mask
-
-
 class Buffers:
-    """Single exact computed packet, one table/call per root; no old-shape inference."""
+    """Compute the public evidence first, before previewing supported batches."""
     def __init__(self, core, n):
         require_public_core(core)
         self.core, self.n = core, n
@@ -533,17 +513,36 @@ class Buffers:
 
     def rows(self, active, on):
         on = np.asarray(on, np.int64)
-        if len(set(on.tolist())) != len(on) or (on < 0).any() or (on >= self.n).any() or not np.asarray(active)[on].all():
+        n = len(on)
+        if (on.ndim != 1 or active.shape != (self.n,) or active.dtype != np.uint8
+                or (on < 0).any() or (on >= self.n).any() or not active[on].all()
+                or len(np.unique(on)) != n):
             raise ValueError("inactive lane")
-        counts = validate_zone_counts(self.core.actor_zone_counts(on.tolist()), len(on), on)
-        context = public_contexts(self.core, on)
-        validate_context(context,counts)
-        require_clean_context(context,on)
+        lanes = on.tolist()
+        counts, context = _context_rows(self.core, lanes)
+        validate_zone_counts(counts, n, on)
+        validate_context(context, counts)
+        require_clean_context(context, on)
         self.core.computed(active, *self.base)
-        masks = [[int(v) for v in row if v > 0][:2] for row in self.base[2][on]]
-        tables = pack_proposals(self.core.public_order_proposals(on.tolist(), masks), masks, counts)
-        packet = Packet(*(a[on] for a in self.base), context, *tables, counts)
-        return packet.validate()
+        base = tuple(a[on] for a in self.base)
+        shape = (n, PROPOSALS)
+        tables = (np.empty((*shape, WIDTH), np.int32), np.empty((*shape, ORDER_FEATURES), np.float32),
+                  np.zeros(shape, bool), np.empty(shape, np.int32), np.empty(shape, np.int32))
+        self.core.public_orders_into(lanes, base[2], *tables)
+        # Shapes and dtypes are fixed by these allocations and native borrows.
+        # Keep the returned snapshot independent of the next computed batch.
+        if not all(np.isfinite(a).all() for a in (base[0], base[1], base[3], tables[1])):
+            raise ValueError("invalid successor packet")
+        return Packet(*base, context, *tables, counts)._validate_proposals_and_fool()
+
+    def decide(self, model, dev, buf, active):
+        """Consume the just-validated packet before exposing its mutable arrays."""
+        on = np.flatnonzero(active)
+        packet = self.rows(active, on)
+        # With a full batch the native rows already have the required order.
+        b = buf if len(on) == self.n else tuple(a[on] for a in buf)
+        result = _actor_from_valid_packet(model, dev, *b, packet)
+        return on, b, packet, result
 
 
 class OrderAdapter(OrderProposalResidual):
@@ -840,8 +839,13 @@ def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample
     action/selector ABI receipt. No set-equivalent action label or recovery
     from historical width-five trajectories is accepted.
     """
-    counts = packet.validate().zone_counts
-    validate_specs(mask, spec, counts)
+    return _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet.validate(),
+                                    forced=forced, sample=sample)
+
+
+def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False):
+    counts = packet.zone_counts
+    _validate_specs(mask, spec, counts)
     if (obs.shape != (len(counts), 8282) or sel.shape != (len(counts), 44) or hctx.shape != (len(counts), 32)
             or obs.dtype != np.float32 or sel.dtype != np.float32 or hctx.dtype != np.int32
             or not np.isfinite(obs).all() or not np.isfinite(sel).all()):
@@ -857,10 +861,10 @@ def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample
     if (rows != WIDTH or not np.array_equal((hand[...,0] > 0).sum(1),counts[:,0])
             or not np.array_equal(marks[:,:WIDTH,0] == 1, (hand[...,0] > 0) & (hand[...,7] > 0))):
         raise ValueError("hidden-slot context does not match public hand concealment")
-    c = packet.device(dev, hctx)
+    c = packet._device_inputs(dev, hctx)
 
     def tensor(z):
-        return torch.from_numpy(np.ascontiguousarray(z)).to(dev)
+        return torch.from_numpy(np.ascontiguousarray(z)).to(dev, non_blocking=True)
 
     with torch.autocast(torch.device(dev).type, enabled=False):
         out = successor_forward(model, tensor(np.concatenate([obs, sel], 1)), obs, c)

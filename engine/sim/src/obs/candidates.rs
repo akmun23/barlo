@@ -325,8 +325,10 @@ impl<'game> Scenarios<'game> {
 		// first one too, is a fair draw.
 		let share = Xorshift::new(rng::splitmix64(hand_id)).unit();
 		let hook = g.blind.active(crate::data::BlindKind::Hook);
-		let views: Vec<Game> = if shuffled || hidden_hand || hook {
-			(0..samples)
+		// Hook alone changes only slot annotations. All RNGs use the same view.
+		let view_count = if shuffled || hidden_hand { samples } else { usize::from(hook && samples > 0) };
+		let views: Vec<Game> = if view_count > 0 {
+			(0..view_count)
 				.map(|i| {
 					let mut v = if shuffled {
 						let at = (share + num::float(i) / num::float(samples)).fract();
@@ -379,7 +381,11 @@ impl<'game> Scenarios<'game> {
 	/// [`Scenarios::new`].
 	#[must_use]
 	pub fn view(&self, i: usize) -> &Game {
-		if self.views.is_empty() { self.g } else { &self.views[i] }
+		match self.views.as_slice() {
+			[] => self.g,
+			[only] => only,
+			views => &views[i],
+		}
 	}
 
 	/// The reseeded RNG of scenario `i`.

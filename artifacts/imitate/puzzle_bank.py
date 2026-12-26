@@ -240,25 +240,28 @@ def collect(model, dev, games, base, write, lanes=128, roles=()):
         if not live.any():
             env.close()
             return have
-        on = np.flatnonzero(live)
-        b = [z[on] for z in buf]
         try:
-            packet = seen.rows(live, on)
+            on, b, packet, result = seen.decide(model, dev, buf, live)
         except exact.UnsupportedPublicEvidence as e:
             for lane in {i for i, _ in e.details}:
                 finish(lane)
             continue
-        a, p = lb.numpy_moves(exact.actor(model, dev, *b, packet))
-        scripts = core.recorded_scripts(on.tolist())
-        prints = core.policy_fingerprints(on.astype(np.int64), *buf)
-        for j, i in enumerate(on):
+        a, p = lb.numpy_moves(result)
+        choices = np.flatnonzero(b[2].sum(1) >= 2)
+        lanes_to_record = on[choices]
+        scripts = core.recorded_scripts(lanes_to_record.tolist())
+        prints = core.policy_fingerprints(lanes_to_record, *buf)
+        for j, i, script, fingerprint in zip(choices, lanes_to_record, scripts, prints, strict=True):
             now = cells(b[0][j], game[i]["deck"])
-            if now and b[2][j].sum() >= 2:
-                if not scripts[j].startswith(game[i]["script"]):
-                    raise RuntimeError("a game's record changed its past")
-                have.update(now)
-                game[i]["script"] = scripts[j]
-                game[i]["decisions"].append(dict(length=len(scripts[j]), cells=sorted(now), **lb.root_at(b, a, p, packet, prints, j)))
+            if not now:
+                continue
+            if not script.startswith(game[i]["script"]):
+                raise RuntimeError("a game's record changed its past")
+            have.update(now)
+            game[i]["script"] = script
+            game[i]["decisions"].append(dict(
+                length=len(script), cells=sorted(now), **lb.root_at(b, a, p, packet, fingerprint, j)))
+        for j, i in enumerate(on):
             if wish[i] is not None:
                 move = pursue(b[0][j], b[2][j], b[3][j], wish[i], int(a[j]), rng)
                 if move != a[j]:

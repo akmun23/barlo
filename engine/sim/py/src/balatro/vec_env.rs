@@ -271,6 +271,108 @@ impl PyBalatroVecEnv {
 			}).collect()
 		})))
 	}
+	/// Compact rows in caller order. Unknown history must never enter the packet,
+	/// even when the caller inspects an unsupported root for diagnostics.
+	fn public_contexts_into(
+		&self, py: Python<'_>, lanes: Vec<usize>, counts: &Bound<'_, PyArrayDyn<i32>>,
+		context: &Bound<'_, PyArrayDyn<f32>>,
+	) -> PyResult<()> {
+		const ZONES: usize = sim::balatro::ACTOR_ZONE_LIMITS.len();
+		const WIDTH: usize = sim::obs::TAG_CONTEXT_COLUMNS + sim::obs::PUBLIC_HISTORY_CONTEXT_V1_COLUMNS
+			+ sim::obs::PUBLIC_DISCARD_CONTEXT_V1_COLUMNS + 3 + sim::obs::PUBLIC_COPY_CONTEXT_V1_COLUMNS
+			+ sim::joker_belief::PUBLIC_JOKER_MEMORY_COLUMNS + 1
+			+ sim::obs::MAX_HAND * sim::belief::PUBLIC_SLOT_MARK_COLUMNS
+			+ sim::balatro::PUBLIC_RESOURCE_CONTEXT_V1_COLUMNS;
+		if lanes.iter().any(|&i| i >= self.envs.len()) {
+			return Err(PyValueError::new_err("invalid public context lane"));
+		}
+		let mut counts = borrow(counts.as_unbound(), py, &[lanes.len(), ZONES])?;
+		let mut context = borrow(context.as_unbound(), py, &[lanes.len(), WIDTH])?;
+		let rows = (lanes, slice(&mut counts)?.par_chunks_mut(ZONES), slice(&mut context)?.par_chunks_mut(WIDTH));
+		py.detach(|| self.pool.install(|| {
+			rows.into_par_iter().for_each(|(i, counts, row)| {
+				let g = self.envs[i].game();
+				counts.copy_from_slice(&sim::balatro::actor_zone_counts(g).map(sim::num::id));
+				let known = !g.history.raw_history_unknown;
+				let mut offset = 0;
+				let mut append = |segment: &[f32]| {
+					row[offset..offset + segment.len()].copy_from_slice(segment);
+					offset += segment.len();
+				};
+				append(&sim::obs::public_tag_context(g));
+				if known {
+					append(&sim::obs::public_history_context_v1(g));
+				} else {
+					append(&[0.0; sim::obs::PUBLIC_HISTORY_CONTEXT_V1_COLUMNS]);
+				}
+				append(&sim::obs::public_discard_context_v1(g));
+				append(&[1.0, f32::from(known), 1.0]);
+				append(&sim::obs::public_copy_context_v1(g));
+				append(&sim::joker_belief::public_joker_memory(g));
+				append(&[f32::from(sim::belief::public_hidden_marks_available(g))]);
+				append(sim::belief::public_hidden_slot_marks(g).as_flattened());
+				append(&sim::balatro::public_resource_context_v1(g));
+			});
+		}));
+		Ok(())
+	}
+
+	/// Score the first two positive computed masks and write padded proposal tables.
+	#[expect(clippy::too_many_arguments, clippy::needless_pass_by_value, reason = "typed numpy proposal buffers")]
+	fn public_orders_into(
+		&self, py: Python<'_>, lanes: Vec<usize>, plays: PyReadonlyArray2<'_, i32>,
+		picks: &Bound<'_, PyArrayDyn<i32>>, features: &Bound<'_, PyArrayDyn<f32>>,
+		valid: &Bound<'_, PyArrayDyn<bool>>, selectors: &Bound<'_, PyArrayDyn<i32>>,
+		masks: &Bound<'_, PyArrayDyn<i32>>,
+	) -> PyResult<()> {
+		const P: usize = 2 * sim::obs::ORDER_PROPOSALS;
+		const F: usize = sim::obs::ORDER_PROPOSAL_FEATURES;
+		let n = lanes.len();
+		if lanes.iter().any(|&i| i >= self.envs.len()) {
+			return Err(PyValueError::new_err("invalid public order lane"));
+		}
+		let plays = input(&plays, "plays", &[n, COMP_PLAYS])?;
+		let mut picks = borrow(picks.as_unbound(), py, &[n, P, MAX_PICKS])?;
+		let mut features = borrow(features.as_unbound(), py, &[n, P, F])?;
+		let mut valid = borrow(valid.as_unbound(), py, &[n, P])?;
+		let mut selectors = borrow(selectors.as_unbound(), py, &[n, P])?;
+		let mut masks = borrow(masks.as_unbound(), py, &[n, P])?;
+		let rows = (lanes, plays.par_chunks(COMP_PLAYS), slice(&mut picks)?.par_chunks_mut(P * MAX_PICKS),
+			slice(&mut features)?.par_chunks_mut(P * F), slice(&mut valid)?.par_chunks_mut(P),
+			slice(&mut selectors)?.par_chunks_mut(P), slice(&mut masks)?.par_chunks_mut(P));
+		py.detach(|| self.pool.install(|| {
+			rows.into_par_iter().try_for_each(|(i, plays, picks, features, valid, selectors, masks)| {
+				picks.fill(-1);
+				features.fill(0.0);
+				valid.fill(false);
+				selectors.fill(-1);
+				masks.fill(0);
+				let mut roots = [CardMask::EMPTY; 2];
+				let mut len = 0;
+				for &m in plays.iter().filter(|&&m| m > 0).take(2) {
+					if m >= 1 << MAX_HAND { return Err("invalid public order mask"); }
+					roots[len] = CardMask::from_bits(m as u32);
+					len += 1;
+				}
+				let env = &self.envs[i];
+				let (joker, held) = env.order_available();
+				let proposals = sim::obs::order_proposals(env.game(), &roots[..len], joker, held);
+				if proposals.len() > P { return Err("order proposal overflow"); }
+				for (j, p) in proposals.iter().enumerate() {
+					if proposals[..j].iter().any(|q| (q.selector, q.mask, q.picks) == (p.selector, p.mask, p.picks)) {
+						return Err("duplicate order proposal");
+					}
+					picks[j * MAX_PICKS..(j + 1) * MAX_PICKS].copy_from_slice(&p.picks);
+					features[j * F..(j + 1) * F].copy_from_slice(&p.features);
+					valid[j] = true;
+					selectors[j] = p.selector;
+					masks[j] = i32::try_from(p.mask).map_err(|_| "invalid proposal source mask")?;
+				}
+				Ok(())
+			})
+		})).map_err(PyValueError::new_err)
+	}
+
 	/// Bounded full legal-order proposals from the same public candidate masks.
 	fn public_order_proposals(&self, py: Python<'_>, lanes:Vec<usize>, masks:Vec<Vec<u32>>) -> PyResult<Vec<Vec<(i32,Vec<i32>,u32,Vec<f32>)>>> {
 		if lanes.len()!=masks.len() || lanes.iter().enumerate().any(|(k,&i)|i>=self.envs.len()||lanes[..k].contains(&i)) || masks.iter().any(|m|m.len()>2||m.iter().any(|&v|v==0||v>=1<<MAX_HAND)) {return Err(PyValueError::new_err("invalid public order proposal roots/masks"));}
