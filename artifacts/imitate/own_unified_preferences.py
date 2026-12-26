@@ -27,9 +27,10 @@ import torch
 from antezero_agent.env import ACTIONS
 from computed import load_policy
 from imitate import cool, gpu
-from label_journal import JOURNAL, encode, sha
+from label_journal import JOURNAL, encode, sha, task_hash
+from mechanic_terminal_teacher import PREPARED, stage_tasks
 from own_action_teacher import allowed
-from own_terminal_teacher import BASE, MODEL, Native
+from own_terminal_teacher import BASE, MODEL, Native, score, worlds
 from selfplay_own import add_win_head
 from train_blind_preferences import canonical, logps, macro
 
@@ -57,6 +58,7 @@ STEMS = (
     "early_strategic_teacher",
     "own_action_teacher",
     "rescue_disagreement",
+    *PREPARED,
 )
 
 
@@ -142,8 +144,126 @@ class Provenance:
             else [(n, json.loads(m)) for n, m in self.db.execute("select name,metadata from runs")]
         )
         self.cache = {}
+        self.prepared_cache = {}
+
+    def bank(self, name):
+        if name not in self.cache:
+            self.cache[name] = {
+                k: json.loads(v) for k, v in self.db.execute("select task,value from results where name=?", (name,))
+            }
+        return self.cache[name]
+
+    def prepared(self, stem, report, plan, digest):
+        """Verify the complete prepared manifest, both panels and journal generations.
+
+        A legacy/other-wheel journal with coincident task rows is not evidence
+        for this exact manifest, even if its native wheel was otherwise qualified.
+        """
+        stages = PREPARED[stem]
+        if (
+            tuple(plan.get("stages", ())) != stages
+            or plan.get("model_sha") != self.model
+            or plan.get("ranker_sha") != self.ranker
+            or plan.get("wheel_sha") != self.native
+        ):
+            return {}
+        rows = [r["root"] for r in plan["roots"]]
+        arms = {i: [macro(*a) for a in r["actions"]] for i, r in enumerate(plan["roots"])}
+        found = [
+            [(name, meta) for name, meta in self.runs if name.startswith(f"{stem}-{stage}:")]
+            for stage in ("discovery", "confirm")
+        ]
+        if any(len(g) != 1 for g in found):
+            return {}
+        (dn, dm), (cn, cm) = [g[0] for g in found]
+        version = dm.get("version")
+        if not isinstance(version, str) or version != cm.get("version"):
+            return {}
+        parts = version.split(":")
+        if len(parts) != 7 or parts[:2] != ["prepared-1", "cuda-bf16"] or parts[5] != digest:
+            return {}
+        slots, discovery, confirm = map(int, parts[2:5])
+        if slots <= 0 or not (0 < discovery <= 100 and 0 < confirm <= 100) or not parts[6]:
+            return {}
+
+        def panel(name, meta, stage, tasks):
+            required = dict(
+                tasks=task_hash(tasks, rows),
+                model=self.model,
+                ranker=self.ranker,
+                native=self.native,
+                method="grade",
+                version=version,
+            )
+            if meta != required or name != f"{stem}-{stage}:" + hashlib.sha256(encode(meta).encode()).hexdigest()[:20]:
+                return None
+            bank = self.bank(name)
+            keys = {encode(t) for t in tasks}
+            if keys != bank.keys() or len(keys) != len(tasks):
+                return None
+            # The journal is terminal evidence only; never reinterpret score,
+            # blind-clear, or truncated values as an actual won/ante result.
+            if any(
+                v is not None
+                and (
+                    not isinstance(v, list)
+                    or len(v) != 2
+                    or type(v[0]) is not bool
+                    or type(v[1]) is not int
+                    or not 1 <= v[1] <= 9
+                )
+                for v in bank.values()
+            ):
+                return None
+            return {t: bank[encode(t)] for t in tasks}
+
+        d = panel(dn, dm, "discovery", stage_tasks(arms, stages[0], discovery))
+        if d is None:
+            return {}
+        finals, records = {}, {}
+        for i, cs in arms.items():
+            w = worlds(i, stages[0], discovery)
+            vals = [score(d, i, a, w) for a in cs]
+            valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
+            if 0 not in valid or len(valid) < 2:
+                continue
+            finals[i] = [cs[j] for j in valid]
+            records[i] = dict(root_index=i, root=rows[i], actions=cs, discovery=vals, seeds=w)
+        c = panel(cn, cm, "confirm", stage_tasks(finals, stages[1], confirm))
+        if c is None:
+            return {}
+        for i, r in records.items():
+            w = worlds(i, stages[1], confirm)
+            r.update(
+                confirmation_actions=finals[i],
+                confirmation=[score(c, i, a, w) for a in finals[i]],
+                confirmation_seeds=w,
+            )
+        expected = json.loads(encode(list(records.values())))
+        return {r["root_index"]: r for r in expected} if report.get("roots") == expected else {}
+
+    def prepared_label(self, stem, report, r, actions, values, seeds):
+        if not hasattr(self, "prepared_cache"):
+            self.prepared_cache = {}
+        if stem not in self.prepared_cache or self.prepared_cache[stem][0] is not report:
+            try:
+                raw = (BASE / f"{stem}.plan.json").read_bytes()
+                plan = json.loads(raw)
+                source = "overnight_coverage.jsonl.gz"
+                if plan.get("source_path", source) != source or plan.get("source_sha") != sha(BASE / source):
+                    raise ValueError("prepared source differs")
+                prepared = self.prepared(stem, report, plan, hashlib.sha256(raw).hexdigest())
+            except (OSError, KeyError, TypeError, ValueError, sqlite3.Error):
+                prepared = {}
+            self.prepared_cache[stem] = (report, prepared)
+        row = self.prepared_cache[stem][1].get(r.get("root_index"))
+        if row == r and row is not None and (actions, values, seeds) == terminal(stem, row):
+            return f"verified:gpu:{self.native}"
+        return "unverified"
 
     def label(self, stem, report, r, actions, values, seeds):
+        if stem in PREPARED:
+            return self.prepared_label(stem, report, r, actions, values, seeds)
         prefix = journal_prefix(stem, report) + ":"
         # Current writer's config is useful metadata, but the definitive
         # provenance is the durable journal row matching these actual outcomes.
@@ -167,11 +287,7 @@ class Provenance:
         for name, meta in self.runs:
             if not name.startswith(prefix):
                 continue
-            if name not in self.cache:
-                self.cache[name] = {
-                    k: json.loads(v) for k, v in self.db.execute("select task,value from results where name=?", (name,))
-                }
-            bank = self.cache[name]
+            bank = self.bank(name)
             if not expected.keys() <= bank.keys():
                 continue
             same = all(bank[k] == v for k, v in expected.items())
@@ -736,6 +852,56 @@ def selftest():
     )
     for stem in ("voucher_terminal_teacher", "v8_relabel_teacher"):
         assert stem in STEMS and journal_prefix(stem, {}) == stem + "-confirm"
+    # Prepared reports require the exact whole manifest and both complete
+    # journals: neither qualified prior wheels nor prior wrapper labels count.
+    stem = "chance_consumable_teacher"
+    stages = PREPARED[stem]
+    r = dict(deck="b_red", seed=1, script="seed ABC deck b_red stake 8", fingerprint=[1, 2])
+    cs = [macro(*a) for a in actions]
+    plan = dict(stages=stages, model_sha="m", ranker_sha="r", wheel_sha="n", roots=[dict(root=r, actions=actions)])
+    digest = hashlib.sha256(encode(plan).encode()).hexdigest()
+    v = f"prepared-1:cuda-bf16:64:2:2:{digest}:fixture"
+    proof.runs, proof.cache = [], {}
+    arms = {0: cs}
+    for phase, stage in zip(("discovery", "confirm"), stages, strict=True):
+        tasks = stage_tasks(arms, stage, 2)
+        meta = dict(tasks=task_hash(tasks, [r]), model="m", ranker="r", native="n", method="grade", version=v)
+        name = f"{stem}-{phase}:" + hashlib.sha256(encode(meta).encode()).hexdigest()[:20]
+        proof.runs.append((name, meta))
+        proof.cache[name] = {encode(t): win if t[1] == cs[0] else lose for t in tasks}
+    report = json.loads(
+        encode(
+            dict(
+                roots=[
+                    dict(
+                        root_index=0,
+                        root=r,
+                        actions=cs,
+                        discovery=[[win] * 2, [lose] * 2],
+                        seeds=worlds(0, stages[0], 2),
+                        confirmation_actions=cs,
+                        confirmation=[[win] * 2, [lose] * 2],
+                        confirmation_seeds=worlds(0, stages[1], 2),
+                    )
+                ]
+            )
+        )
+    )
+    assert proof.prepared(stem, report, plan, digest)
+    assert not proof.prepared(stem, report, plan, "changed-manifest")
+    proof.qualified.add("old")
+    assert not proof.prepared(stem, report, dict(plan, wheel_sha="old"), digest)
+    name, meta = proof.runs[1]
+    proof.runs[1] = (name, dict(meta, version=1))
+    assert not proof.prepared(stem, report, plan, digest)
+    proof.runs[1] = (name, dict(meta, tasks="different-order"))
+    assert not proof.prepared(stem, report, plan, digest)
+    proof.runs[1] = (name, dict(meta, native="old"))
+    assert not proof.prepared(stem, report, plan, digest)
+    proof.runs[1] = (name, meta)
+    saved = proof.cache[name].pop(next(iter(proof.cache[name])))
+    assert saved is not None and not proof.prepared(stem, report, plan, digest)
+    assert all(s in STEMS and journal_prefix(s, {}) == s + "-confirm" for s in PREPARED)
     print("terminal evidence, paired signs, grouped split and strict journal provenance regression passed", flush=True)
 
 

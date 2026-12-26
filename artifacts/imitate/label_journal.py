@@ -26,8 +26,8 @@ def encode(value):
     return json.dumps(value, separators=(",", ":"), sort_keys=True)
 
 
-def signature(tasks, roots, model_path, ranker_path, method, version):
-    """Root replay identity and simulator/checkpoint hashes, not just row count."""
+def task_hash(tasks, roots):
+    """Ordered tasks and full root replay identities."""
     h = hashlib.sha256()
     for t in tasks:
         h.update(encode(t).encode())
@@ -35,9 +35,14 @@ def signature(tasks, roots, model_path, ranker_path, method, version):
     for r in roots:
         h.update(encode([r.get("deck"), r.get("seed"), r.get("fingerprint"), r["script"]]).encode())
         h.update(b"\n")
+    return h.hexdigest()
+
+
+def signature(tasks, roots, model_path, ranker_path, method, version):
+    """Root replay identity and simulator/checkpoint hashes, not just row count."""
     wheel = next(Path(antezero_sim.__file__).parent.glob("*.so"))
     meta = dict(
-        tasks=h.hexdigest(),
+        tasks=task_hash(tasks, roots),
         model=sha(model_path),
         ranker=sha(ranker_path) if ranker_path else None,
         native=sha(wheel),
