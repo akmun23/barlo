@@ -25,7 +25,15 @@ import antezero_sim as sim
 import numpy as np
 import torch
 from antezero_agent.env import ACTIONS
-from computed import load_policy
+from computed import (
+    DIRECT_CONTRACT,
+    DIRECT_NATIVE_SHA,
+    DIRECT_PATCH_SHA,
+    DIRECT_SIZE,
+    Buffers,
+    DirectScoring,
+    load_policy,
+)
 from imitate import cool, gpu
 from label_journal import CLEAN_NATIVE, CLEAN_STEM, JOURNAL, encode, journal_path, sha, task_hash
 from mechanic_terminal_teacher import PREPARED, check_plan_collisions, clean_episodes, clean_plan_source, stage_tasks
@@ -186,14 +194,19 @@ class Provenance:
         parts = version.split(":")
         if stem == CLEAN_STEM:
             if (
-                self.native != CLEAN_NATIVE or len(parts) != 9 or parts[0] != "prepared-2"
-                or parts[1] not in ("cuda-fp32", "cpu-fp32") or parts[5] != digest
+                self.native != CLEAN_NATIVE
+                or len(parts) != 9
+                or parts[0] != "prepared-2"
+                or parts[1] not in ("cuda-fp32", "cpu-fp32")
+                or parts[5] != digest
                 or parts[7:] != ["2", "6" if parts[1] == "cuda-fp32" else "2"]
             ):
                 return {}
         elif (
-            len(parts) != 7 or parts[0] != "prepared-1"
-            or parts[1] not in ("cuda-bf16", "cpu-fp32") or parts[5] != digest
+            len(parts) != 7
+            or parts[0] != "prepared-1"
+            or parts[1] not in ("cuda-bf16", "cpu-fp32")
+            or parts[5] != digest
             or self.native == CLEAN_NATIVE
         ):
             return {}
@@ -378,8 +391,10 @@ def clean_winner_controls(proof, excluded):
     if parts["train"] < 8 or min(parts["val"], parts["test"]) < 3:
         raise RuntimeError("insufficient exact corrected winner-retention controls")
     return rows, {
-        "source_sha": manifest["source_sha"], "manifest_sha": plan["source_manifest_sha"],
-        "groups": len({seed_group(r) for r in rows}), "splits": dict(parts),
+        "source_sha": manifest["source_sha"],
+        "manifest_sha": plan["source_manifest_sha"],
+        "groups": len({seed_group(r) for r in rows}),
+        "splits": dict(parts),
     }
 
 
@@ -840,8 +855,14 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         "hand_emb.",
         "computed.pick.",
     )
+    direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
     for name, q in model.named_parameters():
-        q.requires_grad_(name.startswith(heads))
+        q.requires_grad_(name.startswith("computed.direct.") if direct else name.startswith(heads))
+    if direct and {name for name, q in model.named_parameters() if q.requires_grad} != {
+        "computed.direct.glob.weight",
+        "computed.direct.item.weight",
+    }:
+        raise ValueError("direct-feature training must freeze the entire original actor")
     opt = torch.optim.AdamW([q for q in model.parameters() if q.requires_grad], lr=args.lr, weight_decay=0.01)
 
     def metrics(part):
@@ -1041,6 +1062,15 @@ def train(model, data, roots, pref, ties, controls, args, metadata, device, save
         return
     ck = torch.load(args.start, map_location="cpu", weights_only=True)
     ck["model"] = best[1]
+    if direct:
+        ck["direct_scoring_contract"] = dict(
+            version=DIRECT_CONTRACT,
+            required_native=DIRECT_NATIVE_SHA,
+            label_native=CLEAN_NATIVE,
+            input_size=DIRECT_SIZE,
+            patch_sha=DIRECT_PATCH_SHA,
+            published=False,
+        )
     ck["distill"] = {
         **metadata,
         "objective": objective,
@@ -1169,6 +1199,43 @@ def selftest():
     print("terminal evidence, paired signs, grouped split and strict journal provenance regression passed", flush=True)
 
 
+def direct_training_contract(args, metadata):
+    """The new wheel changes only the sidecar input; clean labels stay V8-proven.
+
+    This is not a generic qualified-native bypass, or authorization to deploy
+    a new tensor contract through the ordinary PPO candidate evaluator.
+    """
+    from own_curriculum import CLEAN_ACTOR
+
+    if metadata["native"] != DIRECT_NATIVE_SHA:
+        if args.out.name.startswith("clean_direct_"):
+            raise ValueError("direct scoring candidate namespace requires exact V16 native")
+        return metadata["native"]
+    if (
+        metadata["model"] != CLEAN_ACTOR
+        or args.qualified_native
+        or (args.sources is not None and list(args.sources) != [CLEAN_STEM])
+        or sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA
+    ):
+        raise ValueError("direct scoring requires exact corrected native patch, own b25, and clean labels only")
+    args.sources = [CLEAN_STEM]
+    args.selection = "grouped"
+    if args.run and (
+        args.out.parent.resolve() != BASE.resolve()
+        or not args.out.name.startswith("clean_direct_")
+        or args.out.exists()
+    ):
+        raise ValueError("direct scoring candidate must have a new isolated research checkpoint")
+    metadata.update(
+        label_native=CLEAN_NATIVE,
+        direct_scoring_contract=DIRECT_CONTRACT,
+        direct_patch_sha=DIRECT_PATCH_SHA,
+        direct_input_size=DIRECT_SIZE,
+        training_parameters="zero-initialized direct adapter only; original b25 actor frozen",
+    )
+    return CLEAN_NATIVE
+
+
 def main():
     selftest()
     p = argparse.ArgumentParser(description=__doc__)
@@ -1223,14 +1290,16 @@ def main():
     }
     if any(len(x) != 64 or any(c not in "0123456789abcdef" for c in x) for x in args.qualified_native):
         raise ValueError("qualified native values must be full SHA-256 hashes")
+    label_native = direct_training_contract(args, metadata)
+    direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
     if args.sources is None:
-        args.sources = [CLEAN_STEM] if metadata["native"] == CLEAN_NATIVE else [s for s in STEMS if s != CLEAN_STEM]
+        args.sources = [CLEAN_STEM] if label_native == CLEAN_NATIVE else [s for s in STEMS if s != CLEAN_STEM]
     metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
     metadata["qualified_native"] = list(args.qualified_native)
     metadata["audit_only"] = not args.run
     if args.run:
         metadata["training_device"] = args.device
-    proof = Provenance(metadata["model"], metadata["native"], metadata["ranker"], args.qualified_native)
+    proof = Provenance(metadata["model"], label_native, metadata["ranker"], args.qualified_native)
     try:
         roots, pref, ties, controls, status, source_hashes = load(
             args.sources, proof, not args.run, args.objective == "uncertainty"
@@ -1243,13 +1312,27 @@ def main():
     try:
         model, _ = load_policy(str(args.start), native.env.groups, "cpu")
         model = add_win_head(model, str(args.start)).eval()
-        if metadata["native"] == CLEAN_NATIVE:
+        if label_native == CLEAN_NATIVE:
             model.float()
             model.eval_fp32 = True
             torch.set_float32_matmul_precision("highest")
             torch.backends.cuda.matmul.allow_tf32 = False
             torch.backends.cudnn.allow_tf32 = False
+        if direct:
+            native.computed = Buffers(native.core, native.n, direct=True)
         roots, data, pref, ties, controls = validate(native, model, roots, pref, ties, controls)
+        if direct:
+            sample = [(r[0], a) for r in pref[:8] for a in r[1:3]] + controls[:8]
+            if not sample or not pref:
+                raise RuntimeError("no replay-verified clean terminal choices for direct features")
+            ids = np.asarray([i for i, _ in sample])
+            arms = [a for _, a in sample]
+            with torch.no_grad():
+                before = logps(model, torch.device("cpu"), data, ids, arms)
+                model.computed.direct = DirectScoring(model.d)
+                after = logps(model, torch.device("cpu"), data, ids, arms)
+            if not torch.equal(before, after):
+                raise RuntimeError("zero direct-feature adapter changed initial actor choices")
     finally:
         native.close()
     counts = collections.Counter((split(roots[r[0]]), r[4], r[5]) for r in pref)

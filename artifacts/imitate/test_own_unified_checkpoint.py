@@ -150,3 +150,29 @@ def test_grouped_validation_duplicates_cannot_inflate_seed_support():
         trainer.grouped_validation_change(source + ["rare"] * 500, seeds + ["A"] * 500, changes + [-0.5] * 500)
         == baseline
     )
+
+
+def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, monkeypatch):
+    from computed import DIRECT_CONTRACT, DIRECT_NATIVE_SHA, DIRECT_PATCH_SHA
+    from own_curriculum import CLEAN_ACTOR
+
+    monkeypatch.setattr(trainer, "BASE", tmp_path)
+    monkeypatch.setattr(trainer, "sha", lambda _: DIRECT_PATCH_SHA)
+    args = SimpleNamespace(
+        qualified_native=(), sources=None, selection="legacy", run=True, out=tmp_path / "clean_direct_candidate.pt"
+    )
+    meta = dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA)
+    assert trainer.direct_training_contract(args, meta) == trainer.CLEAN_NATIVE
+    assert args.sources == [trainer.CLEAN_STEM] and args.selection == "grouped"
+    assert meta["native"] == DIRECT_NATIVE_SHA and meta["label_native"] == trainer.CLEAN_NATIVE
+    assert meta["direct_scoring_contract"] == DIRECT_CONTRACT
+    args.sources = ["historical"]
+    with pytest.raises(ValueError, match="clean labels only"):
+        trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA))
+    args.sources = None
+    args.qualified_native = ("other",)
+    with pytest.raises(ValueError, match="clean labels only"):
+        trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA))
+    args.qualified_native = ()
+    with pytest.raises(ValueError, match="exact V16"):
+        trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=trainer.CLEAN_NATIVE))

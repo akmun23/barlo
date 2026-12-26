@@ -22,6 +22,9 @@ GLOB, FOOL, ROWS, COLS, PLAYS = (
 )  # column FOOL of the whole-game values is an id: what The Fool would copy
 GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
 
+DIRECT_NATIVE_SHA = "07c82bde23ade5d0d8c671fb020645a93e5bd90086cdadd8a41fbf1a943fa3ce"
+DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5aba1"
+DIRECT_CONTRACT = "research-direct-scoring-v16-unpublished"
 DIRECT_GLOB, DIRECT_ITEM = 61, 4
 DIRECT_SIZE = DIRECT_GLOB + ROWS * DIRECT_ITEM
 
