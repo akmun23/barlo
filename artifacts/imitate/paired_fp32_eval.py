@@ -8,6 +8,7 @@ The selected checkpoints are immutable and the panel is never training data.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import sqlite3
 import time
@@ -49,6 +50,9 @@ def paired_eval(args):
         "slots": args.slots,
         "torch": str(torch.__version__),
     }
+    device = torch.device(args.device)
+    if device.type != "cuda":
+        meta["device"] = device.type
     if list(decks) != list(DECKS):
         meta["decks"] = list(decks)
     if args.base_ranker:
@@ -72,7 +76,8 @@ def paired_eval(args):
     candidate = load_policy(args.candidate_model, probe.groups, "cpu")[0] if args.candidate_model else model
     probe.close()
     model.eval_fp32 = candidate.eval_fp32 = True
-    cool()
+    if device.type == "cuda":
+        cool()
     torch.set_num_threads(2)
     torch.set_float32_matmul_precision("highest")
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -90,11 +95,12 @@ def paired_eval(args):
                 chosen = model if phase == "base" else candidate
                 ranker_path = args.base_ranker if phase == "base" else args.ranker
                 ranker = BlindRanker(ranker_path) if ranker_path else None
-                with gpu():
-                    chosen.to("cuda").eval()
-                    rows = games(chosen, todo[i : i + meta["chunk"]], torch.device("cuda"), args.slots, ranker=ranker)
+                with gpu() if device.type == "cuda" else contextlib.nullcontext():
+                    chosen.to(device).eval()
+                    rows = games(chosen, todo[i : i + meta["chunk"]], device, args.slots, ranker=ranker)
                     chosen.to("cpu")
-                    torch.cuda.empty_cache()
+                    if device.type == "cuda":
+                        torch.cuda.empty_cache()
                 if any(r["truncated"] or not r["terminated"] for r in rows):
                     raise RuntimeError("unresolved game in validation panel")
                 with db:
@@ -153,6 +159,7 @@ def main():
     parser.add_argument("--seed-base", type=int, required=True)
     parser.add_argument("--games", type=int, default=1800)
     parser.add_argument("--slots", type=int, default=150)
+    parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument(
         "--decks", nargs="+", choices=DECKS, help="predeclared specialist confirmation panel; default all decks"
     )
