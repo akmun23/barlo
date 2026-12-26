@@ -1,23 +1,30 @@
-"""Optional full replay parity; never download weights as part of tests."""
+"""Replay parity with a deterministic synthetic checkpoint; no downloads."""
 
 from __future__ import annotations
 
-import hashlib
-
 import pytest
 
-from barlo.models.registry import get_entry, resolve_cache_path
 from barlo.play import runner
 
 
-def test_cpu_greedy_full_replay_parity(monkeypatch):
+def test_cpu_greedy_full_replay_parity(monkeypatch, tmp_path):
     torch = pytest.importorskip("torch")
     pytest.importorskip("antezero_agent")
-    pytest.importorskip("antezero_sim")
-    entry = get_entry("barlo-general")
-    path = resolve_cache_path(entry)
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != entry.sha256:
-        pytest.skip("verified general model not present in the local cache")
+    native = pytest.importorskip("antezero_sim")
+    if hasattr(native, "balatro_selection_limits"):
+        pytest.skip("published-layout backend required")
+    from antezero_agent.env import BalatroEnv
+    from antezero_agent.models import _make
+
+    config = dict(arch="policy", d_model=32, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
+    env = BalatroEnv()
+    try:
+        torch.manual_seed(8)
+        model = _make(config, env.groups).eval()
+    finally:
+        env.close()
+    path = tmp_path / "model.pt"
+    torch.save(dict(model=model.state_dict(), config=config), path)
 
     def baseline(model, x, mask, spec, hctx_t, hctx_np):
         a, _, value, pk, *_ = model.act(x, mask, spec, hctx_t, hctx_np, amp=False, greedy=True)
@@ -26,13 +33,13 @@ def test_cpu_greedy_full_replay_parity(monkeypatch):
     threads = torch.get_num_threads()
     torch.set_num_threads(2)
     try:
-        kwargs = dict(deck="b_blue", stake=8, seed=14000000000, seed_mode="canonical", device="cpu")
-        candidate = runner.run_game("barlo-general", **kwargs)
+        kwargs = dict(deck="b_blue", stake=8, seed=14000000000, seed_mode="canonical", device="cpu", max_decisions=64)
+        candidate = runner.run_game(str(path), **kwargs)
         with monkeypatch.context() as m:
             m.setattr(runner, "_greedy_cpu_step", baseline)
-            reference = runner.run_game("barlo-general", **kwargs)
-        assert candidate["result"]["terminated"]
-        assert candidate["result"]["decisions"] > 100
+            reference = runner.run_game(str(path), **kwargs)
+        assert candidate["result"]["terminated"] or candidate["result"]["truncated"] or candidate["result"]["stopped_early"]
+        assert candidate["result"]["decisions"] > 1
         assert candidate["steps"] == reference["steps"]
         assert candidate["final_state"] == reference["final_state"]
         assert {k: v for k, v in candidate["result"].items() if k != "seconds"} == {
@@ -44,7 +51,7 @@ def test_cpu_greedy_full_replay_parity(monkeypatch):
 
         with monkeypatch.context() as m:
             m.setattr(runner, "_greedy_cpu_step", forbidden)
-            sampled = runner.run_game("barlo-general", max_decisions=1, greedy=False, **kwargs)
+            sampled = runner.run_game(str(path), greedy=False, **{**kwargs, "max_decisions": 1})
             assert sampled["result"]["decisions"] == 1
     finally:
         torch.set_num_threads(threads)

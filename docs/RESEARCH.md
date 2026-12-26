@@ -42,9 +42,8 @@ cargo run --release -p oracle --bin difftest -- 20 1 300 b_red 8 0.1
 Run the scripts from the repository root after sourcing `artifacts/computed/env.sh`.
 They use local checkpoints and the engine build in `engine/target/site`.
 
-1. `successor_from_own.py` converts the pinned local `b_25_last.pt` checkpoint
-   to `own_successor.pt`. The engine policy in `successor_actor.py` and
-   `successor_prefix.py` handles ordered card choices and full hand reorders.
+1. Use the current `own_successor.pt` checkpoint. `successor_actor.py`
+   implements the public observation schema and ordered card choices.
 2. `puzzle_bank.py` records replayable Gold games. Half the games pursue
    particular items so the bank includes less common situations. The bank
    orders decisions by how often each item, role and ante has appeared.
@@ -55,31 +54,25 @@ They use local checkpoints and the engine build in `engine/target/site`.
    Unsupported or truncated continuations are withheld from the comparison.
 
 ```bash
-python artifacts/imitate/successor_from_own.py
 lab=artifacts/imitate
-python "$lab/puzzle_bank.py" --seed-base 94200000000 --out "$lab/bank-a.jsonl.gz"
-python "$lab/puzzle_bank.py" --seed-base 94300000000 --out "$lab/bank-b.jsonl.gz"
+python "$lab/puzzle_bank.py" --seed-base 94400000000 --out "$lab/bank-a.jsonl.gz"
+python "$lab/puzzle_bank.py" --seed-base 94500000000 --out "$lab/bank-b.jsonl.gz"
 python "$lab/label_batch.py" --bank "$lab/bank-a.jsonl.gz" "$lab/bank-b.jsonl.gz" --out "$lab/labels.jsonl"
 ```
 
-Bank collection replaces its output. Labelling orders all supplied banks together and resumes from the output file
-when the engine, model and settings match. Without `--bank`, the labeller
-samples decisions directly from new games.
+Keep `artifacts/imitate/seed_ledger.json` with the project. New banks reserve
+their complete seed range before collection; existing banks can be reused
+after replay validation. Labelling resumes only when the model and run settings
+match. A rebuilt simulator does not invalidate compatible checkpoints.
 
-### Checking an engine build
-
-Run `successor_native_canary.py --native-sha <sha256>` with the digest of
-the loaded native library. The default check exercises the actor interface.
-Run separately with `--capture` for replay and legal alternatives, `--death`
-for both directions of the Death card, and `--continuation` for paired
-terminal rollouts. The Death check needs the original local SQLite fixture.
-The checks never update the qualification pin. Labelling verifies both the
-binary and the actor receipt, which includes hashes of the actor, prefix
-and engine policy source files.
+Run the research tests after changes. `successor_native_canary.py` also
+provides optional actor, capture and continuation diagnostics without needing
+historical experiment databases. Native action, observation and selection
+schemas and checkpoint tensor shapes are checked directly.
 
 ## Training and evaluation
 
-Use the qualified engine build and matching `own_successor.pt` and banks.
+Use the current engine build and compatible `own_successor.pt` and banks.
 From the repository root, with the same environment as above:
 
 ```bash
@@ -94,21 +87,12 @@ Each update normally plays 15 fresh Gold games across all decks and 15
 redrawn bank starts, choosing the least practised item, role and ante first.
 Only completed games contribute terminal win targets. The checkpoint is
 replaced atomically after each update. Resume uses the original banks and
-`--updates` is the total. Keep the `*.clean.json` seed reservations in
-`artifacts/imitate/` and use unused ranges for new runs and panels.
+`--updates` is the total. The single seed ledger records held-out seeds, previous training and bank reservations. Use unused ranges for new runs and panels.
 Evaluation plays both models on every deck for each seed. It reports
 candidate minus base in percentage points with a 95% interval obtained by
 resampling whole seeds, plus deck wins and counts clearing antes 1–8.
 A pair is withheld if either game is unresolved. Compare only on the same
 engine hash and successor contract.
 
-Other scripts in `artifacts/imitate/` include the following.
-
-| Task | Scripts |
-|---|---|
-| Learn from recorded games | `convert.py` checks and converts expert scripts. `imitate.py` trains on those games using the inputs in `computed.py`. |
-| Reinforcement learning | `selfplay.py` mixes self-play with expert moves. |
-| Measure win rates | `fresh_eval.py` runs fresh Gold games. `paired_fp32_eval.py` compares policies on identical deck and seed pairs and resumes completed batches. Both can use a saved blind ranker. |
-| Play development games | `play.py` compares policies and ensembles against the local `artifacts/upstream/duel_16m.json` panel. |
-
-Data, checkpoints, logs and builds stay out of git.
+Data, checkpoints, logs and builds stay out of git. Copy the seed ledger
+with training data when moving to UCloud.

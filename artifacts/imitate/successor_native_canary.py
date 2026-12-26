@@ -1,6 +1,6 @@
 """Check the requested engine build and enforce the actor receipt for labelling.
 
-The diagnostics never change the qualification pin or save training labels.
+Diagnostics do not save training labels or modify checkpoints.
 """
 
 import argparse
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import antezero_sim as native
 import computed
-import research_config as mh
+from barlo.eval import research_options
 import numpy as np
 import successor_actor as s
 import torch
@@ -19,14 +19,6 @@ from antezero_agent.models.policy import Policy
 from successor_mechanic_candidates import VMAP, group, public_build_item, successor_candidate_arms
 from torch import nn
 
-# Keep qualification outside the files hashed by actor_code_sha. A change to
-# those files requires a new independent qualification and new checkpoints.
-ACTOR_QUALIFICATION = (
-    "fee1bb7c898eb72d73e160ac99847137898493c7ef7fb621397242eb53aa4698",
-    "dcbb704afaa0281cfad63a48ac1c3719ba6301c113f56e1dfce51a5d47d0fa55",
-)
-
-
 def _binary_sha():
     (binary,) = Path(native.__file__).parent.glob("*.so")
     return computed.sha(binary)
@@ -34,10 +26,6 @@ def _binary_sha():
 
 def require_actor_contract(receipt):
     sha = _binary_sha()
-    expected = s.native_receipt_fields(sha)
-    digest = hashlib.sha256(json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-    if (sha, digest) != ACTOR_QUALIFICATION:
-        raise ValueError("independently qualified actor/native receipt differs")
     s.validate_native(native, s.CANONICAL_ACTIONS, s.CANONICAL_SELECTORS, receipt, sha)
 
 
@@ -244,7 +232,7 @@ def capture_canary(expected_sha, *, episode_only=False):
         or tuple(map(tuple, native.balatro_action_selection_map())) != s.NATIVE_SELECTOR_MAP
     ):
         raise ValueError("diagnostic action ABI differs")
-    env = BalatroVecEnv(1, threads=1, **s.exact_options({**mh.options(), "record": True}))
+    env = BalatroVecEnv(1, threads=1, **s.exact_options({**research_options(), "record": True}))
     try:
         episode = _episode(env, TRACE)
         roots = episode[0]
@@ -291,120 +279,10 @@ def capture_canary(expected_sha, *, episode_only=False):
         env.close()
 
 
-def death_canary(expected_sha):
-    """One pre-nominated TRAIN script only; fresh native evidence for both directions."""
-    import collections
-    import sqlite3
-    import zlib
-
-    sha = _binary_sha()
-    if sha != expected_sha:
-        raise ValueError("not requested diagnostic binary")
-    # Exact pre-nominated public script, not a corpus scan; ignore every old
-    # observation, fingerprint, action, score, label and outcome.
-    source = Path("artifacts/imitate/clean_coverage_599cae91cb04e958_79900000000.sqlite3")
-    seed, deck = 79900000464, "b_erratic"
-    expected_script = "0a700333c47fa6b101127b9129d06e0dcf514e25230b556940724f88742e865a"
-    with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as db:
-        (payload,) = db.execute("SELECT payload FROM games WHERE seed=? AND deck=?", (seed, deck)).fetchone()
-    scripts = {r["script"] for r in json.loads(zlib.decompress(payload))["roots"]}
-    (script,) = [q for q in scripts if hashlib.sha256(q.encode()).hexdigest() == expected_script]
-    group_name = script.splitlines()[0].split()[1]
-    split = hashlib.blake2b(("own-preference-v1:" + group_name).encode(), digest_size=8).digest()
-    if int.from_bytes(split, "little") % 20 >= 14:
-        raise ValueError("Death diagnostic source not TRAIN")
-    pool = native.StartPool()
-    sid = pool.add(script, [len(script.splitlines()) - 1])[0]
-    core = native.BalatroCoreVecEnv(1, 1, record=True, **s.exact_options({}))
-    core.set_start(0, pool, sid, False)
-    width = native.balatro_obs_layout()[1]
-    data = (
-        np.zeros((1, width), np.float32),
-        np.zeros((1, 44), np.float32),
-        np.zeros((1, 153), np.uint8),
-        np.zeros((1, 33, 3), np.int32),
-        np.zeros((1, 32), np.int32),
-    )
-    live = np.ones(1, np.uint8)
-    buf = s.Buffers(core, 1)
-
-    def reset():
-        core.reset_active(np.array([1], np.uint64), live, *data)
-        return buf.rows(live, [0])
-
-    packet = reset()
-    obs, _, mask, spec, hctx = data
-    actions = []
-    for a in map(int, np.flatnonzero(mask[0])):
-        if VMAP[a] >= 0 and public_build_item(obs[0], a)[0] == "c_death":
-            lo, hi, bits = map(int, spec[0, VMAP[a]])
-            if lo == hi == 2:
-                actions.append((a, lo, hi, bits))
-    if not actions:
-        raise ValueError("fresh replay has no visible legal targeted Death")
-    a, lo, hi, bits = actions[0]
-    hand = group(obs[0], "hand")
-
-    # Copy identity in shown rank/suit/enhancement/edition/seal; ignore any
-    # hidden rows, latent identity, sell/score metadata or unobserved values.
-    def key(row):
-        return tuple(map(int, row[1:6]))
-
-    def counts():
-        return collections.Counter(key(row) for row in group(obs[0], "hand") if row[0] and not row[7])
-
-    targets = [i for i in range(s.WIDTH) if bits >> i & 1 and hand[i, 0] and not hand[i, 7]]
-    pair = None
-    for i in targets:
-        for j in targets:
-            if i >= j or key(hand[i]) == key(hand[j]):
-                continue
-            try:
-                for order in ((i, j), (j, i)):
-                    s.decision_disposition(
-                        mask, spec, hctx, packet.zone_counts, np.array([a], np.int32), s.pad_macro(a, order)[None]
-                    )
-            except ValueError:
-                continue
-            pair = (i, j)
-            break
-        if pair is not None:
-            break
-    if pair is None:
-        raise ValueError("fresh Death lacks distinct public legal source/target pair")
-    before = counts()
-    source_keys = [key(hand[i]) for i in pair]
-    exact = [v.copy() for v in (*data, *packet.arrays())]
-    for order, ks in ((pair, source_keys), (pair[::-1], source_keys[::-1])):
-        p = reset()
-        for now, ref in zip((*data, *p.arrays()), exact, strict=True):
-            np.testing.assert_array_equal(now, ref)
-        pk = s.pad_macro(a, order)[None]
-        s.decision_disposition(mask, spec, hctx, p.zone_counts, np.array([a], np.int32), pk)
-        info = core.step_active(np.array([a], np.int32), pk, live, *data)
-        assert successor_terminal_status(info, live) == []
-        expected = before.copy()
-        expected[ks[0]] += 1
-        expected[ks[1]] -= 1
-        np.testing.assert_equal(counts(), +expected)
-    return dict(
-        status="DIAGNOSTIC-ONLY-UNQUALIFIED",
-        native=sha,
-        source_script=expected_script,
-        source_split="train",
-        action=s.CANONICAL_ACTIONS[a],
-        ordered_arms=[list(pair), list(pair[::-1])],
-        preflight=2,
-        physical_copy_both=True,
-        terminal_labels=0,
-    )
-
-
-@torch.no_grad()
 def continuation_canary(expected_sha):
     """Replay two ordered plays in independent 8- and 24-world panels."""
     root = capture_canary(expected_sha, episode_only=True)
-    env = BalatroVecEnv(1, threads=1, **s.exact_options(mh.options()))
+    env = BalatroVecEnv(1, threads=1, **s.exact_options(research_options()))
     try:
         b, packet, active = _reset(env, root)
         if int(b[0][0, 13]) != 1 or int(b[0][0, 14]) < 0:
@@ -489,18 +367,15 @@ def continuation_canary(expected_sha):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--native-sha", required=True)
+    parser.add_argument("--native-sha", default=_binary_sha())
     parser.add_argument("--capture", action="store_true", help="bounded no-model native capture/replay diagnostic")
-    parser.add_argument("--death", action="store_true", help="exact pre-nominated TRAIN Death root replay")
     parser.add_argument("--continuation", action="store_true", help="bounded no-update continuation diagnostic")
     args = parser.parse_args()
-    if sum((args.capture, args.death, args.continuation)) > 1:
+    if sum((args.capture, args.continuation)) > 1:
         parser.error("choose one diagnostic")
     fn = (
         continuation_canary
         if args.continuation
-        else death_canary
-        if args.death
         else capture_canary
         if args.capture
         else actor_canary

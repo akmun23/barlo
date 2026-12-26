@@ -2,10 +2,10 @@
 
 from pathlib import Path
 
-import research_config as mh
+from barlo.eval import research_options
 import numpy as np
 from antezero_agent.env import BalatroVecEnv, StartPool
-from puzzle_snapshots import checkpoint_plan
+from puzzle_rollout_compute import checkpoint_plan
 from successor_actor import CANONICAL_ACTIONS, CANONICAL_SELECTORS, WIDTH, Buffers, exact_options
 from successor_native_canary import require_actor_contract
 
@@ -23,7 +23,7 @@ class SuccessorNative:
             ids = dict(zip(counts, self.pool.add(script, counts), strict=True))
             for i, count in req:
                 self.ids[i] = ids[count]
-        self.env = BalatroVecEnv(slots, threads=threads, **exact_options(mh.options()))
+        self.env = BalatroVecEnv(slots, threads=threads, **exact_options(research_options()))
         self.core = self.env._core
         self.buf = (self.env._obs, self.env._sel, self.env._masks, self.env._specs, self.env._hctx)
         self.computed = Buffers(self.core, slots)

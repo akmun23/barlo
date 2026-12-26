@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from puzzle_rollout_compute import host_token_lengths
 from torch import nn
 from torch.nn import functional as F
 
@@ -40,19 +39,3 @@ class PackedEncoder(nn.Module):
             z = z + layer.linear2(F.relu(layer.linear1(layer.norm2(z))))
         # The policy never reads absent slots.
         return z.new_zeros(b * length, d).index_copy(0, self.real, z).view(b, length, d)
-
-
-def token_lengths(model, x):
-    """Real tokens of every row of an observation bank."""
-    return torch.from_numpy(np.concatenate([host_token_lengths(model, z.numpy()) for z in x.split(1024)]))
-
-
-def packed_forward(model, x, lens):
-    """model(x, extra=True), given the rows' token lengths."""
-    stock, packed, length = model.enc, PackedEncoder(model.enc), int(lens.max())
-    packed.configure(lens, length, x.device)
-    model.enc = packed
-    try:
-        return model._rows(x, True, length)
-    finally:
-        model.enc = stock

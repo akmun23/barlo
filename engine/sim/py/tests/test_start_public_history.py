@@ -55,11 +55,7 @@ def test_raw_dump_and_corrupted_history_not_clean():
         imported.load_state(dump)
         assert not imported.history_complete
         assert not imported.clone().history_complete
-        lane = sim.VecEnv(1, threads=1)
-        lane.set_game(0, imported)
-        assert not lane.game(0).history_complete
-        lane.set_game(0, live)
-        assert lane.game(0).history_complete
+
 
 
 def test_actor_history_provenance_and_context_schema():
@@ -75,6 +71,7 @@ def test_actor_history_provenance_and_context_schema():
         ("copy_history", "public-copy-v1", 50),
         ("joker_memory", "public-acorn-memory-v1", 151),
         ("hidden_slot_marks", "public-hidden-slot-marks-v1", 257),
+        ("resource_context", "public-resource-v1", 15),
     ]
     pool = sim.StartPool()
     known = pool.add("seed HISTORY deck b_red stake 8\nselect\n", [1])[0]
@@ -97,3 +94,35 @@ def test_actor_history_provenance_and_context_schema():
     assert core.public_history_complete([1, 0]) == [False, True]
     with pytest.raises(ValueError, match="invalid public history lane"):
         core.public_history_complete([2])
+
+
+def test_obs_v2_appends_the_last_hand_globals():
+    g = sim.Game("OBSV2PY")
+    g.step("select")
+    g.step("play 1")
+    o1 = g.encode(obs_v2=False)
+    o2 = g.encode(obs_v2=True)
+    assert o1["glob_f"].shape == (sim.GLOB_FLOAT,)
+    assert o2["glob_f"].shape == (sim.GLOB_FLOAT_V2,)
+    assert np.array_equal(o2["glob_f"][: sim.GLOB_FLOAT], o1["glob_f"])
+    assert np.all(o2["glob_f"][sim.GLOB_FLOAT :] > 0)
+
+
+
+@pytest.mark.parametrize(
+    ("recording", "steps", "error"),
+    [
+        ("seed TEST deck b_red stake 1\nselect\nnot_an_action 9\n", [1, 2], "line 2 'not_an_action 9' unparseable"),
+        ("seed TEST deck b_red stake 1\nselect\n? select\n", [2], "line 2 '\\? select' unparseable"),
+        ("seed TEST deck b_red stake 1\nselect\ncash_out\n", [1, 2], "line 2 'cash_out' failed"),
+        ("seed TEST deck b_red stake 1\nselect\n", [1, 3], "script has only 1 action lines"),
+        ("seed TEST deck b_red stake garbage\nselect\n", [1], "invalid stake garbage"),
+        ("seed TEST deck b_nope stake 1\nselect\n", [1], "unsupported deck b_nope"),
+        ("seed TEST\nselect\n", [1], "header 'seed TEST' is not 'seed S deck D stake N'"),
+    ],
+)
+def test_invalid_recorded_starts_are_refused( recording, steps, error):
+    pool = sim.StartPool()
+    with pytest.raises(ValueError, match=error):
+        pool.add(recording, steps)
+    assert len(pool) == 0

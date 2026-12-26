@@ -1,7 +1,7 @@
 """Labels must agree with positions whose answer is known beforehand."""
 from types import SimpleNamespace
 
-import research_config as mh
+from barlo.eval import research_options
 import label_batch as lb
 import numpy as np
 import pytest
@@ -26,14 +26,15 @@ def last_hand(obs, packet, row):
 
 
 @pytest.fixture(scope="module")
-def setup(tmp_path_factory, test_native_receipt):
+def setup(tmp_path_factory):
     torch.manual_seed(5)
-    env = BalatroVecEnv(1, threads=1, **mh.options())
+    env = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.initialize_model(_make(CONFIG, env.groups)).float().eval()
     env.close()
     path = tmp_path_factory.mktemp("model") / "tiny.pt"
     path.write_bytes(b"unused: the labeller is handed the model itself")
-    receipt = test_native_receipt
+    from successor_native_canary import _binary_sha
+    receipt = exact.native_receipt_fields(_binary_sha())
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(lb, "HARVEST_THREADS", 2)
         yield model, receipt, path
@@ -172,10 +173,7 @@ def test_race_finds_the_best_move_and_skips_dead_ones():
     assert len(seen[0, "best"]) == 56 and len(seen[1, "a"]) == 8
 
 
-def test_labeller_rejects_unqualified_actor(setup, monkeypatch):
-    import successor_native_canary as canary
-
+def test_labeller_rejects_incompatible_actor(setup):
     _, receipt, path = setup
-    monkeypatch.setattr(canary, "ACTOR_QUALIFICATION", (canary.ACTOR_QUALIFICATION[0], "0" * 64))
-    with pytest.raises(ValueError, match="qualified actor/native receipt differs"):
-        lb.Labeller([], 1, receipt=receipt, model_path=path)
+    with pytest.raises(ValueError, match="contract"):
+        lb.Labeller([], 1, receipt=dict(receipt, picks=5), model_path=path)

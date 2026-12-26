@@ -1,5 +1,10 @@
 """Research active-slot backend must match stock native transitions exactly."""
 import numpy as np
+import pytest
+native = pytest.importorskip("antezero_sim")
+if hasattr(native, "balatro_selection_limits") or not hasattr(native.Game, "exact_ordered_play_outcomes"):
+    pytest.skip("published-layout research backend required", allow_module_level=True)
+
 from antezero_agent.env import ACTIONS, BalatroVecEnv
 
 

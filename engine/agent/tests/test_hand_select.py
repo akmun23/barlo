@@ -7,9 +7,26 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from antezero_agent.env import ACTIONS, BalatroEnv
+from antezero_agent.env import ACTIONS, SEL_VERBS, BalatroEnv
 from antezero_agent.models import hand_select as HS
-from conftest import step_recorded
+
+REORDER_JOKERS = ACTIONS.index("REORDER_JOKERS")
+SINGLE_CHOICES = [ACTIONS.index("CASH_OUT"), ACTIONS.index("SELECT_BLIND")]
+
+
+def step_recorded(env, action, picks):
+    """One step of a recording made when the environment itself took a cash-out or
+    a boss blind that was the only way on; both are the player's own steps now.
+    It named at most five jokers of an order, the others staying behind them."""
+    for only in SINGLE_CHOICES:
+        masks = env.action_masks()
+        if not masks[action] and masks[only]:
+            env.step((only, []))
+    if action == REORDER_JOKERS:
+        owned = int(env.sel_specs()[SEL_VERBS.index("REORDER_JOKERS")][1])
+        picks = [*picks, *(i for i in range(owned) if i not in picks)]
+    return env.step((action, picks))
+
 
 STRAIGHT_FLUSH = 3
 
@@ -89,3 +106,21 @@ def test_a_four_fingers_straight_flush_the_env_offers_can_be_picked():
         chosen[0, picks[-1]] = True
     _, _, _, _, info = env.step((play, picks))
     assert not info["illegal"] and info["hs_declared"] == STRAIGHT_FLUSH
+
+
+def test_the_replayed_game_reaches_ante_15_with_a_finite_observation():
+    GAME = json.loads((Path(__file__).parent / "data" / "az_0101b_inf_game.json").read_text())
+    env = BalatroEnv(deck=GAME["deck"], stake=GAME["stake"], max_steps=GAME["env"]["max_steps"],
+                     max_free_actions=GAME["env"]["max_free_actions"], endless_ante=GAME["env"]["endless_ante"],
+                     disable_softlocks=GAME["env"]["disable_softlocks"],
+                     obs_hide_face_down=GAME["env"]["obs_hide_face_down"], reward_win_log=GAME["env"]["win_log"],
+                     reward_skip_deferred=GAME["env"]["reward_skip_deferred"],
+                     reward_best_score=GAME["env"]["reward_mode"] == "best_score")
+    env.reset(seed=GAME["seed"])
+    for a, picks in zip(GAME["acts"], GAME["picks"]):
+        o, _, term, trunc, info = step_recorded(env, a, picks)
+        assert not info["illegal"] and not term and not trunc
+    assert info["ante"] == 15
+    assert np.isfinite(env.obs_buffer).all()
+    share = float(o["round_ctx"].reshape(-1)[3])
+    assert 90 < share < 97, share   # ln(6.1e54) - ln(~1.2e14) = 93.8

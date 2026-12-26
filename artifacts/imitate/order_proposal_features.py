@@ -1,10 +1,5 @@
-"""Research-only adapter for one public native order table per root.
+"""Public order proposal features and pointer residuals."""
 
-This does not enumerate candidates, choose actions, change legality or attach
-anything to the actor. A later exact-native contract must bind the table.
-"""
-
-import numpy as np
 import torch
 from antezero_agent.models.hand_select import MAX_HAND
 from torch import nn
@@ -13,40 +8,6 @@ from torch import nn
 # delta, normalized cash delta, delta immediate loss probability, useful std.
 ORDER_FEATURES = 6
 ORDER_PROPOSALS = 6
-ORDER_PICKS = 5
-
-
-def pack_table(rows):
-    """Fixed, validated lane table; no arbitrary caller masks or illegal prefixes."""
-    picks = np.full((len(rows), ORDER_PROPOSALS, ORDER_PICKS), -1, np.int32)
-    features = np.zeros((len(rows), ORDER_PROPOSALS, ORDER_FEATURES), np.float32)
-    valid = np.zeros((len(rows), ORDER_PROPOSALS), bool)
-    for i, row in enumerate(rows):
-        if len(row) > ORDER_PROPOSALS:
-            raise ValueError("order proposal table overflow")
-        for j, (prefix, mask, f) in enumerate(row):
-            used = [v for v in prefix if v >= 0]
-            if (
-                len(prefix) != ORDER_PICKS
-                or not 2 <= len(used) <= ORDER_PICKS
-                or list(prefix) != used + [-1] * (ORDER_PICKS - len(used))
-                or len(set(used)) != len(used)
-                or any(not 0 <= v < 20 for v in used)
-                or not 0 < mask < 1 << MAX_HAND
-                or len(f) != ORDER_FEATURES
-                or not np.isfinite(np.asarray(f, np.float32)).all()
-            ):
-                raise ValueError("invalid order proposal")
-            picks[i, j], features[i, j], valid[i, j] = prefix, f, True
-    return picks, features, valid
-
-
-def action_delta(model, c):
-    """REORDER_JOKERS is a normal action, not the legacy Joker-move gate."""
-    _, features, valid = c["order"]
-    delta = model.computed.order_proposal.gate_delta(features, valid)
-    idx = model.actions.index("REORDER_JOKERS")
-    return delta[:, None] * (torch.arange(len(model.actions), device=delta.device) == idx)
 
 
 def _gather_best(features, match):

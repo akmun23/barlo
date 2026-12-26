@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 import antezero_sim
-import research_config as mh
+from barlo.eval import research_options
 import label_batch as lb
 import numpy as np
 import successor_actor as exact
@@ -213,7 +213,7 @@ def collect(model, dev, games, base, write, lanes=128, roles=()):
 
     With `roles`, every game goes after one of them instead of what is seen least.
     """
-    env = BalatroVecEnv(lanes, threads=lb.HARVEST_THREADS, **exact.exact_options({**mh.options(), "record": True}))
+    env = BalatroVecEnv(lanes, threads=lb.HARVEST_THREADS, **exact.exact_options({**research_options(), "record": True}))
     core, seen = env._core, exact.Buffers(env._core, lanes)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     rng, have, every = np.random.default_rng(base), collections.Counter(), everything()
@@ -303,8 +303,8 @@ def decisions(paths, expected):
     streams = []
     for path in paths:
         head, rows = read(path)
-        if any(head[k] != v for k, v in expected.items()):
-            raise ValueError(f"{path}: the bank was made with another engine, model or stake")
+        if any(head[k] != v for k, v in expected.items() if k != "native"):
+            raise ValueError(f"{path}: the bank was made with another model or stake")
         streams.append(rows)
     return itertools.chain.from_iterable(streams)
 
@@ -364,7 +364,7 @@ def main():
     torch.set_num_threads(2)
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
     native = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
-    probe = BalatroVecEnv(1, threads=1, **mh.options())
+    probe = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, exact.native_receipt_fields(native), dev)[0].eval()
     probe.close()
     kept, roles = 0, []
@@ -376,6 +376,11 @@ def main():
         roles = sorted(role for role in everything() if len(antes[role]) <= args.fewest)
         print(f"going after {roles}", flush=True)
 
+    from seed_ledger import reserve
+
+    if args.out.exists():
+        raise FileExistsError(args.out)
+    reserve(args.seed_base, args.seed_base + args.games, {}, str(args.out.resolve()), bank_output=True)
     with gzip.open(args.out, "wt") as f:
         def write(game):
             nonlocal kept

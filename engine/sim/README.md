@@ -7,7 +7,7 @@ game.
 |---|---|
 | `sim/` | the `sim` crate: game logic, frame-exact event timing, deterministic RNG streams, `clone()` snapshots, learning interface (`sim::obs`) |
 | `sim/oracle/` | differential testing against the real game's Lua run headless in the game's own `lua51.dll` (`difftest`, `replay`, `ocli`), golden trajectories |
-| `sim/py/` | PyO3 bindings: `antezero_sim.Game`, `antezero_sim.VecEnv` |
+| `sim/py/` | PyO3 bindings: `antezero_sim.Game`, `BalatroCoreEnv`, `BalatroCoreVecEnv`, `StartPool` |
 
 ```
 cargo test --release                                     # simulator tests + golden trajectories

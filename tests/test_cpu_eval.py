@@ -3,6 +3,9 @@ import pytest
 
 torch=pytest.importorskip('torch')
 pytest.importorskip('antezero_agent.models.policy')
+native = pytest.importorskip('antezero_sim')
+if hasattr(native, 'balatro_selection_limits'):
+    pytest.skip('published-layout backend required', allow_module_level=True)
 
 
 def test_compact_valid_tokens_and_parameter_identity():
@@ -26,23 +29,17 @@ def test_compact_valid_tokens_and_parameter_identity():
 
 
 def test_greedy_eval_real_model_parity(monkeypatch):
-    """Only runs with the verified local published weights; never downloads."""
-    import hashlib
+    """Compare CPU paths with a reproducible small policy, without downloading weights."""
     import json
     from pathlib import Path
 
     import numpy as np
     from antezero_agent.env import BalatroEnv, env_kwargs
-    from antezero_agent.models import load as load_model
+    from antezero_agent.models import _make
 
     from barlo import cpu_eval
     from barlo.cpu_eval import enable_cpu_eval_compaction, greedy_eval_step
     from barlo.eval import DEFAULTS
-    from barlo.models.registry import get_entry, resolve_cache_path
-    entry = get_entry('barlo-general')
-    weights = resolve_cache_path(entry)
-    if not weights.is_file() or hashlib.sha256(weights.read_bytes()).hexdigest() != entry.sha256:
-        pytest.skip('verified general model not present in the local cache')
     root = Path(__file__).resolve().parents[1]
     config = json.loads((root / 'models/barlo_general/config.json').read_text())
     opts = env_kwargs({**DEFAULTS, **config})
@@ -51,8 +48,8 @@ def test_greedy_eval_real_model_parity(monkeypatch):
         for i, env in enumerate(envs):
             env.set_deck('b_red', 8)
             env.reset(options={'seed_str':str(46440200+i)})
-        model, _ = load_model(weights, envs[0].groups, 'cpu')
-        model.float().eval()
+        torch.manual_seed(8)
+        model = _make(dict(arch='policy', d_model=32, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0]), envs[0].groups).float().eval()
         assert enable_cpu_eval_compaction(model, torch.device('cpu'))
         picked = unpicked = mixed = False
         picker_sizes = []

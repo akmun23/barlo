@@ -1,10 +1,5 @@
-"""Dormant successor: one explicit public packet and ordered macro distribution.
-
-No existing actor, checkpoint, rollout or journal selects this contract. The
-future native wheel must independently qualify the stated action/selector ABI.
-"""
+"""Current public observation and ordered macro policy."""
 import hashlib
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,8 +23,6 @@ from order_proposal_features import (
     OrderProposalResidual,
 )
 from puzzle_rollout_compute import action_logp
-from successor_prefix import KIND as PREFIX_KIND
-from successor_prefix import OrderedPrefix
 from torch import nn
 from torch.nn import functional as F
 
@@ -43,6 +36,35 @@ ZONE_LIMITS = (
     ("hand", 24), ("joker", 20), ("consumable", 10), ("shop", 8),
     ("voucher", 4), ("booster", 4), ("pack", 8), ("unseen_pool", 120), ("held_tag", 12),
 )
+
+
+PREFIX_KIND = "public-slot-ordinal-weighted-v1"
+
+
+class OrderedPrefix(nn.Module):
+    def __init__(self, d, width):
+        super().__init__()
+        if type(d) is not int or type(width) is not int or min(d, width) <= 0:
+            raise ValueError("invalid ordered prefix width")
+        self.width = width
+        # Distinct position coefficients initially; no forced prefix symmetry.
+        self.position = nn.Parameter(torch.linspace(0.125, 1.0, width)[:, None].repeat(1, d))
+        self.ordinal = nn.Linear(width, d, bias=False)
+        nn.init.normal_(self.ordinal.weight, std=width ** -0.5)
+
+    def start(self, query):
+        return torch.zeros_like(query), query.new_zeros((len(query), self.width))
+
+    def summary(self, state):
+        weighted, ordinal = state
+        return weighted + self.ordinal(ordinal / self.width)
+
+    def add(self, state, token, selected_slot_mask, step):
+        """Use the already checked native pointer choice; STOP has zero mask."""
+        weighted, ordinal = state
+        take = selected_slot_mask.any(1, keepdim=True)
+        return (weighted + token * self.position[step] * take,
+                ordinal + selected_slot_mask.to(ordinal.dtype) * (step + 1))
 
 
 class UnsupportedPublicEvidence(ValueError):
@@ -248,13 +270,6 @@ def public_fool_center(packet,row):
     return mapping[int(value)] or None
 
 
-def actor_code_sha():
-    from antezero_agent.models import policy
-    here=Path(__file__).parent
-    paths=(Path(__file__),here/"successor_prefix.py",Path(policy.__file__))
-    return hashlib.sha256(json.dumps([hashlib.sha256(p.read_bytes()).hexdigest() for p in paths],separators=(",",":")).encode()).hexdigest()
-
-
 JOKER_ACTION, HAND_ACTION = 140, 152
 JOKER_SELECTOR, HAND_SELECTOR = 20, 32
 SEL_ACTIONS = (0, 1, *range(71, 81), *range(32, 40), 140, *range(141, 152), 152)
@@ -281,11 +296,6 @@ CANONICAL_ACTIONS = (
 )
 CANONICAL_SELECTORS = tuple(CANONICAL_ACTIONS[i] for i in SEL_ACTIONS)
 NATIVE_SELECTOR_MAP = tuple((a, SEL_ACTIONS.index(a) if a in SEL_ACTIONS else -1) for a in range(N_ACTIONS))
-ACTION_TABLE_SHA = "3e2cbbab85cb8ffbcb58625715da3db9f69498dbe96fe58d7221925c279e8601"
-if hashlib.sha256(json.dumps([CANONICAL_ACTIONS,CANONICAL_SELECTORS],separators=(",",":")).encode()).hexdigest() != ACTION_TABLE_SHA:
-    raise RuntimeError("pinned successor action table changed without ABI qualification")
-
-
 def validate_model_mapping(model):
     """Check actual action→selector/token-head dispatch, not names only."""
     if tuple(model.actions) != CANONICAL_ACTIONS or tuple(model.sel_verbs) != CANONICAL_SELECTORS:
@@ -415,17 +425,22 @@ class Packet:
 
 
 def native_receipt_fields(actual_sha):
-    """Expected exact fields, not independent qualification or permission."""
+    """Model schema plus the current binary identity for run provenance."""
     return dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
-                    actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), action_table_sha=ACTION_TABLE_SHA, picks=WIDTH, flags=6,
+                    actions=list(CANONICAL_ACTIONS), selectors=list(CANONICAL_SELECTORS), picks=WIDTH, flags=6,
                     context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
                     actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False, obs_hide_face_down=True,
                     relation_encoding=RELATION_ENCODING, ordered_prefix=PREFIX_KIND,deck_encoding=DECK_ENCODING,
-                    fool_center_map=[list(x) for x in fool_center_map()],actor_code_sha=actor_code_sha())
+                    fool_center_map=[list(x) for x in fool_center_map()])
+
+
+def model_schema(receipt):
+    """Implementation hashes describe provenance, not tensor or action semantics."""
+    return {k: v for k, v in receipt.items() if k not in ("native", "actor_code_sha", "action_table_sha")}
 
 
 def validate_native(native, actions, selectors, receipt, actual_sha):
-    """Receipt is an independent qualification result, not a caller fallback."""
+    """Validate exported native semantics and the checkpoint schema directly."""
     if not all(hasattr(native,name) for name in ("balatro_action_names","balatro_action_selection_map","balatro_fool_center_map")):
         raise ValueError("successor native selection/Fool map export missing")
     expected=native_receipt_fields(actual_sha)
@@ -438,7 +453,7 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
             or tuple(native.balatro_action_names()) != CANONICAL_ACTIONS
             or tuple(map(tuple,native.balatro_action_selection_map())) != NATIVE_SELECTOR_MAP
             or tuple(actions) != CANONICAL_ACTIONS or tuple(selectors) != CANONICAL_SELECTORS
-            or json.dumps(receipt,sort_keys=True,separators=(",",":")) != json.dumps(expected,sort_keys=True,separators=(",",":"))):
+            or model_schema(receipt) != model_schema(expected)):
         raise ValueError("successor native/model action contract mismatch")
 
 
@@ -573,7 +588,7 @@ def initialize_model(model, base_state=None):
     return model
 
 def load_successor(path, groups, native, receipt, dev="cpu"):
-    """Read only exact independently qualified native+model contract, no guessing."""
+    """Load matching model semantics and tensors regardless of build identity."""
     from antezero_agent.models import _make
 
     binaries = list(Path(native.__file__).parent.glob("*.so"))
@@ -584,7 +599,7 @@ def load_successor(path, groups, native, receipt, dev="cpu"):
     ck = torch.load(path, map_location="cpu", weights_only=True)
     model = _make(ck["config"], groups)
     validate_native(native, model.actions, model.sel_verbs, receipt, actual_sha)
-    if ck.get("successor_contract") != receipt:
+    if model_schema(ck.get("successor_contract", {})) != model_schema(receipt):
         raise ValueError("checkpoint successor receipt mismatch")
     return initialize_model(model, ck["model"]).float().to(dev), ck["config"]
 

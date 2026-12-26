@@ -1,16 +1,12 @@
-//! One state's encoded observation and legal ops, written into
-//! caller-provided buffers: numpy rows (`VecEnv`) or owned vectors
-//! (`Game.encode`), plus the batched numpy observation arrays shared by
-//! `VecEnv`.
+//! Debug observation encoding and shared NumPy buffer access.
 
 use numpy::ndarray::Dimension;
 use numpy::{
-	Element, PyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods, PyReadwriteArray,
+	Element, PyArray, PyArrayMethods, PyReadwriteArray,
 	PyUntypedArrayMethods,
 };
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use rayon::prelude::*;
 use sim::game::Game;
 use sim::num;
 use sim::obs::{self, BuildPreview, ObsBuf, ObsMut, Op, OpOptions};
@@ -49,18 +45,6 @@ pub(crate) struct ObsOptions {
 	pub previews: bool,
 	/// The gain column of the joker-move ops (`obs::order_gain`).
 	pub order_gain: bool,
-	/// Extended `obs_v2` global features (`GLOB_FLOAT_V2`).
-	pub obs_v2: bool,
-}
-
-impl ObsOptions {
-	pub(crate) fn glob_float(self) -> usize {
-		if self.obs_v2 {
-			obs::GLOB_FLOAT_V2
-		} else {
-			obs::GLOB_FLOAT
-		}
-	}
 }
 
 impl Rows<'_> {
@@ -137,24 +121,6 @@ impl ObsRow {
 	}
 }
 
-/// One set of observation arrays, a row per env (see [`Rows`]).
-pub(crate) struct ObsArrays {
-	pub(crate) tok_i: Py<PyArray3<i32>>,
-	pub(crate) tok_f: Py<PyArray3<f32>>,
-	pub(crate) glob_i: Py<PyArray2<i32>>,
-	pub(crate) glob_f: Py<PyArray2<f32>>,
-	pub(crate) ops: Py<PyArray3<i32>>,
-	pub(crate) ops_f: Py<PyArray3<f32>>,
-	pub(crate) n_ops: Py<PyArray1<i32>>,
-	pub(crate) n_tokens: Py<PyArray1<i32>>,
-	pub(crate) n_hand: Py<PyArray1<i32>>,
-}
-
-/// The shape of `n` envs' rows of the shape `row`.
-fn rows_of(n: usize, row: [usize; 2]) -> [usize; 3] {
-	[n, row[0], row[1]]
-}
-
 /// Exclusive access to an array (they are exposed to Python, which could
 /// also have reshaped them).
 pub(crate) fn borrow<'py, T: Element, D: Dimension>(
@@ -180,90 +146,4 @@ pub(crate) fn slice<'a, T: Element, D: Dimension>(
 		));
 	}
 	Ok(a.as_slice_mut().expect("a C-contiguous array is one slice"))
-}
-
-pub(crate) struct ObsGuards<'py> {
-	tok_i: PyReadwriteArray<'py, i32, numpy::Ix3>,
-	tok_f: PyReadwriteArray<'py, f32, numpy::Ix3>,
-	glob_i: PyReadwriteArray<'py, i32, numpy::Ix2>,
-	glob_f: PyReadwriteArray<'py, f32, numpy::Ix2>,
-	ops: PyReadwriteArray<'py, i32, numpy::Ix3>,
-	ops_f: PyReadwriteArray<'py, f32, numpy::Ix3>,
-	n_ops: PyReadwriteArray<'py, i32, numpy::Ix1>,
-	n_tokens: PyReadwriteArray<'py, i32, numpy::Ix1>,
-	n_hand: PyReadwriteArray<'py, i32, numpy::Ix1>,
-	/// The width of a `glob_f` row.
-	glob_float: usize,
-}
-
-impl ObsArrays {
-	pub(crate) fn zeros(py: Python<'_>, n: usize, glob_float: usize) -> ObsArrays {
-		ObsArrays {
-			tok_i: PyArray3::zeros(py, rows_of(n, TOK_I_SHAPE), /* is_fortran= */ false).unbind(),
-			tok_f: PyArray3::zeros(py, rows_of(n, TOK_F_SHAPE), /* is_fortran= */ false).unbind(),
-			glob_i: PyArray2::zeros(py, [n, obs::GLOB_INT], /* is_fortran= */ false).unbind(),
-			glob_f: PyArray2::zeros(py, [n, glob_float], /* is_fortran= */ false).unbind(),
-			ops: PyArray3::zeros(py, rows_of(n, OPS_SHAPE), /* is_fortran= */ false).unbind(),
-			ops_f: PyArray3::zeros(py, rows_of(n, OPS_F_SHAPE), /* is_fortran= */ false).unbind(),
-			n_ops: PyArray1::zeros(py, [n], /* is_fortran= */ false).unbind(),
-			n_tokens: PyArray1::zeros(py, [n], /* is_fortran= */ false).unbind(),
-			n_hand: PyArray1::zeros(py, [n], /* is_fortran= */ false).unbind(),
-		}
-	}
-
-	pub(crate) fn borrow<'py>(
-		&self, py: Python<'py>, n: usize, glob_float: usize,
-	) -> PyResult<ObsGuards<'py>> {
-		Ok(ObsGuards {
-			tok_i: borrow(&self.tok_i, py, &rows_of(n, TOK_I_SHAPE))?,
-			tok_f: borrow(&self.tok_f, py, &rows_of(n, TOK_F_SHAPE))?,
-			glob_i: borrow(&self.glob_i, py, &[n, obs::GLOB_INT])?,
-			glob_f: borrow(&self.glob_f, py, &[n, glob_float])?,
-			ops: borrow(&self.ops, py, &rows_of(n, OPS_SHAPE))?,
-			ops_f: borrow(&self.ops_f, py, &rows_of(n, OPS_F_SHAPE))?,
-			n_ops: borrow(&self.n_ops, py, &[n])?,
-			n_tokens: borrow(&self.n_tokens, py, &[n])?,
-			n_hand: borrow(&self.n_hand, py, &[n])?,
-			glob_float,
-		})
-	}
-}
-
-impl ObsGuards<'_> {
-	/// The rows of every env (the shapes were checked, so there is one per
-	/// env).
-	pub(crate) fn rows(&mut self) -> PyResult<impl IndexedParallelIterator<Item = Rows<'_>>> {
-		let glob_float = self.glob_float;
-		let rows = slice(&mut self.tok_i)?
-			.par_chunks_mut(row_len(TOK_I_SHAPE))
-			.zip(slice(&mut self.tok_f)?.par_chunks_mut(row_len(TOK_F_SHAPE)))
-			.zip(slice(&mut self.glob_i)?.par_chunks_mut(obs::GLOB_INT))
-			.zip(slice(&mut self.glob_f)?.par_chunks_mut(glob_float))
-			.zip(slice(&mut self.ops)?.par_chunks_mut(row_len(OPS_SHAPE)))
-			.zip(slice(&mut self.ops_f)?.par_chunks_mut(row_len(OPS_F_SHAPE)))
-			.zip(slice(&mut self.n_ops)?.par_iter_mut())
-			.zip(slice(&mut self.n_tokens)?.par_iter_mut())
-			.zip(slice(&mut self.n_hand)?.par_iter_mut())
-			.map(
-				|(
-					(((((((tok_i, tok_f), glob_i), glob_f), ops), ops_f), n_ops), n_tokens),
-					n_hand,
-				)| {
-					Rows {
-						obs: obs::ObsMut {
-							tok_i,
-							tok_f,
-							glob_i,
-							glob_f,
-						},
-						ops,
-						ops_f,
-						n_ops,
-						n_tokens,
-						n_hand,
-					}
-				},
-			);
-		Ok(rows)
-	}
 }

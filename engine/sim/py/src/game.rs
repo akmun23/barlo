@@ -14,7 +14,6 @@ use sim::rng::Xorshift;
 use sim::{Action, CardMask, canon};
 
 use crate::args::{op_options, parse_back, parse_stake};
-use crate::reward;
 use crate::rows::{OPS_F_SHAPE, OPS_SHAPE, ObsOptions, ObsRow, TOK_F_SHAPE, TOK_I_SHAPE};
 
 /// A seeded run. `clone()` is a full, cheap snapshot (all RNG streams
@@ -158,7 +157,6 @@ impl Game {
 			deck_tokens,
 			previews: build_previews,
 			order_gain,
-			obs_v2,
 		};
 		let r = py.detach(|| {
 			let mut r = ObsRow::new(obs_v2);
@@ -286,14 +284,6 @@ impl Game {
 		self.g.run_won()
 	}
 
-	/// The shaping potential `w_blind * run position in blinds + w_score *
-	/// round progress` used by `VecEnv` (also at terminal states, unless
-	/// `terminal_phi=False`).
-	#[pyo3(signature = (w_blind = 0.04, w_score = 0.02))]
-	fn potential(&self, w_blind: f32, w_score: f32) -> f32 {
-		reward::potential(&self.g, w_blind, w_score)
-	}
-
 	#[getter]
 	fn endless(&self) -> bool {
 		self.g.setup.endless
@@ -305,8 +295,7 @@ impl Game {
 	}
 
 	/// Whether `encode` and `step_factored` offer skipping blinds (observation
-	/// only: the game itself always allows skips). `VecEnv.game` sets it from
-	/// the env's `allow_skip`; a policy trained without skips must play with
+	/// only: the game itself always allows skips). A policy trained without skips must play with
 	/// it off.
 	#[getter]
 	fn allow_skip(&self) -> bool {
@@ -709,7 +698,7 @@ impl Game {
 	}
 }
 
-/// Deck (`Back`) keys accepted by `Game` and `VecEnv`.
+/// Deck (`Back`) keys accepted by `Game`.
 #[pyfunction]
 pub(crate) fn backs() -> Vec<&'static str> {
 	Back::simulated().map(Back::key).collect()

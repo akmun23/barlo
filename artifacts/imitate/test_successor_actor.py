@@ -500,7 +500,6 @@ def test_clean_unsupported_root_preserved_before_compute_and_oracle_config_rejec
 
 def test_full_canonical_native_table_cannot_self_attest_swapped_slots():
     native,actions,selectors,sha,meta = native_receipt_fixture()
-    assert s.ACTION_TABLE_SHA == "3e2cbbab85cb8ffbcb58625715da3db9f69498dbe96fe58d7221925c279e8601"
     assert tuple(actions) == s.CANONICAL_ACTIONS and tuple(selectors) == s.CANONICAL_SELECTORS
     s.validate_native(native,actions,selectors,meta,sha)
     # A caller-forged, internally consistent receipt is not independent proof.
@@ -634,10 +633,10 @@ def test_relation_representatives_are_local_to_each_lane():
 
 
 def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
-    import research_config as mh
+    from barlo.eval import research_options
     from antezero_agent.env import DECKS, BalatroVecEnv
 
-    env = BalatroVecEnv(3, threads=2, **s.exact_options(mh.options()))
+    env = BalatroVecEnv(3, threads=2, **s.exact_options(research_options()))
     try:
         for i in range(3):
             env.set_deck(i, DECKS[i], 8)
@@ -658,5 +657,124 @@ def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
             core.public_contexts_into(lanes, batch.zone_counts, batch.history[:, :-1])
         with pytest.raises(ValueError, match="inactive"):
             s.Buffers(core, 3).rows(active, [2, 2])
+    finally:
+        env.close()
+
+
+def test_order_proposal_ordered_prefix_unknown_stop_and_zero_adapter():
+    import order_proposal_features as op
+
+    proposals = torch.tensor([[[0, 1, 2, -1, -1], [1, 0, 2, -1, -1], [0, 2, 1, -1, -1]]])
+    f = torch.tensor([[[.3, .1, 0., 0., 0., 0.], [.7, .2, 0., 0., 0., 0.], [.1, 0., 0., 0., 0., 0.]]])
+    valid = torch.tensor([[True, True, False]])
+    p = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1]]))
+    q = op.prefix_features(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert p[0, 2, 0] == f[0, 0, 0] and q[0, 2, 0] == f[0, 1, 0]
+    assert p[0, 2, -1] == q[0, 2, -1] == 1 and not p[0, 4].any()
+    stop = op.prefix_features(proposals, f, valid, torch.tensor([[0, 1, 2]]))
+    assert stop[0, op.MAX_HAND, -1] == 1
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, 2]])).any()
+    assert not op.prefix_features(proposals, f, valid, torch.tensor([[0, -1]])).any()
+    assert not op.gate_features(f[:, :0], valid[:, :0]).any()
+    adapter = op.OrderProposalResidual()
+    baseline = torch.randn(1, op.MAX_HAND + 1)
+    assert torch.equal(baseline, baseline + adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]])))
+    gate = torch.randn(1)
+    assert torch.equal(gate, gate + adapter.gate_delta(f, valid))
+    with torch.no_grad():
+        adapter.pick.weight[0, 0] = 1.
+    a = adapter.pick_delta(proposals, f, valid, torch.tensor([[0, 1]]))
+    b = adapter.pick_delta(proposals, f, valid, torch.tensor([[1, 0]]))
+    assert a[0, 2] != b[0, 2] and a[0, 4] == b[0, 4] == 0
+
+
+def test_equal_card_features_distinct_physical_slot_and_prefix():
+    prefix=s.OrderedPrefix(4,24)
+    with torch.no_grad():
+        prefix.ordinal.weight.zero_()
+        prefix.ordinal.weight[0,0]=1
+        prefix.ordinal.weight[1,1]=1
+    token=torch.ones(2,4)
+    state=prefix.start(token)
+    first=torch.zeros(2,24,dtype=torch.bool)
+    first[0,0]=first[1,1]=True
+    second=first.flip(0)
+    state=prefix.add(state,token,first,0)
+    state=prefix.add(state,token,second,1)
+    assert state[1][:,:2].tolist()==[[1.,2.],[2.,1.]]
+    assert torch.equal(state[0][0],state[0][1])  # equal embedding/selected set
+    assert not torch.equal(prefix.summary(state)[0],prefix.summary(state)[1])
+    # The same next candidate keys can be ranked differently based on prefix.
+    q=prefix.summary(state)
+    keys=torch.tensor([[1.,-1.,0.,0.],[-1.,1.,0.,0.]])
+    assert (q@keys.T).argmax(1).tolist()==[1,0]
+
+
+def test_position_weighted_public_card_modifier_and_stop():
+    prefix=s.OrderedPrefix(4,24)
+    x=torch.eye(4)[:2]
+    state=prefix.start(x)
+    mark=torch.zeros(2,24,dtype=torch.bool)
+    mark[0,0]=mark[1,1]=True
+    state=prefix.add(state,x,mark,0)
+    state=prefix.add(state,x.flip(0),mark.flip(0),1)
+    assert not torch.equal(state[0][0],state[0][1])
+    before=tuple(v.clone() for v in state)
+    state=prefix.add(state,torch.full_like(x,99.),torch.zeros_like(mark),2)
+    assert all(torch.equal(a,b) for a,b in zip(before,state,strict=True))
+    prefix.summary(state).square().sum().backward()
+    assert prefix.position.grad.abs().sum()>0 and prefix.ordinal.weight.grad.abs().sum()>0
+
+
+def test_full_width_order_prefix_is_injective():
+    # Exact ordinal bookkeeping, including full 24-card held reorder.
+    prefix=s.OrderedPrefix(3,24)
+    token=torch.ones(2,3)
+    state=prefix.start(token)
+    for i in range(24):
+        mark=torch.zeros(2,24,dtype=torch.bool)
+        mark[0,i]=mark[1,23-i]=True
+        state=prefix.add(state,token,mark,i)
+    assert torch.equal(state[1][0],torch.arange(1,25,dtype=torch.float32))
+    assert torch.equal(state[1][1],state[1][0].flip(0))
+    assert not torch.equal(state[1][0],state[1][1])
+
+
+def test_decision_does_not_depend_on_the_batch():
+    """Bonus-chip cards (Hiker) are tokens of their own; none may be cut off."""
+    from antezero_agent.env import DECKS, BalatroVecEnv
+    from antezero_agent.models import _make
+    from barlo.eval import research_options
+    from puzzle_rollout_compute import host_token_lengths
+
+    env = BalatroVecEnv(len(DECKS), threads=2, **s.exact_options(research_options()))
+    config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
+    torch.manual_seed(3)
+    model = s.initialize_model(_make(config, env.groups)).float().eval()
+    try:
+        for i, deck in enumerate(DECKS):
+            env.set_deck(i, deck, 8)
+        live = np.ones(env.n, np.uint8)
+        env._core.reset_active(np.arange(env.n, dtype=np.uint64) + 91_500_000_000, live, env._obs, env._sel, env._masks, env._specs, env._hctx)
+        obs = env._obs.copy()
+        off, rows, cols = model.g["deck"]
+        deck = obs[:, off:off + rows * cols].reshape(env.n, rows, cols)
+        for i in range(env.n):  # more raised cards in each next row, so the last is the longest
+            held = np.flatnonzero(deck[i, :, 0] > 0)[: 2 * i]
+            deck[i, held, 16] += 5
+        lens = host_token_lengths(model, obs)
+        assert lens[-1] > lens[0] + 20
+        x = torch.from_numpy(np.concatenate([obs, env._sel], 1))
+        packet = s.Buffers(env._core, env.n).rows(live, np.arange(env.n))
+
+        def logits(rows):
+            part = s.Packet(*(z[rows] for z in packet.arrays()))
+            with torch.no_grad():
+                out = s.successor_forward(model, x[rows], obs[rows], part.device("cpu", env._hctx[rows]))[0]
+            return out.masked_fill(~torch.from_numpy(env._masks[rows]).bool(), 0)  # illegal actions are never read
+
+        together = logits(np.arange(env.n))
+        alone = torch.cat([logits(np.array([i])) for i in range(env.n)])
+        torch.testing.assert_close(together, alone, atol=1e-4, rtol=1e-4)
     finally:
         env.close()

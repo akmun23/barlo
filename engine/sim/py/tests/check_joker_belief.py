@@ -1,6 +1,6 @@
 """The native face-down joker posterior against the Python proof (artifacts/imitate/joker_belief.py).
 
-    python test_joker_belief.py SITE [--rounds N] [--cohort K]
+    python check_joker_belief.py SITE [--rounds N] [--cohort K]
 
 SITE holds the unpacked wheel. Both follow the same rounds against Amber Acorn and see the same. Printed per number of
 hands seen: how often the likeliest joker is the true one, the surprise (NLL) per slot, the error of the next hand's

@@ -8,7 +8,6 @@ import json
 import math
 import os
 import random
-import subprocess
 import tempfile
 import time
 from array import array
@@ -18,7 +17,8 @@ from pathlib import Path
 
 import antezero_sim
 import numpy as np
-import paired_fp32_eval as panels
+import seed_ledger as panels
+from seed_ledger import reserve
 import puzzle_bank as bank
 import successor_actor as exact
 import torch
@@ -244,29 +244,6 @@ def exclusive(path):
         os.close(fd)
 
 
-def reserve(base, end, headers, owner, resume=False):
-    """Serialize panel and run reservations, including unfinished runs and bank sources."""
-    path = panels.OUT / f"successor_{base}.clean.json"
-    if not 0 <= base < end <= 2**64:
-        raise ValueError("invalid seed range")
-    with exclusive(panels.OUT):
-        first = base
-        if resume:
-            saved = json.loads(path.read_text())
-            if saved["owner"] != owner or saved["bank_seeds"] != sorted(headers):
-                raise ValueError("seed reservation belongs to another run")
-            first = saved["seed_range"][1]
-            if end <= first:
-                return
-        elif path.exists():
-            raise ValueError("seed range already reserved")
-        groups = panels.check_training_seeds(range(first, end), bank=headers)
-        if any(groups[k] != name for k, name in headers.items()):
-            raise ValueError("bank script seed differs from recorded seed")
-        with atomic(path) as f:
-            f.write(json.dumps(dict(owner=owner, seed_range=[base, end], bank_seeds=sorted(headers))).encode())
-
-
 def update(model, opt, dev, starts, rng, coverage, settings, receipt, seed, number, path):
     n = settings["games"]
     replay_count = n // 2 if starts.offsets else 0
@@ -445,10 +422,8 @@ def evaluate(args, receipt, dev):
     meta = dict(
         successor_contract=receipt,
         obs_schema=exact.VERSION,
-        action_schema=exact.ACTION_TABLE_SHA,
+        action_schema=exact.VERSION,
         env_schema=receipt["native"],
-        sim_commit=subprocess.check_output(["git", "log", "-1", "--format=%H", "--", "engine"], text=True).strip(),
-        engine_dirty=bool(subprocess.check_output(["git", "status", "--porcelain", "--", "engine"])),
         stake=8,
         seed_base=args.seed_base,
         seeds=args.seeds,

@@ -1,6 +1,6 @@
 """Native checks of the hidden-card belief (`sim::belief`) on real boss rounds.
 
-    python test_hidden_belief.py SITE [--baseline SITE] [--reference DIR] [--seeds N] [--only NAME]
+    python check_hidden_belief.py SITE [--baseline SITE] [--reference DIR] [--seeds N] [--only NAME]
 
 SITE holds the unpacked wheel to test. The true hidden cards are read only to
 score a prediction already made, or to build a world the player cannot tell

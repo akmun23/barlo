@@ -1,10 +1,7 @@
 //! `antezero_sim`: Python bindings for the simulator.
 //!
-//! Two interfaces: a text one (action / inject codes, canonical `str -> str`
-//! state dicts), so histories and comparisons work the same across the
-//! simulator, the headless oracle and the real-game bridge; and the numeric
-//! learning one (`Game.encode` / `step_factored`, and `VecEnv`, which steps
-//! many games in parallel), see `sim::obs`.
+//! The text Game interface supports replay and debugging; BalatroCoreEnv
+//! and BalatroCoreVecEnv provide the maintained numeric learning interface.
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -12,12 +9,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod args;
 mod balatro;
 mod game;
-mod interval;
-mod pool;
-mod reward;
 mod rows;
-mod slot;
-mod vecenv;
 
 use pyo3::prelude::*;
 use sim::obs::{self, OpKind, Zone};
@@ -25,8 +17,6 @@ use sim::obs::{self, OpKind, Zone};
 #[pymodule]
 fn antezero_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<game::Game>()?;
-	m.add_class::<vecenv::VecEnv>()?;
-	m.add_class::<interval::Episode>()?;
 	m.add_class::<balatro::PyStartPool>()?;
 	m.add_class::<balatro::PyBalatroEnv>()?;
 	m.add_class::<balatro::PyBalatroVecEnv>()?;

@@ -41,6 +41,7 @@ packages = ["src/barlo"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["scripts"]
 norecursedirs = ["artifacts", ".venv", ".venv-azm", ".third_party"]
 
 [tool.ruff]

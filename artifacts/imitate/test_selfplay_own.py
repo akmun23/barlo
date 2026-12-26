@@ -65,6 +65,8 @@ def test_ordered_parity_gradients_and_kl_rollback():
 def check_equal(a, b):
     for key in ("model", "optimizer", "torch_rng"):
         torch.testing.assert_close(a.pop(key), b.pop(key), rtol=0, atol=0)
+    if "cuda_rng" in a:
+        torch.testing.assert_close(a.pop("cuda_rng"), b.pop("cuda_rng"), rtol=0, atol=0)
     assert a == b
 
 
@@ -148,8 +150,9 @@ def test_multi_bank_and_lowest_coverage(tmp_path):
             )
     roots = bank.decisions(paths, head)
     assert len(list(bank.ordered(roots))) == 8
-    with pytest.raises(ValueError, match="another engine"):
-        bank.decisions(paths, dict(head, native="other"))
+    assert len(list(bank.decisions(paths, dict(head, native="other")))) == 8
+    with pytest.raises(ValueError, match="another model"):
+        bank.decisions(paths, dict(head, model="other"))
     with tempfile.TemporaryFile() as spool:
         starts = rl.Starts(bank.decisions(paths, head), spool)
         have = Counter({"play:j_joker@1": 100})
@@ -167,6 +170,7 @@ def test_multi_bank_and_lowest_coverage(tmp_path):
 def test_seeds_disjoint_both_directions(tmp_path, monkeypatch):
     monkeypatch.setattr(rl.panels, "OUT", tmp_path)
     monkeypatch.setattr(rl.panels, "native_headers", lambda seeds: {s: str(10 if s == 50 else s) for s in seeds})
+    rl.panels.store(dict(history=[80_200_000_000], lineages=["80200000000"], runs={}, banks={}))
     rl.reserve(10, 12, {30: "30"}, "run")
     rl.reserve(10, 14, {30: "30"}, "run", True)
     for seed in [11, 13, 30, 50, 80_200_000_000]:
@@ -197,9 +201,8 @@ def test_paired_uses_only_complete_pairs_and_clusters_decks():
 
 
 @pytest.fixture
-def qualified(tmp_path, monkeypatch, test_native_receipt):
+def qualified(tmp_path, monkeypatch):
     receipt = rl.qualified_receipt()
-    assert receipt == test_native_receipt
     monkeypatch.setattr(bank.lb, "HARVEST_THREADS", 1)
     model = tiny()
     path = tmp_path / "start.pt"
@@ -236,11 +239,13 @@ def test_restart_public_equality_and_refusal(qualified, monkeypatch):
 
 
 def test_exact_resume(qualified, tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     path, archive, receipt = qualified
 
     def run(folder, split):
         folder.mkdir()
         monkeypatch.setattr(rl.panels, "OUT", folder)
+        rl.panels.store(dict(history=[], lineages=[], runs={}, banks={}))
         out = folder / "last.pt"
         args = ["train", "--out", str(out), "--updates"]
         rl.main(

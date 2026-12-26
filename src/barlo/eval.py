@@ -49,6 +49,15 @@ DEFAULTS = {
 }
 
 
+def research_options():
+    """Common native options for local research and testing."""
+    from antezero_agent.env import env_kwargs
+
+    root = Path(__file__).resolve().parents[2]
+    config = json.loads((root / "models/barlo_general/config.json").read_text())
+    return env_kwargs({**DEFAULTS, **config, "endless_ante": 8, "obs_hide_face_down": True})
+
+
 def wilson(w: int, n: int, z: float = 1.959963984540054) -> tuple[float, float]:
     if not n:
         return (0.0, 0.0)

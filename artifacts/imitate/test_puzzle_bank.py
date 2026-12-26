@@ -4,7 +4,7 @@ import gzip
 import json
 
 import antezero_sim
-import research_config as mh
+from barlo.eval import research_options
 import numpy as np
 import puzzle_bank as pb
 import successor_actor as exact
@@ -56,7 +56,7 @@ def test_secret_hands_are_recognised(monkeypatch):
 
 def test_cells_match_the_replayed_game(tmp_path, monkeypatch):
     monkeypatch.setattr(pb.lb, "HARVEST_THREADS", 2)
-    probe = BalatroVecEnv(1, threads=1, **mh.options())
+    probe = BalatroVecEnv(1, threads=1, **research_options())
     device = "cpu"
     torch.manual_seed(5)
     config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])

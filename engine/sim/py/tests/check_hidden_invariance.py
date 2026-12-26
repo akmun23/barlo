@@ -1,6 +1,6 @@
-"""`BalatroCoreVecEnv.computed` through a built wheel, stepped as artifacts/imitate/fresh_eval.py does.
+"""`BalatroCoreVecEnv.computed` through a built wheel, stepped using the native research interface.
 
-    python test_hidden_invariance.py SITE
+    python check_hidden_invariance.py SITE
 
 What a player cannot see must not change it: which joker a Hex left face down, which cards were discarded unseen. And
 what the player's own actions showed of the face-down jokers must.

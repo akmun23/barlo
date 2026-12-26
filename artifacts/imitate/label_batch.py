@@ -21,7 +21,7 @@ from pathlib import Path
 
 import antezero_sim
 import computed
-import research_config as mh
+from barlo.eval import research_options
 import numpy as np
 import successor_actor as exact
 import torch
@@ -81,7 +81,7 @@ def root_at(b, a, p, packet, fingerprint, j):
 @torch.no_grad()
 def harvest(model, dev, n, base, antes, wanted=None):
     """One sampled decision per game with at least two legal actions; `wanted(obs, packet, row)` narrows it."""
-    env = BalatroVecEnv(n, threads=HARVEST_THREADS, **exact.exact_options({**mh.options(), "record": True}))
+    env = BalatroVecEnv(n, threads=HARVEST_THREADS, **exact.exact_options({**research_options(), "record": True}))
     core, seen = env._core, exact.Buffers(env._core, n)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     rng, kinds = np.random.default_rng(base), list(PHASES)
@@ -423,7 +423,7 @@ def main():
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
     native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
     receipt = exact.native_receipt_fields(native_sha)
-    probe = BalatroVecEnv(1, threads=1, **mh.options())
+    probe = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, receipt, dev)[0].eval()
     probe.close()
     head = dict(native=native_sha, model=sha(args.model), stake=8)
@@ -452,8 +452,9 @@ def main():
 
     if args.out.exists():
         with args.out.open() as f:
-            if json.loads(next(f)) != head:
-                raise ValueError("the output file was started with another engine, model or settings")
+            previous = json.loads(next(f))
+            if {k: v for k, v in previous.items() if k != "native"} != {k: v for k, v in head.items() if k != "native"}:
+                raise ValueError("the output file was started with another model or settings")
             for row in f:
                 record(json.loads(row))
 
@@ -464,7 +465,7 @@ def main():
         while batch := list(itertools.islice(todo, args.batch)):
             for r in judge(model, dev, batch, args, receipt):
                 record(r)
-                f.write(json.dumps(r) + "\n")
+                f.write(json.dumps(dict(r, native=native_sha)) + "\n")
                 print(line(r), flush=True)
             f.flush()
             print(f"-- {count} decisions, {judged} judged, {time.monotonic() - t0:.0f}s; confirmed at p<0.05: "
