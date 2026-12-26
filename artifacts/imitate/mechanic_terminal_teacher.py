@@ -31,7 +31,9 @@ from computed import greedy, load_policy
 from imitate import cool
 from label_journal import (
     CLEAN_NATIVE,
+    CLEAN_OPENING_STEM,
     CLEAN_STEM,
+    CLEAN_STEMS,
     JOURNAL,
     encode,
     journal_path,
@@ -320,6 +322,7 @@ PREPARED = {
     "chance_consumable_teacher": (8420, 8421),
     "last_blind_rescue_teacher": (8430, 8431),
     CLEAN_STEM: (8480, 8481),
+    CLEAN_OPENING_STEM: (8490, 8491),
 }
 
 
@@ -524,6 +527,10 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     if plan.get("source_manifest_sha") != sha(manifest_path):
         raise ValueError("clean manifest hash changed")
     manifest, source, journal = clean_manifest(manifest_path, model_hash, ranker_hash, native_hash)
+    if tuple(plan.get("stages", ())) == PREPARED[CLEAN_OPENING_STEM]:
+        from opening_clean_plan import validate_exclusion
+
+        validate_exclusion(plan, BASE)
     if plan.get("source_path") != source.name or plan.get("source_sha") != manifest["source_sha"]:
         raise ValueError("clean prepared source changed")
     expected = {encode({k: v for k, v in e["root"].items() if k != "focus"}) for e in plan["roots"]}
@@ -714,7 +721,7 @@ def prepared_plan(stem, args):
         raise ValueError("prepared plan has absent or conflicting world namespace")
     native_hash = sha(next(Path(sim.__file__).parent.glob("*.so")))
     model_hash, ranker_hash = sha(MODEL), sha(RANKER)
-    clean = stem == CLEAN_STEM
+    clean = stem in CLEAN_STEMS
     if clean != (native_hash == CLEAN_NATIVE):
         raise ValueError("clean corrected native and historical plans may not mix")
     if clean:
@@ -770,7 +777,7 @@ def prepared_plan(stem, args):
 
 def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
     """Reject incompatible restart and partial/non-prefix batch checkpoints."""
-    journal = (journal_path(name) if name.startswith(CLEAN_STEM) else JOURNAL) if journal is None else journal
+    journal = (journal_path(name) if any(name.startswith(stem + "-") for stem in CLEAN_STEMS) else JOURNAL) if journal is None else journal
     if not journal.exists():
         return
     meta = signature(tasks, native.rows, MODEL, RANKER, "grade", journal_version(version, dev))
@@ -788,7 +795,7 @@ def resume_guard(name, native, tasks, version, journal=None, dev="cuda"):
 
 def prepared_generation_guard(stem, version, journal=None):
     """Check BOTH stage identities before writing either stage."""
-    journal = (journal_path(stem) if stem == CLEAN_STEM else JOURNAL) if journal is None else journal
+    journal = (journal_path(stem) if stem in CLEAN_STEMS else JOURNAL) if journal is None else journal
     found = []
     if journal.exists():
         with contextlib.closing(sqlite3.connect(f"file:{journal}?mode=ro", uri=True)) as db:
@@ -821,11 +828,11 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
     if version != 1:
         journal_version(version, dev)
         prepared_generation_guard(stem, version)
-        if dev.type == "cpu" or stem == CLEAN_STEM:
+        if dev.type == "cpu" or stem in CLEAN_STEMS:
             model.float()
             model.eval_fp32 = True
             torch.set_float32_matmul_precision("highest")
-            if stem == CLEAN_STEM:
+            if stem in CLEAN_STEMS:
                 torch.backends.cuda.matmul.allow_tf32 = False
                 torch.backends.cudnn.allow_tf32 = False
 
@@ -870,7 +877,7 @@ def execute_plan(stem, rows, arms, native, model, args, stages, seed_fn, version
             gains += sum(b[0] and not a[0] for a, b in good)
             harms += sum(a[0] and not b[0] for a, b in good)
     report = {"roots": records, "eligible": len(arms), "gains": gains, "harms": harms}
-    if version != 1 and (dev.type == "cpu" or stem == CLEAN_STEM):
+    if version != 1 and (dev.type == "cpu" or stem in CLEAN_STEMS):
         report["prepared_receipt"] = {"version": version}
     atomic(BASE / f"{stem}.json", report)
 
@@ -890,9 +897,14 @@ def main():
     if args.device == "cpu" and not args.prepared:
         raise ValueError("CPU FP32 is supported only for explicit prepared curriculums")
     if args.clean_manifest is not None:
-        if args.prepared != CLEAN_STEM or args.run:
+        if args.prepared not in CLEAN_STEMS or args.run:
             raise ValueError("clean manifest is for explicit clean plan preparation only; grade separately")
-        build_clean_plan(args.clean_manifest)
+        if args.prepared == CLEAN_OPENING_STEM:
+            from opening_clean_plan import plan
+
+            plan(args.clean_manifest)
+        else:
+            build_clean_plan(args.clean_manifest)
         return
     if args.prepared:
         plan, rows, arms, stages, version = prepared_plan(args.prepared, args)

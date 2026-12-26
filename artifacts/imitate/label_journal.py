@@ -18,10 +18,12 @@ JOURNAL = ROOT / "label_journal.sqlite3"
 PAUSE = ROOT / "pause_labeling"
 CLEAN_NATIVE = "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b"
 CLEAN_STEM = "clean_terminal_teacher_599cae91"
+CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
+CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 
 def is_clean_stage(name):
-    return name == CLEAN_STEM or name.startswith(CLEAN_STEM + "-")
+    return name in CLEAN_STEMS or any(name == f"{stem}-{phase}" for stem in CLEAN_STEMS for phase in ("discovery", "confirm"))
 
 
 def journal_path(name):

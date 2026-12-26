@@ -398,3 +398,39 @@ def test_clean_selection_keeps_independent_source_groups():
     assert len({trainer.seed_group(e["root"]) for e in out}) == 96
     assert set(decks) == set(DECKS) and min(splits["val"], splits["test"]) >= 8
     assert min(modes.values()) >= 20
+
+
+def test_opening_clean_namespace_and_exclusions(tmp_path):
+    import opening_clean_plan as opening
+
+    stem = journal.CLEAN_OPENING_STEM
+    assert teacher.PREPARED[stem] == (8490, 8491)
+    assert journal.journal_path(stem) == journal.journal_path(journal.CLEAN_STEM)
+    assert journal.pause_path(stem + "-confirm") == journal.pause_path(journal.CLEAN_STEM)
+    assert not journal.is_clean_stage(journal.CLEAN_STEM + "-unknown")
+    assert stem in trainer.STEMS
+    assert trainer.journal_prefix(stem, {}) == stem + "-confirm"
+    prior = dict(seed=123, script="seed OLD deck b_black stake 8\n", fingerprint=[1, 2])
+    for i, name in enumerate(opening.EXCLUSIONS):
+        data = dict(roots=[dict(root=dict(prior, seed=123 + i, fingerprint=[1 + i, 2 + i]))])
+        (tmp_path / name).write_text(json.dumps(data))
+    _, _, _, hashes = opening.exclusions(tmp_path)
+    root = dict(seed=456, script="seed NEW deck b_black stake 8\n", fingerprint=[7, 8])
+    plan = dict(
+        schema=opening.SCHEMA,
+        exclusion_sha=hashes,
+        reserved_discovery=sorted(opening.DISCOVERY),
+        roots=[dict(root=root)],
+    )
+    opening.validate_exclusion(plan, tmp_path)
+    for conflict in (
+        dict(root, seed=123),
+        dict(root, script=prior["script"]),
+        dict(root, fingerprint=prior["fingerprint"]),
+        dict(root, seed=min(opening.DISCOVERY)),
+    ):
+        with pytest.raises(ValueError, match="overlaps"):
+            opening.validate_exclusion(dict(plan, roots=[dict(root=conflict)]), tmp_path)
+    (tmp_path / opening.EXCLUSIONS[0]).write_text("{}")
+    with pytest.raises((KeyError, ValueError)):
+        opening.validate_exclusion(plan, tmp_path)

@@ -35,7 +35,7 @@ from computed import (
     load_policy,
 )
 from imitate import cool, gpu
-from label_journal import CLEAN_NATIVE, CLEAN_STEM, JOURNAL, encode, journal_path, sha, task_hash
+from label_journal import CLEAN_NATIVE, CLEAN_STEM, CLEAN_STEMS, JOURNAL, encode, journal_path, sha, task_hash
 from mechanic_terminal_teacher import PREPARED, check_plan_collisions, clean_episodes, clean_plan_source, stage_tasks
 from own_action_teacher import allowed
 from own_terminal_teacher import BASE, MODEL, Native, score, worlds
@@ -192,7 +192,7 @@ class Provenance:
         if not isinstance(version, str) or version != cm.get("version"):
             return {}
         parts = version.split(":")
-        if stem == CLEAN_STEM:
+        if stem in CLEAN_STEMS:
             if (
                 self.native != CLEAN_NATIVE
                 or len(parts) != 9
@@ -211,7 +211,7 @@ class Provenance:
         ):
             return {}
         receipt = report.get("prepared_receipt")
-        if (stem == CLEAN_STEM or parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
+        if (stem in CLEAN_STEMS or parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
             return {}
         slots, discovery, confirm = map(int, parts[2:5])
         if slots <= 0 or not (0 < discovery <= 100 and 0 < confirm <= 100) or not parts[6]:
@@ -282,7 +282,7 @@ class Provenance:
                 raw = path.read_bytes()
                 plan = json.loads(raw)
                 check_plan_collisions(path, [e["root"] for e in plan["roots"]], PREPARED[stem])
-                if stem == CLEAN_STEM:
+                if stem in CLEAN_STEMS:
                     clean_plan_source(plan, self.model, self.ranker, self.native)
                 else:
                     source = "overnight_coverage.jsonl.gz"
@@ -304,7 +304,7 @@ class Provenance:
     def label(self, stem, report, r, actions, values, seeds):
         if stem == "typed_capacity_targets":
             return "auxiliary_not_terminal"
-        if (self.native == CLEAN_NATIVE) != (stem == CLEAN_STEM):
+        if (self.native == CLEAN_NATIVE) != (stem in CLEAN_STEMS):
             return "historical_not_clean"
         if stem in PREPARED:
             return self.prepared_label(stem, report, r, actions, values, seeds)
@@ -400,9 +400,9 @@ def clean_winner_controls(proof, excluded):
 
 def load(stems, proof, audit, uncertainty=False):
     clean = proof.native == CLEAN_NATIVE
-    if clean and list(stems) != [CLEAN_STEM]:
+    if clean and (not stems or len(set(stems)) != len(stems) or not set(stems).issubset(CLEAN_STEMS)):
         raise ValueError("clean corrected training requires only its own terminal curriculum")
-    if not clean and CLEAN_STEM in stems:
+    if not clean and set(stems).intersection(CLEAN_STEMS):
         raise ValueError("clean terminal curriculum requires corrected native")
     roots = []
     indices = {}
@@ -1331,7 +1331,7 @@ def main():
     label_native = direct_training_contract(args, metadata)
     direct = metadata.get("direct_scoring_contract") == DIRECT_CONTRACT
     if args.sources is None:
-        args.sources = [CLEAN_STEM] if label_native == CLEAN_NATIVE else [s for s in STEMS if s != CLEAN_STEM]
+        args.sources = [CLEAN_STEM] if label_native == CLEAN_NATIVE else [s for s in STEMS if s not in CLEAN_STEMS]
     metadata["ranker"] = sha(BASE / "own_blind_ranker_extended_last.pt")
     metadata["qualified_native"] = list(args.qualified_native)
     metadata["audit_only"] = not args.run
