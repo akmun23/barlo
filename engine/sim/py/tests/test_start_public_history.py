@@ -1,0 +1,99 @@
+"""Recorded native starts preserve history; dumps cannot certify it."""
+import json
+
+import antezero_sim as sim
+import numpy as np
+import pytest
+
+
+def assert_public(a, b):
+    a_obs = a.encode(8, True, True, True, True)
+    b_obs = b.encode(8, True, True, True, True)
+    for k in a_obs:
+        np.testing.assert_array_equal(a_obs[k], b_obs[k], err_msg=k)
+    assert a.legal_codes() == b.legal_codes()
+    assert a.joker_posterior() == b.joker_posterior()
+
+
+def test_recorded_clone_exact_public_and_common_world():
+    live = sim.Game("H28D9", "b_red", 8)
+    live.step_observed("select")
+    live.step_observed("play 1")
+    pool = sim.StartPool()
+    sid = pool.add("seed H28D9 deck b_red stake 8\nselect\nplay 0\n", [2])[0]
+    assert live.state_json() == pool.state_json(sid)
+    clone = pool.clone_game(sid)
+    assert live.history_complete and clone.history_complete
+    assert_public(live, clone)
+    assert np.count_nonzero(clone.encode(obs_v2=True)["glob_f"][-4:]) == 4
+    for seed in ("CLEAN1", "CLEAN2"):
+        a, b = live.clone(), clone.clone()
+        a.resample_hidden(seed)
+        b.resample_hidden(seed)
+        assert_public(a, b)
+        assert a.state_json() == b.state_json()
+        cmd = next(c for c in a.legal_codes() if c.startswith("play "))
+        a.step_observed(cmd)
+        b.step_observed(cmd)
+        assert a.state_json() == b.state_json()
+
+
+def test_raw_dump_and_corrupted_history_not_clean():
+    live = sim.Game("H28D9", "b_red", 8)
+    live.step_observed("select")
+    live.step_observed("play 1")
+    raw = json.loads(live.state_json())
+    pool = sim.StartPool()
+    for changed in (raw, {**raw, "last_hand_score": 987}):
+        dump = json.dumps(changed)
+        with pytest.raises(ValueError, match="omit public history"):
+            pool.add_state(dump)
+        sid = pool.add_state(dump, allow_history_loss=True)
+        with pytest.raises(ValueError, match="no recorded public history"):
+            pool.clone_game(sid)
+        imported = sim.Game("LAB")
+        imported.load_state(dump)
+        assert not imported.history_complete
+        assert not imported.clone().history_complete
+        lane = sim.VecEnv(1, threads=1)
+        lane.set_game(0, imported)
+        assert not lane.game(0).history_complete
+        lane.set_game(0, live)
+        assert lane.game(0).history_complete
+
+
+def test_actor_history_provenance_and_context_schema():
+    assert tuple(sim.balatro_selection_limits()) == (5, 20, 24)
+    assert sim.balatro_actor_zone_limits() == [
+        ("hand", 24), ("joker", 20), ("consumable", 10), ("shop", 8), ("voucher", 4),
+        ("booster", 4), ("pack", 8), ("unseen_pool", 120), ("held_tag", 12),
+    ]
+    assert sim.balatro_public_context_schema() == [
+        ("tags", "tag-context-v1", 96),
+        ("run_history", "public-history-v1", 48),
+        ("seen_discard", "public-discard-v1", 53),
+        ("copy_history", "public-copy-v1", 50),
+        ("joker_memory", "public-acorn-memory-v1", 151),
+        ("hidden_slot_marks", "public-hidden-slot-marks-v1", 257),
+    ]
+    pool = sim.StartPool()
+    known = pool.add("seed HISTORY deck b_red stake 8\nselect\n", [1])[0]
+    raw = pool.add_state(pool.state_json(known), allow_history_loss=True)
+    core = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True)
+    assert tuple(core.actor_public_config()) == (True, False)
+    oracle = sim.BalatroCoreVecEnv(1, 1, obs_hide_face_down=False)
+    assert tuple(oracle.actor_public_config()) == (False, False)
+    for i, sid in enumerate((known, raw)):
+        core.set_start(i, pool, sid, False)
+    out = [np.zeros((2, sim.balatro_obs_layout()[1]), np.float32), np.zeros((2, 44), np.float32),
+           np.zeros((2, 153), np.uint8), np.zeros((2, 33, 3), np.int32), np.zeros((2, 32), np.int32)]
+    core.reset_active(np.arange(2, dtype=np.uint64), np.ones(2, np.uint8), *out)
+    counts = core.actor_zone_counts([0, 1])
+    assert len(counts[0]) == 9 and counts[0] == counts[1]
+    assert core.public_history_complete([0, 1]) == [True, False]
+    marks = np.asarray(core.public_hidden_slot_contexts_v1([0, 1]))
+    assert marks.shape == (2, 257) and np.isfinite(marks).all()
+    assert np.isin(marks[:, 0], [0, 1]).all() and not marks[:, 1:].any()
+    assert core.public_history_complete([1, 0]) == [False, True]
+    with pytest.raises(ValueError, match="invalid public history lane"):
+        core.public_history_complete([2])

@@ -1,0 +1,27 @@
+[project]
+name = "antezero-agent"
+version = "0.1.0"
+description = "Transformer policy/value agent for Balatro trained on the antezero Rust simulator"
+requires-python = ">=3.12"
+dependencies = [
+    "antezero-sim",
+    "numpy>=2.0",
+    "torch>=2.9",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.5,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=9.0"]
+
+[tool.uv.sources]
+antezero-sim = { workspace = true }
+# PyPI's Windows torch is CPU-only; cu130 needs an NVIDIA driver reporting CUDA >= 13.0 (runs on CPU-only machines too).
+torch = { index = "pytorch-cu130", marker = "sys_platform == 'win32'" }
+
+[[tool.uv.index]]
+name = "pytorch-cu130"
+url = "https://download.pytorch.org/whl/cu130"
+explicit = true

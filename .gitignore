@@ -18,6 +18,7 @@ barlo_replay.json
 
 # Local simulator/upstream build
 .third_party/
+engine/target/
 artifacts/
 runs/
 checkpoints/

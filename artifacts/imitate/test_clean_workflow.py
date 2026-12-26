@@ -109,8 +109,8 @@ def test_clean_harvest_generation_and_source_export(tmp_path, monkeypatch):
     (tmp_path / "pause_labeling").touch()
     calls = []
 
-    def record(todo, db, group, model, ranker, slots, device):
-        assert device == "cpu" and model.eval_fp32
+    def record(todo, db, group, model, ranker, slots, device, *, actor_receipt=None):
+        assert device == "cpu" and model.eval_fp32 and actor_receipt is None
         calls.extend(todo)
         with db:
             for d, s in todo:
@@ -485,7 +485,6 @@ def test_direct_pair_requires_clean_receipt_frozen_actor_and_matched_ranker(tmp_
             direct_scoring_contract=kind,
             native=native,
             label_native=label_journal.CLEAN_NATIVE,
-            direct_patch_sha=evaluate.DIRECT_PATCH_SHA,
             model=curriculum.CLEAN_ACTOR,
             ranker=curriculum.CLEAN_RANKER,
             qualified_native=[],
@@ -659,7 +658,7 @@ def test_retired_clean_generation_and_disjoint_next_registry():
         synthetic.require_native(HISTORICAL_CLEAN.native)
 
 
-def test_final_v19_pin_and_both_patch_receipts(monkeypatch):
+def test_final_v19_pin(monkeypatch):
     from dataclasses import replace
 
     import label_journal as journal
@@ -672,18 +671,7 @@ def test_final_v19_pin_and_both_patch_receipts(monkeypatch):
             journal.require_clean_native(retired)
     # Model the future explicit activation without changing any registry source.
     monkeypatch.setattr(journal, "SELECTED_CLEAN", replace(final, qualified=True))
-    patches = {
-        "antezero-public-hand-joker-visibility.patch": journal.CLEAN_SOURCE_PATCH_SHA,
-        "antezero-public-stone-target-v19-research.patch": journal.V19_SOURCE_PATCH_SHA,
-    }
-    monkeypatch.setattr(journal, "sha", lambda path: patches[path.name])
     journal.require_clean_native(final.native)
-    for name in tuple(patches):
-        expected = patches[name]
-        patches[name] = "changed"
-        with pytest.raises(ValueError, match="source patch changed"):
-            journal.require_clean_native(final.native)
-        patches[name] = expected
 
 
 def test_clean_winner_controls_family_balanced_and_receipted(tmp_path, monkeypatch):

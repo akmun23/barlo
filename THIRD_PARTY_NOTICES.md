@@ -13,11 +13,10 @@ Used by Barlo:
 
 - The Rust Balatro simulator (`antezero_sim`) and the agent package
   (`antezero_agent`: observation/action layout, `Policy` architecture,
-  evaluator helpers, trainer) are installed from the upstream repository by
-  `scripts/setup_antezero_master.sh`; they are not vendored here.
-- `scripts/patches/antezero-training-compute.patch` contains MIT-licensed
-  upstream code context and compute-only modifications for a separate training
-  checkout of the same pinned revision.
+  evaluator helpers, trainer) that run the published models are installed from
+  the upstream repository by `scripts/bootstrap.py`.
+- `engine/` is a modified copy of upstream's simulator, its test oracle and the
+  agent package, for unreleased research. Its MIT license is `engine/LICENSE`.
 - `patches/antezero-env-v2.patch` contains MIT-licensed upstream code context
   and an unreleased hand-reordering extension to the same pinned revision.
 - `src/barlo/play/ids.json` is copied from upstream

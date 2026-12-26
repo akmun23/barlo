@@ -786,8 +786,10 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
     with pytest.raises(ValueError, match="exact reserved cohort"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED + 1, V3_HARVEST_GAMES)
 
-    with pytest.raises(ValueError, match="occupancy contract absent"):
-        harvest.v3_capture_native({}, object(), (), 0)
+    # Another observation setting than the exact public one is refused.
+    core = SimpleNamespace(actor_public_config=lambda: (False, False))
+    with pytest.raises(ValueError, match="public"):
+        harvest.v3_capture_native({}, core, (), 0)
     # The historical five-wide ranker was formerly accepted with mocked
     # evidence. It must now fail before constructing an environment.
     monkeypatch.setattr(harvest,"BalatroVecEnv",lambda *a,**kw:pytest.fail("legacy env constructed"))

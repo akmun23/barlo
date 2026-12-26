@@ -85,8 +85,6 @@ V19_CANDIDATE = CleanGeneration(
 CLEAN_GENERATIONS = (HISTORICAL_CLEAN, NEXT_CLEAN, V19_CANDIDATE)
 
 SELECTED_CLEAN = V19_CANDIDATE
-CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b730a7495dea8"
-V19_SOURCE_PATCH_SHA = "58a91a99223259c305e3612924b0361a014a651257282599ed14fdfbab809893"
 # The preliminary V19 lacked the verified final public Oracle normalization.
 RETIRED_V19_NATIVE = "36e67d5876488134c7c1df4f12916eb6c23935e30ee8f6fc30daf9ceb51a1db4"
 # V20 was never activated and shares the hidden per-copy history defect.
@@ -103,11 +101,6 @@ def known_clean_native(native):
 
 def require_clean_native(native):
     SELECTED_CLEAN.require_native(native)
-    patches = {"antezero-public-hand-joker-visibility.patch": CLEAN_SOURCE_PATCH_SHA}
-    if native == V19_CANDIDATE.native:
-        patches["antezero-public-stone-target-v19-research.patch"] = V19_SOURCE_PATCH_SHA
-    if any(sha(Path("patches") / name) != expected for name, expected in patches.items()):
-        raise ValueError("qualified clean native source patch changed")
 
 
 def is_clean_stage(name):

@@ -30,7 +30,6 @@ from antezero_agent.env import ACTIONS
 from computed import (
     DIRECT_CONTRACT,
     DIRECT_NATIVE_SHA,
-    DIRECT_PATCH_SHA,
     RESEARCH_CONTRACTS,
     RESIDUAL_CONTRACT,
     Buffers,
@@ -1699,9 +1698,8 @@ def direct_training_contract(args, metadata):
         metadata["model"] != CLEAN_ACTOR
         or args.qualified_native
         or (args.sources is not None and list(args.sources) != [CLEAN_STEM])
-        or sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA
     ):
-        raise ValueError("direct scoring requires exact corrected native patch, own b25, and clean labels only")
+        raise ValueError("direct scoring requires the exact corrected native, own b25, and clean labels only")
     args.sources = [CLEAN_STEM]
     args.selection = "grouped"
     if args.run and (
@@ -1713,7 +1711,6 @@ def direct_training_contract(args, metadata):
     metadata.update(
         label_native=CLEAN_NATIVE,
         direct_scoring_contract=contract,
-        direct_patch_sha=DIRECT_PATCH_SHA,
         direct_input_size=direct_checkpoint_contract(contract)["input_size"],
         training_parameters="zero-initialized direct adapter only; original b25 actor frozen",
     )

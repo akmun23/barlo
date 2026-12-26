@@ -24,6 +24,8 @@ def world():
     for i in range(96):
         env.set_deck(i, DECKS[i % 15], 8)
     env._core.reset_active(np.arange(96, dtype=np.uint64) + 61_900_000_000, live, *buf)
+    if len(ACTIONS) != 152:
+        pytest.skip("General plays the published 152 actions; this engine has more")
     m, _ = load_policy(mh.MODEL, env.groups)
     m.eval()
     torch.manual_seed(0)

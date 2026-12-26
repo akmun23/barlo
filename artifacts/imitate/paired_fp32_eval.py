@@ -23,7 +23,6 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from blind_ranker import BlindRanker
 from computed import (
     DIRECT_NATIVE_SHA,
-    DIRECT_PATCH_SHA,
     RESEARCH_CONTRACTS,
     RESIDUAL_CONTRACT,
     adapter_shapes,
@@ -291,10 +290,9 @@ def direct_candidate_receipt(args, current):
     if (
         current != DIRECT_NATIVE_SHA
         or args.native_sha != DIRECT_NATIVE_SHA
-        or sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA
         or sha(args.model) != CLEAN_ACTOR
     ):
-        raise ValueError("direct candidate requires exact V18 native, source patch and frozen b25")
+        raise ValueError("direct candidate requires exact V18 native and frozen b25")
     if not args.candidate_sha or sha(candidate) != args.candidate_sha:
         raise ValueError("direct candidate requires explicit immutable checkpoint SHA")
     if args.ranker == "none" or sha(args.ranker) != CLEAN_RANKER:
@@ -308,7 +306,6 @@ def direct_candidate_receipt(args, current):
         or args.seed_base != (RESIDUAL_PAIR_SEED if contract == RESIDUAL_CONTRACT else DIRECT_PAIR_SEED)
         or info.get("native") != DIRECT_NATIVE_SHA
         or info.get("label_native") != CLEAN_NATIVE
-        or info.get("direct_patch_sha") != DIRECT_PATCH_SHA
         or info.get("model") != CLEAN_ACTOR
         or info.get("ranker") != CLEAN_RANKER
         or info.get("qualified_native") != []

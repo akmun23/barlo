@@ -155,13 +155,12 @@ def test_grouped_validation_duplicates_cannot_inflate_seed_support():
 def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, monkeypatch):
     import computed
     import label_journal
-    from computed import DIRECT_CONTRACT, DIRECT_NATIVE_SHA, DIRECT_PATCH_SHA
+    from computed import DIRECT_CONTRACT, DIRECT_NATIVE_SHA
     from label_journal import HISTORICAL_CLEAN
     from own_curriculum import CLEAN_ACTOR
 
     monkeypatch.setattr(trainer, "BASE", tmp_path)
     monkeypatch.setattr(label_journal, "require_clean_native", lambda _: None)
-    monkeypatch.setattr(trainer, "sha", lambda _: DIRECT_PATCH_SHA)
     args = SimpleNamespace(
         qualified_native=(),
         sources=None,

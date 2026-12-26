@@ -1,82 +1,53 @@
-# Local fork research
+# Local research
 
-This is an experimental, local-only workflow. It does not publish models, change
-the released registry or imply client compatibility. Read [CONTRACTS.md](../CONTRACTS.md).
-Generated data, checkpoints, logs, native build outputs and wheels remain ignored;
-source recipes and patches are tracked. Do not remove active run dependencies.
+Unreleased work. Nothing here publishes a model, changes the released registry
+or implies client compatibility: read [CONTRACTS.md](../CONTRACTS.md) first.
 
-## Native simulator
+## The engine
 
-The released AnteZero pin is `4475dadcdebca50653143f1a6d8185f82c69ddc3`.
-`patches/antezero-computed-v5-joker-research.patch` reconstructs the separate
-native research source, including public-only face-down card/Joker beliefs and
-computed candidate inputs. It is not the released environment contract.
-Apply it only to an isolated copy. The patch has been checked against the clean
-pin and reconstructs all 45 changed/new files byte-for-byte.
+`engine/` is our Balatro simulator (`sim`), the comparison with the real game
+(`sim/oracle`), the Python bindings (`sim/py`) and the agent package (`agent`).
+It started as AnteZero and is edited directly, as ordinary source. Published
+models keep running on the pinned upstream simulator that
+`scripts/bootstrap.py` installs; the two have different observation layouts,
+so never compare win rates across them.
 
 ```bash
-./artifacts/computed/build.sh v5-joker-rebuild
-source artifacts/computed/env.sh
-export PYTHONPATH="$PWD/artifacts/computed/hidden-wheel/v5-joker-rebuild/site:$PYTHONPATH"
+scripts/build_engine.sh                                # -> engine/target/site
+source artifacts/computed/env.sh                       # puts it on PYTHONPATH
+python -m pytest artifacts/imitate                     # the labelling pipeline
+(cd engine && cargo test --workspace --no-fail-fast)   # rules, hidden worlds
 ```
 
-The build does not overwrite existing wheels. Keep `v4` frozen while comparing
-new versions. To reproduce an evaluation, use its exact native/checkpoint hashes,
-seed panel, selection settings and recorded output.
+`cargo test` without `--no-fail-fast` stops at the first failing target and
+hides the rest. After an intended change of the observation, re-record with
+`GOLDEN_BLESS=obs cargo test -p oracle --test golden`; the simulator part must
+still match.
 
-## Current own-policy experiments
+### Against the real game
 
-The user-authorized incumbent is `artifacts/imitate/b_25_last.pt` plus the
-`own_blind_ranker_extended_last.pt` rescue selector. The starting checkpoint
-was trained from the original Barlo plus imitation; ongoing experiments collect
-only our own simulator trajectories. No external weights, new external
-demonstrations, hidden-state policy inputs or LLM gameplay wrappers.
+The oracle runs Balatro's own scripts in lockstep with the simulator. It needs
+the scripts and fonts from your own copy of the game (never commit them) and
+LuaJIT **2.0.5**, the version the game ships. 2.1 iterates tables in another
+order, so Orbital Tag and To Do List then name other hands.
 
-| Purpose | Existing entry point under `artifacts/imitate/` |
+```bash
+export BALATRO_SRC=.../balatro BALATRO_LUA51=.../libluajit-2.0.5.so
+cargo test --release -p oracle -- --include-ignored
+cargo run --release -p oracle --bin difftest -- 20 1 300 b_red 8 0.1
+```
+
+## Labels
+
+Labels come from playing each choice on in worlds the player cannot tell
+apart (`Game::resample_hidden`). A state the engine cannot sample exactly is
+refused, not guessed.
+
+| Purpose | `artifacts/imitate/` |
 |---|---|
-| Full-game paired evaluation | `fresh_eval.py`, `compare_rankers.py` |
-| Own trajectory harvesting | `harvest_own.py`, `harvest_risk.py` |
-| Blind and terminal labels | `own_blind_teacher.py`, `own_terminal_teacher.py` |
-| Recover losing trajectories | `backtrack_teacher.py` |
-| Strategic decisions | `strategic_pairs.py`, `strategic_racing.py`, `opus_strategic_ranker.py` |
-| Discard curriculum | `discard_curriculum.py`, `discard_features.py`, `discard_ranker.py` |
-| Rescue disagreement | `rescue_disagreement.py`, `rescue_gate.py` |
+| Source games and the teacher that plays them | `successor_bootstrap_v2.py`, `successor_pilot.py`, `harvest_coverage.py` |
+| Which mechanics a choice exercises | `mechanic_requirements.py`, `mechanic_*_evidence.py` |
+| Playing choices out, journal | `own_terminal_teacher.py`, `mechanic_terminal_teacher.py`, `successor_journal.py` |
+| Learner | `successor_actor.py`, `successor_fresh_learner.py` |
 
-Keep the current paths until ongoing jobs finish. The simulator patch, model
-recipes and evaluation scripts are local fork changes, not a public release.
-Do not force-add checkpoints or data. Test new selectors against unchanged
-incumbents on independent, deck-balanced Gold panels before retaining them.
-The objective is a higher than 70% full-game win rate across all decks, not
-improvement on a particular seed or on puzzle accuracy alone.
-
-## Cooperative overnight labeling
-
-`label_journal.py` checkpoints every native batch in the local SQLite journal.
-Task identity includes the source replay, native wheel, policy and ranker hashes.
-The GPU lock and model VRAM are released between saved batches. Restart the
-same command to resume, or create `artifacts/imitate/pause_labeling` to hold
-the longer jobs at their next checkpoint; remove it to continue.
-
-`harvest_coverage.py` collects 3,600 fresh deck-balanced Gold games with
-unique seeds, including less frequent available actions. Completed games are
-transactional SQLite records; `--export-only` exports completed records without
-new gameplay. `coverage_teacher.py` labels rare choices using independent
-full-game continuations. Raw data and journals are ignored by Git.
-
-## Capacity and consumable decisions
-
-The old build preview multiplies a sampled best hand by the available hands.
-The research budget estimator (`capacity_budget.py`) instead executes native
-sequential hands, draws and discards. `ante_capacity.py` compares the build's
-ability to clear the remaining ante without additional purchases.
-`death_capacity.py` compares ordered source/target transformations, allowing
-an explicit reorder before Death. The best sampled hand is an optimistic
-feasible sample, not a proof of the global perfect-draw ceiling.
-
-On 240 verified own-policy build states using the v5 wheel, independent
-clear-probability MAE was 15.61% for the repeated-hand proxy and 2.81% for
-the sequential reference estimate. These are calibration results, not
-full-game model gains. On an earlier own-native 80-shop panel, ranking
-against the whole remaining ante instead of the next blind changed 21
-choices and produced 157 gained versus 27 lost independent ante clears.
-All raw results remain local ignored artifacts.
+Data, checkpoints, logs and builds stay out of git.

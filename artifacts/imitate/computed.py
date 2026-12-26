@@ -24,7 +24,6 @@ GLOB, FOOL, ROWS, COLS, PLAYS = (
 GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
 
 DIRECT_NATIVE_SHA = "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
-DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5aba1"
 DIRECT_CONTRACT = "research-direct-scoring-v18-unpublished"
 RESIDUAL_CONTRACT = "research-action-residual-v18-unpublished"
 RESEARCH_CONTRACTS = (DIRECT_CONTRACT, RESIDUAL_CONTRACT)
@@ -35,13 +34,9 @@ DIRECT_NATIVE_QUALIFIED = False
 def require_direct_native():
     if not DIRECT_NATIVE_QUALIFIED:
         raise ValueError("direct scoring native quarantined pending public-state correction")
-    from pathlib import Path
-
-    from label_journal import require_clean_native, sha
+    from label_journal import require_clean_native
 
     require_clean_native(DIRECT_NATIVE_SHA)
-    if sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA:
-        raise ValueError("qualified direct scoring source patch changed")
 
 
 DIRECT_GLOB, DIRECT_ITEM = 61, 4
@@ -210,7 +205,6 @@ def direct_checkpoint_contract(contract=DIRECT_CONTRACT):
         required_native=DIRECT_NATIVE_SHA,
         label_native=CLEAN_NATIVE,
         input_size=DIRECT_SIZE if contract == DIRECT_CONTRACT else N_STEP + 8,
-        patch_sha=DIRECT_PATCH_SHA,
         published=False,
     )
 
