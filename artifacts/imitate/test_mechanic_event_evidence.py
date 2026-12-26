@@ -382,3 +382,22 @@ def test_first_single_card_dna_generation_is_distinct_from_control():
     assert ('generation','j_dna') in pair(*args)
     x[29]=o[29]
     assert ('generation','j_dna') not in pair(*args)
+
+
+def test_checked_event_economy_hook_preserves_modifier_semantics():
+    o=state('shop')
+    o[12],o[21],o[37]=30,5,8
+    offer=put(o,'shop','j_joker')
+    offer[0,9]=4
+    offer[0,11]=1
+    x,y=o.copy(),o.copy()
+    put(x,'shop')
+    put(x,'jokers','j_joker')[0,11]=1
+    x[12]=26
+    put(y,'shop')
+    y[3],y[0]=0,1
+    args=o,x,y,('BUY_0',()),('END_SHOP',())
+    assert ('eternal','j_joker') in pair(*args)
+    # The acquired item must retain its actual observed modifier.
+    group(x,'jokers')[0,11]=0
+    assert ('eternal','j_joker') not in pair(*args)

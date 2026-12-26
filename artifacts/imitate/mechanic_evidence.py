@@ -296,7 +296,7 @@ def _join_verified(root, arms, structural, events):
         if len(binding) != 64 or set(binding) - set("0123456789abcdef"):
             raise ValueError("mechanic event step binding malformed")
     pairs = {}
-    for evidence, allowed in ((structural, set(arms)), (events.comparisons, step_arms)):
+    for evidence, allowed, semantic in ((structural, set(arms), False), (events.comparisons, step_arms, True)):
         if len({p.identity for p in evidence})!=len(evidence):
             raise ValueError("mechanic duplicate comparison identity")
         for p in evidence:
@@ -307,9 +307,10 @@ def _join_verified(root, arms, structural, events):
                     or p.evidence.targets and p.evidence.targets!=(p.first[1],p.second[1])):
                 raise ValueError("mechanic pair root/ordered arm/stage differs")
             admit(p.evidence)
-            # Native event attribution, when present, supersedes the same
-            # structural nomination without inventing a second terminal edge.
-            pairs[p.identity] = replace(p,evidence=replace(p.evidence,stage=Stage.NATIVE_QUALIFIED))
+            # Checked legality alone is not semantic effect qualification.
+            # Only actual native event attribution supersedes the structural
+            # nomination; both retain the same exact terminal edge identity.
+            pairs[p.identity] = replace(p,evidence=replace(p.evidence,stage=Stage.NATIVE_QUALIFIED)) if semantic else p
     return VerifiedMechanics(tuple(pairs[k] for k in sorted(pairs)),tuple(sorted(p.identity for p in structural)),events)
 
 

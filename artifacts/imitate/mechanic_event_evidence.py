@@ -168,6 +168,8 @@ def _hiker(before, after, slot, gain):
 
 def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right):
     """Return registry Comparison tuples, at most NOMINATED, for one matched pair."""
+    from mechanic_economy_evidence import economy_events
+
     _validate(obs)
     if left.world != right.world or left.arm == right.arm or not np.array_equal(group(obs, "counts")[0, :9], counts):
         raise ValueError("unmatched event pair")
@@ -195,7 +197,7 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
         p, q = a[1], b[1]
         item = root["public_items"].get(str(a[0]))
 
-        def add(effect, key, targets=()):
+        def add(effect, key, targets=(), modifier=""):
             rule = RULES[effect]
             if phase in rule.phases:
                 row = Evidence(
@@ -207,6 +209,7 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                     rule.contrast,
                     Stage.NOMINATED,
                     targets=targets,
+                    modifier=modifier,
                     planet_hand=PLANET_HANDS.get(key, ""),
                 )
                 admit(row)
@@ -300,6 +303,7 @@ def event_comparisons(root, obs, mask, spec, hctx, counts, context, left, right)
                         add(effect, boss)
         if phase == "blind" and name in ("REROLL_BOSS", "SKIP_BLIND") and other == "SELECT_BLIND" and y[1]:
             _blind_events(obs, x, y, name, add)
+        economy_events(obs,x,y,name,other,item,context,add)
     return tuple(result.values())
 
 

@@ -55,7 +55,7 @@ def writer_source_digest():
     """Immutable implementation identity, not only model or task count."""
     here=Path(__file__).parent
     names=("successor_journal.py","own_terminal_teacher.py","successor_actor.py","label_journal.py","mechanic_terminal_teacher.py",
-           "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_requirements.py")
+           "mechanic_evidence.py","mechanic_event_evidence.py","mechanic_economy_evidence.py","mechanic_requirements.py")
     return digest([(name,sha(here/name)) for name in names])
 
 
@@ -359,7 +359,8 @@ def _collect_verified_mechanics(native,plan,identity,source_path):
         packets.append(dict(root=event.root_key,world=event.world,actor=event.actor_receipt_sha,
                             structural=result.structural,event_pairs=tuple(oriented(p) for p in event.comparisons),
                             bindings=event.step_bindings,shortages=event.unavailable,
-                            qualified=tuple(oriented(p) for p in result.comparisons)))
+                            pairs=tuple(oriented(p) for p in result.comparisons),
+                            qualified=tuple(oriented(p) for p in result.comparisons if p.evidence.stage==Stage.NATIVE_QUALIFIED)))
         comparisons.append(result.comparisons)
     if sha(source_path)!=identity["source_sha"] or writer_source_digest()!=identity["writer_sha"]:
         raise ValueError("successor mechanic evidence source changed")
@@ -470,8 +471,14 @@ def load_verified_reader(native,plan_path,report_path,journal_path,*,device):
             key=i,tuple(sorted((p.first,p.second)))
             if key not in edges:
                 raise ValueError("successor mechanic pair absent from actual terminal reader")
-            # Only actual reader retention proven. No accepted learner
-            # weight receipt yet; never mark EFFECTIVE_WEIGHT here.
+            # A terminal comparison may train the strategic action even when
+            # its semantic mechanic event was unavailable. Never use that
+            # legal/terminal pair to falsely fill a mechanic effect quota.
+            if p.evidence.stage==Stage.NOMINATED:
+                mechanic.append(p)
+                continue
+            if p.evidence.stage!=Stage.NATIVE_QUALIFIED:
+                raise ValueError("successor mechanic semantic stage differs")
             stage=Stage.TRAINING_RETAINED if key in suggested else Stage.INFORMATIVE if edges[key]>0 else Stage.TERMINAL_COMPLETE
             mechanic.append(replace(p,evidence=replace(p.evidence,stage=stage)))
     proof=dict(generation=identity,terminal_panels=report["successor_receipt"],report_sha=sha(report_path),

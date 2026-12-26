@@ -399,6 +399,10 @@ def test_structural_event_join_exact_pairs_and_gate_only():
     merged=_join_verified(root,arms,structural,event)
     assert len(merged.comparisons)==1 and merged.comparisons[0].first==arms[1]
     assert merged.comparisons[0].evidence.stage==m.Stage.NATIVE_QUALIFIED
+    no_effect=replace(event,comparisons=(),unavailable=((arms,"effect ambiguous despite checked legal arms"),))
+    legal_only=_join_verified(root,arms,structural,no_effect)
+    assert legal_only.comparisons==structural
+    assert legal_only.comparisons[0].evidence.stage==m.Stage.NOMINATED
     for broken in (replace(event,world='successor-public-event-v1:0'),
                    replace(event,step_bindings=event.step_bindings[:1]),
                    replace(event,comparisons=(replace(observed,first=(arms[0][0],(0,))),))):
