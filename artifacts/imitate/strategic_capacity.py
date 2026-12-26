@@ -615,6 +615,210 @@ def typed_diagnostic():
     )
 
 
+def paired_typed_targets(target, mask, base, alternative):
+    """Public action change relative to the actual legal incumbent.
+
+    Equal-source training uses only jointly observed terms. Probability noise
+    is conservatively bounded by marginal Bernoulli standard deviations at 24
+    worlds; log-score uncertainty has a .05 floor from independent capacity
+    calibration, not consumed held-game results.
+    """
+    both = mask[alternative] & mask[base]
+    delta = target[alternative] - target[base]
+    noise = torch.full_like(delta, 0.05)
+    for col in (0, 4):
+        a, b = target[alternative, :, col], target[base, :, col]
+        noise[..., col] = ((a * (1 - a)).clamp_min(0).sqrt() + (b * (1 - b)).clamp_min(0).sqrt()) / TYPED_WORLDS**0.5
+        noise[..., col].clamp_min_(1 / TYPED_WORLDS)
+    shrunk = delta.sign() * (delta.abs() - noise).clamp_min(0)
+    return delta, shrunk, both
+
+
+def paired_typed_diagnostic():
+    """Training/validation ONLY. Old held results are not read or tuned on."""
+    from own_unified_preferences import durable_save, seed_group, split
+
+    threads = len(os.sched_getaffinity(0))
+    if not 1 <= threads <= 2:
+        raise RuntimeError("paired typed diagnostic requires one or two CPU affinities")
+    torch.set_num_threads(threads)
+    torch.manual_seed(8462)
+    rng = np.random.default_rng(8462)
+    manifest, identity = typed_manifest(BASE / "typed_capacity_targets.plan.json")
+    roots = [e["root"] for e in manifest["roots"]]
+    key = dict(**identity, task_hash=task_hash([(i, e["actions"]) for i, e in enumerate(manifest["roots"])], roots))
+    path = BASE / "typed_capacity_targets.sqlite3"
+    wal = path.with_name(path.name + "-wal")
+    if wal.exists() and wal.stat().st_size:
+        raise RuntimeError("typed bank not closed")
+    ids = [i for i, r in enumerate(roots) if split(r) in ("train", "val")]
+    with contextlib.closing(sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)) as db:
+        runs = db.execute("select name,metadata from runs").fetchall()
+        if len(runs) != 1 or runs[0][1] != encode(key):
+            raise RuntimeError("typed bank identity mismatch")
+        results = {
+            i: json.loads(
+                db.execute("select value from results where name=? and task=?", (runs[0][0], encode(i))).fetchone()[0]
+            )
+            for i in ids
+        }
+    for i, rs in results.items():
+        e = manifest["roots"][i]
+        if (
+            [r["action"] for r in rs] != e["actions"]
+            or e["evidence"]["source_group"] != seed_group(roots[i])
+            or e["evidence"]["split"] != split(roots[i])
+            or any(r["fingerprint"] != roots[i]["fingerprint"] for r in rs)
+        ):
+            raise ValueError("paired typed source identity mismatch")
+    if sha(MODEL) != identity["plan_model"]:
+        raise RuntimeError("paired typed actor mismatch")
+    model = None
+
+    def prepare(part):
+        nonlocal model
+        ix = [
+            i
+            for i, rs in results.items()
+            if split(roots[i]) == part and rs[0]["status"] == "valid" and sum(r["status"] == "valid" for r in rs) >= 2
+        ]
+        rows = [roots[i] for i in ix]
+        native = Native(rows, 8)
+        try:
+            data, _, valid = pack(native, rows)
+            if not valid.all():
+                raise RuntimeError("paired root replay changed")
+            if model is None:
+                model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
+                model.eval().requires_grad_(False)
+        finally:
+            native.close()
+        arms = []
+        values = []
+        groups = []
+        for i in ix:
+            start = len(arms)
+            for r in results[i]:
+                if r["status"] == "valid":
+                    arms.append(macro(*r["action"]))
+                    values.append(r["values"])
+            groups.append(np.arange(start, len(arms)))
+        a, p = act_arrays(arms)
+        features = []
+        with torch.no_grad():
+            for start in range(0, len(rows), 8):
+                end = min(start + 8, len(rows))
+                ci = np.concatenate(groups[start:end])
+                ri = np.repeat(np.arange(end - start), [len(g) for g in groups[start:end]])
+                f, _ = typed_features(model, "cpu", [z[start:end] for z in data], ri, a[ci], p[ci])
+                features.append(f)
+        f = tuple(torch.cat(z) for z in zip(*features, strict=True))
+        t, m = typed_targets(values)
+        t, m = torch.tensor(t), torch.tensor(m)
+        bas = np.concatenate([np.repeat(g[0], len(g) - 1) for g in groups])
+        alt = np.concatenate([g[1:] for g in groups])
+        pg = []
+        at = 0
+        for g in groups:
+            pg.append(np.arange(at, at + len(g) - 1))
+            at += len(g) - 1
+        dt, shr, mask = paired_typed_targets(t, m, bas, alt)
+        return dict(features=f, t=t, m=m, groups=groups, base=bas, alt=alt, pairs=pg, delta=dt, shrunk=shr, mask=mask)
+
+    train, val = prepare("train"), prepare("val")
+    abshead = TypedCapacityHead(model.d, len(model.actions))
+    relhead = TypedCapacityHead(model.d, len(model.actions))
+    nn.init.zeros_(relhead.net[-1].weight)
+    nn.init.zeros_(relhead.net[-1].bias)
+    opt = torch.optim.AdamW([*abshead.parameters(), *relhead.parameters()], lr=2e-4)
+
+    def errors(d, p):
+        return np.array([float((p[g] - d["delta"][g]).abs()[d["mask"][g]].mean()) for g in d["pairs"]])
+
+    zero = errors(val, torch.zeros_like(val["delta"]))
+    best = (float(zero.mean()), 0, None, None)
+    print(
+        encode(
+            dict(
+                train_roots=len(train["groups"]),
+                val_roots=len(val["groups"]),
+                train_pairs=len(train["base"]),
+                val_pairs=len(val["base"]),
+                zero_validation=float(zero.mean()),
+            )
+        ),
+        flush=True,
+    )
+    for epoch in range(5):
+        for ids in np.array_split(rng.permutation(len(train["groups"])), max(1, (len(train["groups"]) + 7) // 8)):
+            ci = np.concatenate([train["groups"][i] for i in ids])
+            pi = np.concatenate([train["pairs"][i] for i in ids])
+            f = tuple(x[ci] for x in train["features"])
+            absolute = abshead(*f)
+            residual = relhead(*f)
+            nmap = {int(k): j for j, k in enumerate(ci)}
+            base = [nmap[int(k)] for k in train["base"][pi]]
+            alt = [nmap[int(k)] for k in train["alt"][pi]]
+            delta = residual[alt] - residual[base]
+            local = np.repeat(np.arange(len(ids)), [len(train["groups"][i]) for i in ids])
+            paired = np.repeat(np.arange(len(ids)), [len(train["pairs"][i]) for i in ids])
+            la = torch.stack(
+                [
+                    typed_loss(absolute[local == j], train["t"][ci][local == j], train["m"][ci][local == j])
+                    for j in range(len(ids))
+                ]
+            ).mean()
+            lr = []
+            for j in range(len(ids)):
+                keep = train["mask"][pi][paired == j]
+                lr.append(
+                    nn.functional.smooth_l1_loss(delta[paired == j][keep], train["shrunk"][pi][paired == j][keep])
+                )
+            opt.zero_grad()
+            (la + torch.stack(lr).mean()).backward()
+            opt.step()
+        with torch.no_grad():
+            pred = relhead(*val["features"])
+            p = pred[val["alt"]] - pred[val["base"]]
+            err = errors(val, p)
+            score = typed_validation_quality("val", float(err.mean()), {})
+        print(
+            encode(
+                dict(epoch=epoch + 1, validation_delta_mae=score, zero_validation=float(zero.mean()), retention_kl=0.0)
+            ),
+            flush=True,
+        )
+        if score < best[0]:
+            best = (score, epoch + 1, {k: v.detach().clone() for k, v in relhead.state_dict().items()}, err)
+    gains = zero - best[3] if best[3] is not None else np.zeros_like(zero)
+    bootstrap = np.random.default_rng(8463).choice(gains, (2000, len(gains)), replace=True).mean(1)
+    lower = float(np.quantile(bootstrap, 0.025))
+    accepted = best[1] > 0 and lower > 0
+    if accepted:
+        durable_save(
+            dict(
+                head=best[2], identity=key, validation_delta=best[0], zero_validation=float(zero.mean()), gain_lcb=lower
+            ),
+            BASE / "typed_paired_head.pt",
+        )
+    assert sha(MODEL) == identity["plan_model"]
+    print(
+        encode(
+            dict(
+                selected_epoch=best[1],
+                validation_delta=best[0],
+                zero_validation=float(zero.mean()),
+                gain_lcb=lower,
+                accepted_for_new_held=accepted,
+                old_test_read=False,
+                actor_exported=False,
+                retention_kl=0.0,
+            )
+        ),
+        flush=True,
+    )
+
+
 BASE_NAMES = ["capacity " + n for n in BUDGET_NAMES]
 BASE_NAMES += ["shop capacity " + n for n in BUDGET_NAMES[:6]]
 BASE_NAMES += ["ante capacity " + n for n in BUDGET_NAMES[:6]]

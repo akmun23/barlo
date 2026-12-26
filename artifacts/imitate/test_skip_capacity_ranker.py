@@ -251,3 +251,18 @@ def test_typed_selection_is_validation_only_and_head_is_separate():
     assert tuple(actor.state_dict()) == tuple(frozen)
     assert all(torch.equal(v, frozen[k]) for k, v in actor.state_dict().items())
     assert all(p.grad is None for p in actor.parameters())
+
+
+def test_paired_typed_delta_shrinks_tiny_effect_and_masks_incumbent():
+    import torch
+    from strategic_capacity import paired_typed_targets
+
+    t = torch.zeros(3, 12, 5)
+    t[0, 0, 0], t[1, 0, 0], t[2, 0, 0] = 0.5, 0.51, 1.0
+    t[1, 0, 1], t[2, 0, 1] = 0.02, 0.5
+    m = torch.ones_like(t, dtype=torch.bool)
+    m[0, 0, 1] = False
+    d, shrunk, comparable = paired_typed_targets(t, m, [0, 0], [1, 2])
+    assert shrunk[0, 0, 0] == 0 and shrunk[1, 0, 0] > 0
+    assert not comparable[:, 0, 1].any() and comparable[:, 0, 0].all()
+    assert (shrunk.abs() <= d.abs()).all() and (shrunk * d >= 0).all()
