@@ -198,3 +198,126 @@ def test_action_residual_zero_and_masks():
     assert logits[0, 3] == 0 and not logits[1].any()
     logits[0, 0].backward()
     assert residual.play.weight.grad.abs().sum() > 0
+
+
+def test_ppo_complete_cohort_true_targets_and_state_visit_weight():
+    from ppo_complete_cohort import CompleteCohort, Start
+
+    starts = [Start(1, "A", 0, 0), Start(2, "B", 1, 3, "own-source")]
+    cohort = CompleteCohort(starts, "frozen-policy", 42, limit=2)
+    for t in range(5):
+        lanes = np.array([0, 1]) if t < 2 else np.array([1])
+        n = len(lanes)
+        obs = np.array([[t, i] for i in lanes], np.float32)
+        cohort.observe("frozen-policy", lanes, [obs], np.zeros(n, np.int32), np.full((n, 5), -1, np.int32),
+                       np.full(n, -0.5), np.full(n, 0.4))
+        obs.fill(-999)
+        if t == 1:
+            cohort.finish(0, terminated=True, truncated=False, won=False)
+            with pytest.raises(ValueError, match="complete cohort"):
+                cohort.pack()
+        if t == 4:
+            cohort.finish(1, terminated=True, truncated=False, won=True)
+    d = cohort.pack()
+    assert d["target"].tolist() == [0., 0., 1., 1.]
+    assert np.allclose(d["advantage"], [-.4, -.4, .6, .6])
+    assert np.allclose(d["actor_weight"], d["critic_weight"])
+    assert np.isclose(d["critic_weight"] @ d["target"], 5 / 7)
+    assert np.isclose(d["episode_weight"] @ d["target"], .5)
+    assert (d["inputs"][0] >= 0).all()
+    assert cohort.length.tolist() == [2, 5]
+    with pytest.raises(ValueError, match="independent complete-cohort"):
+        CompleteCohort([starts[0], Start(3, "A", 1, 0)], "frozen-policy", 42, 2)
+    c = CompleteCohort(starts[:1], "frozen-policy", 42, 1)
+    args = ([0], [np.zeros((1, 1))], np.zeros(1, np.int32), np.full((1, 5), -1), [-.5], [.5])
+    with pytest.raises(ValueError, match="mixed policy"):
+        c.observe("different-policy", *args)
+    c.observe("frozen-policy", *args)
+    c.finish(0, terminated=False, truncated=True, won=False)
+    with pytest.raises(ValueError, match="censored"):
+        c.pack()
+
+
+def test_ppo_critic_detach_and_post_update_kl():
+    from ppo_complete_cohort import final_policy_stats, terminal_logits
+    from torch import nn
+
+    class Actor(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.encoder = nn.Linear(1, 1, bias=False)
+            self.actor = nn.Linear(1, 2, bias=False)
+            self.terminal_win = nn.Linear(1, 1, bias=False)
+
+    m = Actor()
+    with torch.no_grad():
+        m.encoder.weight.fill_(1.)
+        m.actor.weight.copy_(torch.tensor([[1.], [-1.]]))
+        m.terminal_win.weight.fill_(1.)
+    x = torch.ones(1, 1)
+    opt = torch.optim.SGD(m.parameters(), lr=.1)
+    old = m.actor(m.encoder(x)).log_softmax(1).detach().clone()
+    # V2: critic-only gradients modify actor probabilities through shared encoder.
+    m.terminal_win(m.encoder(x)).sum().backward()
+    opt.step()
+    opt.zero_grad()
+    changed = m.actor(m.encoder(x)).log_softmax(1).detach().clone()
+    assert not torch.equal(old, changed)
+    terminal_logits(m, m.encoder(x)).sum().backward()
+    assert m.encoder.weight.grad is None and m.terminal_win.weight.grad is not None
+    opt.step()
+    assert torch.equal(changed, m.actor(m.encoder(x)).log_softmax(1))
+    # Scalar loss weights do not proportionally scale a separate Adam step.
+    def adam_step(scale):
+        p = nn.Parameter(torch.tensor([1.]))
+        o = torch.optim.Adam([p], lr=.1)
+        (scale * p.square().sum()).backward()
+        o.step()
+        return p.detach()
+    assert torch.allclose(adam_step(.25), adam_step(1.), atol=1e-6)
+    args = (np.array([-2., -2.]), np.array([.5, .5]), np.array([0, 1]), np.array([0, 3]))
+    pre = final_policy_stats(args[0], args[0], *args[1:])
+    post = final_policy_stats(args[0], args[0] + np.log(2), *args[1:])
+    assert pre["all"]["kl"] == 0. and post["all"]["kl"] == pytest.approx(1 - np.log(2))
+    assert post["all"]["clip"] == 1. and set(post["by_start"]) == {"0:0", "1:3"}
+    with pytest.raises(ValueError, match="nonfinite"):
+        final_policy_stats(args[0], args[0] + 1000, *args[1:])
+
+
+def test_ppo_public_reseed_parity_checks_exact_lane_and_computed_bytes():
+    from types import SimpleNamespace
+
+    from ppo_complete_cohort import verify_reseed
+
+    fp = [(1, 2), (3, 4)]
+    core = SimpleNamespace(policy_fingerprints=lambda lanes, *buf: [fp[i] for i in lanes])
+    comp = [np.array([[0.], [1.]], np.float32)]
+    expected = [(fp[i], [comp[0][i].copy()]) for i in [1, 0]]
+    verify_reseed(core, [1, 0], [], [comp[0][[1, 0]]], expected)
+    with pytest.raises(ValueError, match="fingerprint"):
+        verify_reseed(core, [0, 1], [], comp, expected)
+    changed = comp[0][[1, 0]].copy()
+    changed[1, 0] = -0.
+    with pytest.raises(ValueError, match="computed"):
+        verify_reseed(core, [1, 0], [], [changed], expected)
+
+
+def test_ppo_value_sampling_and_stratified_independent_baseline():
+    from ppo_complete_cohort import held_value_deltas, value_cell_baseline, value_root_selected
+
+    roots = [dict(script=f"seed D0\nmove {i}", fingerprint=[i, 1], outcome={"won": False}) for i in range(100)]
+    before = [value_root_selected(r, .1) for r in roots[:20]]
+    for r in roots:
+        r["outcome"]["won"] = True
+    assert before == [value_root_selected(r, .1) for r in roots][:20]
+    assert 0 < sum(value_root_selected(r, .1) for r in roots) < len(roots)
+    d, a = np.array([0, 0, 1, 1]), np.array([1, 1, 7, 7])
+    y = np.array([0, 0, 1, 1])
+    baseline = value_cell_baseline(y, d, a, d, a)
+    assert baseline[0] < .5 < baseline[2]
+    better = np.array([.1, .1, .9, .9])
+    stats = held_value_deltas(better, baseline, y, d, a, np.arange(4))
+    assert stats["all"]["nll"]["ucb"] < 0 and stats["all"]["brier"]["ucb"] < 0
+    assert set(stats["by_cell"]) == {"0:1", "1:7"}
+    single = held_value_deltas(better, baseline, y, d, a, np.zeros(4, int))
+    assert single["all"]["nll"]["ucb"] is None

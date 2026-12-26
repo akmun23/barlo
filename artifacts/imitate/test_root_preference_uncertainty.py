@@ -198,3 +198,26 @@ def test_ending_ante_auxiliary_repeated_world_dedup_and_conflict(tmp_path, monke
     paths[-1].write_text(json.dumps({"roots": [row]}))
     with pytest.raises(ValueError, match="conflicting repeated terminal world"):
         trainer.load([trainer.CLEAN_STEM, CLEAN_OPENING_STEM], proof, False, True, survival=True)
+
+
+def test_actual_macro_flip_is_not_softmax_movement_and_near_tie_controls():
+    arms = [(0, (0,)), (0, (1,))]
+    u = np.array([-0.1, 0.1])
+    cov = np.eye(2) * 0.01
+    # The candidate can move probability while keeping the same actual macro.
+    same = trainer.covered_macro_flip(arms, arms[0], arms[0], u, cov)
+    assert same == dict(changed=False, gain=0.0, sd=0.0)
+    gain = trainer.covered_macro_flip(arms, arms[0], arms[1], u, cov)
+    assert gain["changed"] and gain["gain"] == pytest.approx(0.2)
+    assert trainer.covered_macro_flip(arms, arms[1], arms[0], u, cov)["gain"] == pytest.approx(-0.2)
+    assert trainer.covered_macro_flip(arms, arms[0], (0, (2,)), u, cov) is None
+    old = torch.tensor([-0.1, 0.1, -2., -0.1])
+    new = torch.tensor([-0.05, 0.05, -2., 2.], requires_grad=True)
+    loss = trainer.bounded_near_tie_loss(new, old, torch.tensor([0.2, -0.2, 0.2, 0.2]))
+    loss.backward()
+    assert new.grad[0] < 0 < new.grad[1] and new.grad[2] == new.grad[3] == 0
+    # A recorded winning macro with unchanged probability has zero retention KL;
+    # damaging that macro despite a positive flip must remain a penalty.
+    winner = torch.tensor([-0.2])
+    assert trainer.control_kl(winner, winner).item() == 0
+    assert trainer.control_kl(winner - 1, winner).item() > 0

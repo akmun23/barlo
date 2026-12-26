@@ -806,6 +806,34 @@ def survival_selection_quality(metrics):
     return terminal + SURVIVAL_WEIGHT * auxiliary
 
 
+def covered_macro_flip(arms, reference, candidate, utility, covariance):
+    """Observed greedy macro change, not a teacher-candidate softmax proxy.
+
+    Call with actual full actor greedy action+ordered picks. Uncovered choices
+    have no counterfactual estimate; report unknown instead of scoring zero.
+    """
+    if reference not in arms or candidate not in arms:
+        return None
+    a, b = arms.index(reference), arms.index(candidate)
+    delta = np.zeros(len(arms))
+    delta[a] -= 1
+    delta[b] += 1
+    return dict(changed=a != b, gain=float(delta @ utility), sd=float(np.sqrt(max(0., delta @ covariance @ delta))))
+
+
+def bounded_near_tie_loss(margin, reference, signed_utility):
+    """Dormant actor objective: linear utility only around frozen near-tie odds.
+
+    Factor-two odds defines both eligibility and maximum shift, fixed before
+    training. Sign retains adverse evidence; far-away/unknown pairs don't
+    become artificial equality anchors. Pair this with independent control KL.
+    """
+    bound = math.log(2)
+    shift = (margin - reference).clamp(-bound, bound)
+    eligible = reference.abs() <= bound
+    return -(signed_utility * shift * eligible).mean()
+
+
 def control_kl(current, reference):
     """Exact binary KL of the recorded macro event versus frozen actor."""
     a, b = reference.clamp(-30, -1e-6), current.clamp(-30, -1e-6)
