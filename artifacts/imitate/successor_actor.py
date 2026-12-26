@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from antezero_agent.models import hand_select as hs
+from antezero_agent.models.policy import _hand_tables
 from computed import (
     COLS,
     FOOL,
@@ -377,6 +378,34 @@ def allowed(chosen, done, lo, hi, eligible, required, masker, declared=None):
     return torch.cat([cards & ~done[:, None], (stop | done)[:, None]], 1)
 
 
+def public_hand_info(hctx):
+    """The same exact public rank/suit/known modifier bits used by HandMasker."""
+    cards = hctx[:, :WIDTH]
+    present = ((cards >> 10) & 1).bool()
+    rank = torch.where(present, cards & 15, 0)
+    suit = ((cards[..., None] >> (torch.arange(4, device=cards.device) + 4)) & 1).bool() & present[..., None]
+    forced = ((cards >> 9) & 1).bool() & present
+    flags = hctx[:, 25]
+    ff, sc = flags & 1, (flags >> 1) & 1
+    return rank, suit, forced, 5-ff, 2*ff+sc
+
+
+def public_hand_type(chosen, prep):
+    """Reuse the stock hand-class LUT, not hidden Joker IDs or raw Wild keys."""
+    rank, suit, forced, need, flags = prep
+    selected = chosen | forced
+    straight_lut, hand_lut, rank_bit = _hand_tables(selected.device)
+    ch = selected.long()
+    counts = torch.zeros(len(ch), 16, dtype=torch.long, device=ch.device)
+    counts.scatter_add_(1, rank * ch, ch)
+    counts[:, 0] = 0
+    m = counts.topk(2, dim=1).values.clamp(max=5)
+    flush = (suit & selected[..., None]).sum(1).max(1).values >= need
+    rmask = ((counts > 0).long() * rank_bit).sum(1)
+    straight = straight_lut[flags, rmask]
+    return hand_lut[selected.any(1).long(), m[:, 0], m[:, 1], straight, flush.long()]
+
+
 def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH):
     """One recurrence for greedy, sampled, forced ordered macros and their LP."""
     dev, n = r.device, len(r)
@@ -406,7 +435,7 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
     items = torch.where((vi == JOKER_SELECTOR)[:, None, None], F.pad(jok, (0, 0, 0, WIDTH - jok.shape[1])), hand)
     keys = model.sel_k(items)
     he_rows = torch.where(model.sel_he[vi])[0]
-    prep = model._prep_hand_info(tuple(z[r[he_rows]] for z in out[4])) if len(he_rows) else None
+    prep = public_hand_info(hc[he_rows]) if len(he_rows) else None
     cond = torch.zeros_like(q0)
     chosen = torch.zeros(n, WIDTH, dtype=torch.bool, device=dev)
     done = torch.zeros(n, dtype=torch.bool, device=dev)
@@ -416,10 +445,8 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         mask = allowed(chosen, done, lo, hi, ok, required, masker, declared)
         errors |= ~mask.any(1)
         q = q0 + model.sel_cond(cond)
-        if k == 0:
-            q = q + model.hand_emb.weight[12] * model.sel_he[vi][:, None]
-        elif len(he_rows):
-            q = q.index_add(0, he_rows, model.hand_emb(model._eval_hand(chosen[he_rows], prep)))
+        if len(he_rows):
+            q = q.index_add(0, he_rows, model.hand_emb(public_hand_type(chosen[he_rows], prep)))
         lg = torch.cat([(keys * q[:, None]).sum(-1), (q * model.sel_stop).sum(-1, keepdim=True)], 1).float() * model.d**-0.5
         if len(scored):
             extra = model.computed.step(c, r[scored], chosen[scored, None], play[scored], toss[scored])[:, 0]

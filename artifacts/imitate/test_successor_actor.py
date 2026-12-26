@@ -277,3 +277,37 @@ def test_same_width_reordered_segment_receipt_rejected():
         s.validate_native(native, actions, selectors, dict(meta, context=reordered), sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(meta, context_columns=293), sha)
+
+
+def test_public_pointer_hand_type_known_modifiers_debuffs_and_forced():
+    from antezero_agent.models.policy import C_BASE, HAND_CENTERS, Policy
+    ranks = torch.tensor([2,4,7,9,13])
+    hf = torch.zeros((4,24,3), dtype=torch.long)
+    hf[:,:,:][...,0] = C_BASE
+    hf[:,:5,1] = ranks
+    hf[:,:4,2] = 2  # Hearts
+    hf[:,4,2] = 1  # physically Spades
+    hf[1,4,0] = HAND_CENTERS["m_wild"]
+    hf[2,4,0] = HAND_CENTERS["m_wild"]
+    mods = torch.zeros((4,3), dtype=torch.bool)
+    chosen = torch.zeros((4,24), dtype=torch.bool)
+    chosen[0,:4] = True
+    chosen[1:3,:5] = True
+    # In row3 card4 is locked: it contributes even before ordered placement.
+    chosen[3,:4] = True
+    hctx = torch.zeros((4,32),dtype=torch.long)
+    hctx[:,:4] = ranks[:4] | (1 << 10) | (1 << 5)
+    hctx[:,4] = ranks[4] | (1 << 10) | (1 << 4)
+    hctx[0,25] = 1  # publicly known Four Fingers (concealed Joker inventory)
+    hctx[2,4] = ranks[4] | (1 << 10) | (15 << 4)  # real nondebuffed Wild
+    hctx[3,4] = ranks[4] | (1 << 10) | (1 << 5) | (1 << 9)
+    old = Policy._eval_hand(chosen, Policy._prep_hand_info((hf,mods)))
+    new = s.public_hand_type(chosen,s.public_hand_info(hctx))
+    assert old.tolist() == [11,6,6,11]
+    assert new.tolist() == [6,11,6,6]
+    # If raw visible features actually carry equivalent facts, the LUT agrees.
+    mods[0,0] = True
+    hf[1,4,0] = C_BASE
+    hf[3,4,2] = 2
+    chosen[3,4] = True
+    assert torch.equal(new,Policy._eval_hand(chosen,Policy._prep_hand_info((hf,mods))))
