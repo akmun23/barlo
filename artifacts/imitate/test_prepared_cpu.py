@@ -405,7 +405,7 @@ def test_opening_clean_namespace_and_exclusions(tmp_path):
     import opening_clean_plan as opening
 
     stem = journal.CLEAN_OPENING_STEM
-    assert teacher.PREPARED[stem] == (8490, 8491)
+    assert teacher.PREPARED[stem] == (8510, 8511)
     assert journal.journal_path(stem) == journal.journal_path(journal.CLEAN_STEM)
     assert journal.pause_path(stem + "-confirm") == journal.pause_path(journal.CLEAN_STEM)
     assert not journal.is_clean_stage(journal.CLEAN_STEM + "-unknown")

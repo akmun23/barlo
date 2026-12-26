@@ -40,7 +40,8 @@ CLEAN_BASELINE_SEED = SELECTED_CLEAN.baseline_seed
 CLEAN_HARVEST_SEED = SELECTED_CLEAN.harvest_cohorts[0][0]
 CLEAN_HARVEST_COHORTS = dict(SELECTED_CLEAN.harvest_cohorts)
 CLEAN_PAIR_PANELS = dict(SELECTED_CLEAN.pair_panels)
-DIRECT_PAIR_SEED = 80_220_000_000
+RETIRED_DIRECT_PAIR_SEED = 80_220_000_000
+DIRECT_PAIR_SEED = 80_270_000_000
 DIRECT_BASE_TENSORS = 157
 
 
@@ -247,7 +248,7 @@ def clean_candidate_receipt(args, current, mode):
 
 
 def direct_candidate_receipt(args, current):
-    """Independent, fail-closed receipt for the unpublished V16 adapter only."""
+    """Independent, fail-closed receipt for the unpublished V18 adapter only."""
     from label_journal import CLEAN_NATIVE, CLEAN_STEM
     from own_curriculum import CLEAN_ACTOR, CLEAN_RANKER
     from own_unified_preferences import Provenance, direct_label_receipt, load
@@ -260,7 +261,7 @@ def direct_candidate_receipt(args, current):
         or sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA
         or sha(args.model) != CLEAN_ACTOR
     ):
-        raise ValueError("direct candidate requires exact V16 native, source patch and frozen b25")
+        raise ValueError("direct candidate requires exact V18 native, source patch and frozen b25")
     if not args.candidate_sha or sha(candidate) != args.candidate_sha:
         raise ValueError("direct candidate requires explicit immutable checkpoint SHA")
     if args.ranker == "none" or sha(args.ranker) != CLEAN_RANKER:
@@ -352,6 +353,7 @@ def paired_eval(args):
         HISTORICAL_CLEAN.reserved_seeds()
         | NEXT_CLEAN.reserved_seeds()
         | set(range(DIRECT_PAIR_SEED, DIRECT_PAIR_SEED + 60))
+        | set(range(RETIRED_DIRECT_PAIR_SEED, RETIRED_DIRECT_PAIR_SEED + 60))
     )
     if not corrected and {s for _, s in todo} & reserved:
         raise ValueError("predeclared clean held panel requires its explicit clean mode")
@@ -413,7 +415,7 @@ def paired_eval(args):
         meta.update(
             panel_schema="clean-public-baseline-v1"
             if clean
-            else "clean-public-direct-v16-paired-v1"
+            else "clean-public-direct-v18-paired-v1"
             if direct_pair
             else "clean-public-paired-v1",
             baseline_only=clean,
@@ -599,7 +601,7 @@ def main():
     parser.add_argument("--candidate-model")
     parser.add_argument("--clean-pair", action="store_true", help="predeclared clean matched candidate panel")
     parser.add_argument(
-        "--clean-direct-pair", action="store_true", help="unpublished V16 direct adapter matched deployment panel"
+        "--clean-direct-pair", action="store_true", help="unpublished V18 direct adapter matched deployment panel"
     )
     parser.add_argument("--candidate-sha", help="immutable chosen candidate SHA (required for clean pair)")
     parser.add_argument(

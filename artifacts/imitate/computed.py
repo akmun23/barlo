@@ -22,17 +22,23 @@ GLOB, FOOL, ROWS, COLS, PLAYS = (
 )  # column FOOL of the whole-game values is an id: what The Fool would copy
 GROUPS = (("hand", 24), ("jokers", 20), ("consumables", 10), ("shop", 8), ("vouchers", 4), ("boosters", 4), ("pack", 8))
 
-DIRECT_NATIVE_SHA = "07c82bde23ade5d0d8c671fb020645a93e5bd90086cdadd8a41fbf1a943fa3ce"
+DIRECT_NATIVE_SHA = "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
 DIRECT_PATCH_SHA = "b1a64d35ecad5679024c88f3611f9eae729fb4717bdc2fb9ef7c98cac5f5aba1"
-DIRECT_CONTRACT = "research-direct-scoring-v16-unpublished"
-# Concealed-sale public actor leakage was found after component parity.
-# Only an independently requalified corrected wheel may enable fitting/eval.
-DIRECT_NATIVE_QUALIFIED = False
+DIRECT_CONTRACT = "research-direct-scoring-v18-unpublished"
+# V18 independently requalified public actor arrays and retains the direct sidecar.
+DIRECT_NATIVE_QUALIFIED = True
 
 
 def require_direct_native():
     if not DIRECT_NATIVE_QUALIFIED:
         raise ValueError("direct scoring native quarantined pending concealed-sale public-state correction")
+    from pathlib import Path
+
+    from label_journal import require_clean_native, sha
+
+    require_clean_native(DIRECT_NATIVE_SHA)
+    if sha(Path("patches/antezero-direct-scoring-v16.patch")) != DIRECT_PATCH_SHA:
+        raise ValueError("qualified direct scoring source patch changed")
 
 
 DIRECT_GLOB, DIRECT_ITEM = 61, 4

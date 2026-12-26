@@ -52,7 +52,7 @@ class CleanGeneration:
 
 
 # Old corrected-voucher V8 remains readable for provenance audit only.
-# Switch SELECTED_CLEAN to an explicitly qualified replacement after native proof.
+# The independently qualified V18 generation uses disjoint source and journal identities.
 HISTORICAL_CLEAN = CleanGeneration(
     "599cae91cb04e95876f68bea9d53f8adbfefa134ace349669389d797d18ddf8b",
     False,
@@ -63,15 +63,16 @@ HISTORICAL_CLEAN = CleanGeneration(
     (8490, 8491),
 )
 NEXT_CLEAN = CleanGeneration(
-    "027992fe9084288c8cfd7075959a254c55fd12b7ca64761992bd4a200f79acef",
-    False,
+    "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01",
+    True,
     ((80_240_000_000, 1800),),
     80_230_000_000,
     ((80_250_000_000, "actor-only"), (80_260_000_000, "matched-deployment")),
     (8500, 8501),
     (8510, 8511),
 )
-SELECTED_CLEAN = HISTORICAL_CLEAN
+SELECTED_CLEAN = NEXT_CLEAN
+CLEAN_SOURCE_PATCH_SHA = "affd4735a10be3cb4adbc22a727e063b7a06fe9e5ccfca76328b730a7495dea8"
 CLEAN_NATIVE = SELECTED_CLEAN.native
 CLEAN_STEM = SELECTED_CLEAN.stem
 CLEAN_OPENING_STEM = CLEAN_STEM + "-opening"
@@ -80,6 +81,8 @@ CLEAN_STEMS = (CLEAN_STEM, CLEAN_OPENING_STEM)
 
 def require_clean_native(native):
     SELECTED_CLEAN.require_native(native)
+    if sha(Path("patches/antezero-public-hand-joker-visibility.patch")) != CLEAN_SOURCE_PATCH_SHA:
+        raise ValueError("qualified clean native source patch changed")
 
 
 def is_clean_stage(name):

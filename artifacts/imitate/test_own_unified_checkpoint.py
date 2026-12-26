@@ -155,12 +155,18 @@ def test_grouped_validation_duplicates_cannot_inflate_seed_support():
 def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, monkeypatch):
     import computed
     from computed import DIRECT_CONTRACT, DIRECT_NATIVE_SHA, DIRECT_PATCH_SHA
+    from label_journal import HISTORICAL_CLEAN
     from own_curriculum import CLEAN_ACTOR
 
     monkeypatch.setattr(trainer, "BASE", tmp_path)
     monkeypatch.setattr(trainer, "sha", lambda _: DIRECT_PATCH_SHA)
     args = SimpleNamespace(
-        qualified_native=(), sources=None, selection="legacy", run=True, out=tmp_path / "clean_direct_candidate.pt"
+        qualified_native=(),
+        sources=None,
+        selection="legacy",
+        run=True,
+        direct_scoring=True,
+        out=tmp_path / "clean_direct_candidate.pt",
     )
     meta = dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA)
     monkeypatch.setattr(computed, "DIRECT_NATIVE_QUALIFIED", False)
@@ -179,5 +185,13 @@ def test_direct_training_contract_preserves_exact_clean_label_native(tmp_path, m
     with pytest.raises(ValueError, match="clean labels only"):
         trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=DIRECT_NATIVE_SHA))
     args.qualified_native = ()
-    with pytest.raises(ValueError, match="exact V16"):
+    with pytest.raises(ValueError, match="exact V18"):
+        trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=HISTORICAL_CLEAN.native))
+
+    args.direct_scoring = False
+    with pytest.raises(ValueError, match="explicit --direct-scoring"):
         trainer.direct_training_contract(args, dict(model=CLEAN_ACTOR, native=trainer.CLEAN_NATIVE))
+    args.out = tmp_path / "clean_normal_candidate.pt"
+    normal = dict(model=CLEAN_ACTOR, native=trainer.CLEAN_NATIVE)
+    assert trainer.direct_training_contract(args, normal) == trainer.CLEAN_NATIVE
+    assert "direct_scoring_contract" not in normal

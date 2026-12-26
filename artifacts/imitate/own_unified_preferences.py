@@ -1258,10 +1258,12 @@ def direct_training_contract(args, metadata):
     from computed import require_direct_native
     from own_curriculum import CLEAN_ACTOR
 
-    if metadata["native"] != DIRECT_NATIVE_SHA:
+    if not getattr(args, "direct_scoring", False):
         if args.out.name.startswith("clean_direct_"):
-            raise ValueError("direct scoring candidate namespace requires exact V16 native")
+            raise ValueError("direct scoring candidate namespace requires explicit --direct-scoring")
         return metadata["native"]
+    if metadata["native"] != DIRECT_NATIVE_SHA:
+        raise ValueError("direct scoring requires exact V18 native")
     require_direct_native()
     if (
         metadata["model"] != CLEAN_ACTOR
@@ -1295,6 +1297,7 @@ def main():
     p.add_argument("--start", type=Path, default=MODEL)
     p.add_argument("--out", type=Path, default=BASE / "own_unified_preferences.pt")
     p.add_argument("--slots", type=int, default=64)
+    p.add_argument("--direct-scoring", action="store_true", help="unpublished V18 direct adapter tensor contract")
     p.add_argument("--epochs", type=int, default=8)
     p.add_argument("--lr", type=float, default=7e-5)
     p.add_argument(

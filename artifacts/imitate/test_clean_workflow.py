@@ -577,7 +577,7 @@ def test_retired_clean_generation_and_disjoint_next_registry():
 
     from label_journal import HISTORICAL_CLEAN, NEXT_CLEAN, SELECTED_CLEAN, require_clean_native
 
-    assert not HISTORICAL_CLEAN.qualified and not NEXT_CLEAN.qualified
+    assert not HISTORICAL_CLEAN.qualified and NEXT_CLEAN.qualified
     assert HISTORICAL_CLEAN.reserved_seeds().isdisjoint(NEXT_CLEAN.reserved_seeds())
     assert len(NEXT_CLEAN.reserved_seeds()) == 1980
     assert set(NEXT_CLEAN.main_stages + NEXT_CLEAN.opening_stages).isdisjoint(
@@ -585,12 +585,11 @@ def test_retired_clean_generation_and_disjoint_next_registry():
     )
     with pytest.raises(ValueError, match="retired or unqualified"):
         require_clean_native(HISTORICAL_CLEAN.native)
-    with pytest.raises(ValueError, match="retired or unqualified"):
-        NEXT_CLEAN.require_native(NEXT_CLEAN.native)
-    assert NEXT_CLEAN.native == "027992fe9084288c8cfd7075959a254c55fd12b7ca64761992bd4a200f79acef"
+    require_clean_native(NEXT_CLEAN.native)
+    assert NEXT_CLEAN.native == "975f01dfd8c013e2a0408d759c12938674844b4e1dfff1fe8dbe545d05b0fb01"
     synthetic = replace(NEXT_CLEAN, qualified=True)
     synthetic.require_native(NEXT_CLEAN.native)
     assert synthetic.stem != HISTORICAL_CLEAN.stem and synthetic.journal != HISTORICAL_CLEAN.journal
-    assert SELECTED_CLEAN.stem in (HISTORICAL_CLEAN.stem, NEXT_CLEAN.stem)
+    assert SELECTED_CLEAN is NEXT_CLEAN
     with pytest.raises(ValueError, match="retired or unqualified"):
         synthetic.require_native(HISTORICAL_CLEAN.native)
