@@ -1,0 +1,23 @@
+diff --git a/sim/src/obs/candidates.rs b/sim/src/obs/candidates.rs
+--- a/sim/src/obs/candidates.rs
++++ b/sim/src/obs/candidates.rs
+@@ -331,12 +331,18 @@
+ 						// A world consistent with what the player sees, independent of the
+ 						// hidden assignment.
+ 						let seed = hand_id.rotate_left(17) ^ (num::index64(i) + 1);
++						let pillar = v.blind.active(crate::data::BlindKind::Pillar).then_some(v.run.round);
+ 						areas::redeal_unseen(
+ 							&mut v.areas,
+-							|c| (CardFace::of(c), c.core.debuff),
++							|c| (CardFace::of(c), c.core.debuff && pillar.is_none()),
+ 							|pool| rng::splitmix_shuffle(pool, seed),
+ 							!seed,
+ 						)?;
++						// Natural Pillar does not conceal hands. Diagnostic hidden roots
++						// nevertheless must not use a raw latent debuff in a preview.
++						if pillar.is_some() {
++							areas::resample_copy_history(&mut v.areas, pillar, seed);
++						}
+ 					}
+ 					Ok(v)
+ 				})
