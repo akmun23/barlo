@@ -15,7 +15,13 @@ import successor_actor as exact
 from label_journal import encode
 from mechanic_coverage_audit import INV, SETS, family, group
 from nebula_loss_shop_teacher import BUILD_ZONES, public_build_item
-from successor_mechanic_candidates import VMAP, _contrasts, _pointer_orders, successor_candidate_arms
+from successor_mechanic_candidates import (
+    VMAP,
+    CandidateTargetShortage,
+    _contrasts,
+    _pointer_orders,
+    successor_candidate_arms,
+)
 
 KIND = "native-bootstrap-v1"
 NAMES = exact.CANONICAL_ACTIONS
@@ -80,7 +86,8 @@ class Decision:
     evidence: str
     tied: tuple
     unknown: tuple
-    candidates: int
+    candidates: int | None
+    shortage: dict | None = None
 
 
 def record_selection(tasks,actions,picks,decisions,evidence_trace):
@@ -315,7 +322,14 @@ def choose(obs,sel,mask,spec,hctx,packet,config=DEFAULT):
             raise ValueError("bootstrap invalid public play preview")
         a,p=_seed_arm(obs[i],mask[i],spec[i],hctx[i],packet,i)
         root=dict(action=a,picks=p,ante=int(scalar[10]),hctx=hctx[i].tolist(),zone_counts=counts[i].tolist())
-        arms=successor_candidate_arms(root,obs[i],packet.plays[i],packet.values[i],mask[i],spec[i],VMAP,packet,i)
+        try:
+            arms=successor_candidate_arms(root,obs[i],packet.plays[i],packet.values[i],mask[i],spec[i],VMAP,packet,i)
+        except CandidateTargetShortage as exc:
+            chosen=(a,p)
+            shortage=dict(kind=type(exc).__name__,action=exc.action,item=exc.item,requested=exc.requested,limit=exc.limit,
+                          lower_bound=getattr(exc,"lower_bound",False))
+            decisions.append(Decision(chosen,None,"behavior-only-public-uncertain",(chosen,),(chosen,),None,shortage))
+            continue
         if not arms:
             raise ValueError("bootstrap missing legal ordered public candidates")
         scores=(_round_scores if scalar[1] else _build_scores)(obs[i],packet,i,arms,config)
@@ -330,8 +344,11 @@ def choose(obs,sel,mask,spec,hctx,packet,config=DEFAULT):
             # heuristic. Multiple unscored possibilities are a visible gap.
             disposition=exact.decision_disposition(mask[i:i+1],spec[i:i+1],hctx[i:i+1],counts[i:i+1],np.array([a],np.int32),exact.pad_macro(a,p)[None])[0]
             if len(arms)!=1 or not disposition.startswith("deterministic-"):
-                raise ValueError("bootstrap no supported value among multiple legal choices")
-            chosen,value,evidence,tied=arms[0],None,"deterministic-native-only",(arms[0],)
+                # Explicit fixed behavior to continue an actual game, not a
+                # quality/effect label for an unscored or unknown alternative.
+                chosen,value,evidence,tied=(a,p),None,"behavior-only-public-uncertain",((a,p),)
+            else:
+                chosen,value,evidence,tied=arms[0],None,"deterministic-native-only",(arms[0],)
         decisions.append(Decision(chosen,value,evidence,tied,unknown,len(arms)))
     actions=np.array([d.arm[0] for d in decisions],np.int32)
     picks=np.stack([exact.pad_macro(*d.arm) for d in decisions])

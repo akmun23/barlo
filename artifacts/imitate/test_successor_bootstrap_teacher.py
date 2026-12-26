@@ -160,8 +160,10 @@ def test_unscored_directed_targets_not_false_scores():
     d=q.choose()
     assert d.arm==(cash,()) and (death,(0,1)) in d.unknown and (death,(1,0)) in d.unknown
     q.mask[0,cash]=0
-    with pytest.raises(ValueError,match="multiple legal choices"):
-        q.choose()
+    d=q.choose()
+    assert d.evidence=="behavior-only-public-uncertain" and d.proxy_score is None and d.arm in d.unknown
+    assert d.arm[0]==death and set(d.arm[1])<=set(range(3)) and len(d.arm[1])==2
+    assert (death,(0,1)) in d.unknown and (death,(1,0)) in d.unknown and d.shortage is None
 
 
 def test_equal_proxy_choices_explicit_tie():
@@ -208,12 +210,12 @@ def test_bootstrap_production_gates_before_replay_and_grade():
     assert issubclass(BootstrapNative,SuccessorReplayNative) and not issubclass(BootstrapNative,SuccessorNative)
     with pytest.raises(ValueError,match='not qualified'):
         BootstrapNative([],1,receipt={},policy_receipt={},episodes=[],config=b.DEFAULT)
-    # Production aggregate gate is intentionally closed; even a call without
-    # any allocated native/actor/checkpoint must fail before touching it.
+    # Production native/actor gate is intentionally closed; even a call
+    # without any allocated native/checkpoint must fail before touching it.
     native=BootstrapNative.__new__(BootstrapNative)
     assert not hasattr(native,'model_path')
-    with pytest.raises(ValueError,match='aggregate.*not yet qualified'):
-        native.grade([],evidence_trace=lambda *_:None)
+    with pytest.raises(ValueError,match='not qualified'):
+        native.grade([],evidence_trace=lambda *_:None,approximation_trace=lambda *_:None,generation={})
 
 
 def test_shared_continuation_loop_exact_active_lanes_and_no_model():
@@ -304,3 +306,23 @@ def test_heuristic_trace_exact_selected_order_and_unresolved():
     assert seen==[(task,decision)] and seen[0][1].unknown==(unknown,)
     with pytest.raises(ValueError,match='evidence/action differs'):
         b.record_selection([task],a,p,[replace(decision,arm=unknown)],lambda *_:pytest.fail('false evidence'))
+
+
+def test_typed_catalog_shortage_exact_behavior_only_not_quality(monkeypatch):
+    from successor_mechanic_candidates import CandidateTargetShortage
+
+    q=Board(phase=2)
+    q.enable("CASH_OUT")
+    q.enable("USE_CONS_0",(2,2,7))
+    q.item("consumables",0,"c_death",sell=3)
+    def shortage(root,*args):
+        raise CandidateTargetShortage("USE_CONS_0","c_death",8193,8192,root,0)
+    monkeypatch.setattr(b,"successor_candidate_arms",shortage)
+    d=q.choose()
+    assert d.arm in d.unknown and d.evidence=="behavior-only-public-uncertain" and d.proxy_score is None
+    assert d.candidates is None and d.shortage==dict(kind="CandidateTargetShortage",action="USE_CONS_0",item="c_death",requested=8193,limit=8192,lower_bound=False)
+    def invalid(*_):
+        raise ValueError("unsupported public native state")
+    monkeypatch.setattr(b,"successor_candidate_arms",invalid)
+    with pytest.raises(ValueError,match="unsupported public"):
+        q.choose()
