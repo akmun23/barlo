@@ -26,11 +26,45 @@ from puzzle_rollout_compute import action_logp
 from torch import nn
 from torch.nn import functional as F
 
-VERSION = "research-full-order-public-context-v2"
+VERSION = "research-full-order-public-context-v3"
 LIMITS = (5, 20, 24)
 WIDTH = max(LIMITS)
 N_ACTIONS, N_SELECTORS = 153, 33
 PROPOSALS = 2 * ORDER_PROPOSALS
+ZONE_LIMITS = (
+    ("hand", 24), ("joker", 20), ("consumable", 10), ("shop", 8),
+    ("voucher", 4), ("booster", 4), ("pack", 8), ("unseen_pool", 120), ("held_tag", 12),
+)
+
+
+class CapacityOverflow(ValueError):
+    """Unsupported actor representation, NEVER a loss or terminal training target."""
+    def __init__(self, details):
+        self.details = tuple(details)
+        super().__init__("public representation overflow: " + ", ".join(
+            f"lane {i} {zone}={n} > {limit}" for i, zone, n, limit in self.details))
+
+
+def validate_zone_counts(counts, n, lanes=None):
+    counts = np.asarray(counts)
+    if counts.shape != (n, len(ZONE_LIMITS)) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any():
+        raise ValueError("invalid native actor zone occupancy")
+    ids = list(range(n)) if lanes is None else list(lanes)
+    if len(ids) != n:
+        raise ValueError("actor zone lane count mismatch")
+    overflow = [(ids[i], ZONE_LIMITS[j][0], int(counts[i,j]), ZONE_LIMITS[j][1])
+                for i,j in zip(*np.nonzero(counts > [w for _,w in ZONE_LIMITS]), strict=True)]
+    if overflow:
+        raise CapacityOverflow(overflow)
+    return counts.astype(np.int32, copy=False)
+
+
+def exact_options(options):
+    """No proposal-based action pruning in the exact successor environment."""
+    if options.get("reorder_mask", False) is not False:
+        raise ValueError("successor reorder_mask must be False")
+    return dict(options, reorder_mask=False)
+
 # Ordered exact schema, never infer a contract from width alone. The availability
 # segment separately distinguishes visible tags, trusted remembered history,
 # and publicly seen discards; copy/Joker memory carry their native validity.
@@ -126,11 +160,13 @@ class Packet:
     order_valid: np.ndarray
     order_selector: np.ndarray
     order_masks: np.ndarray
+    zone_counts: np.ndarray
 
     def arrays(self):
         return tuple(self.__dict__.values())
 
-    def validate(self, counts):
+    def validate(self):
+        counts = validate_zone_counts(self.zone_counts, len(self.glob))
         n = len(counts)
         shape = (n, PROPOSALS)
         schema = (
@@ -138,13 +174,11 @@ class Packet:
             ((n, PLAYS), np.int32), ((n, PLAYS, 2), np.float32),
             ((n, CONTEXT_SIZE), np.float32), ((*shape, WIDTH), np.int32),
             ((*shape, ORDER_FEATURES), np.float32), (shape, np.bool_), (shape, np.int32), (shape, np.int32),
+            ((n, len(ZONE_LIMITS)), np.int32),
         )
         for a, (s, dtype) in zip(self.arrays(), schema, strict=True):
             if a.shape != s or a.dtype != dtype or not np.isfinite(a).all():
                 raise ValueError("invalid successor packet")
-        counts = np.asarray(counts)
-        if counts.shape != (n, 2) or not np.issubdtype(counts.dtype, np.integer) or (counts < 0).any() or (counts > [24, 20]).any():
-            raise ValueError("unsupported public hand/Joker capacity")
         validate_context(self.history, counts)
         for r, col in zip(*np.nonzero(self.order_valid), strict=True):
             sel = self.order_selector[r, col]
@@ -179,9 +213,11 @@ def validate_native(native, actions, selectors, receipt, actual_sha):
     """Receipt is an independent qualification result, not a caller fallback."""
     expected = dict(version=VERSION, native=actual_sha, limits=list(LIMITS),
                     actions=list(actions), selectors=list(selectors), picks=WIDTH, flags=5,
-                    context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32")
+                    context=context_schema(), context_columns=CONTEXT_SIZE, order_proposals=PROPOSALS, precision="fp32",
+                    actor_zones=[list(x) for x in ZONE_LIMITS], reorder_mask=False)
     if (len(actual_sha) != 64 or set(actual_sha) - set("0123456789abcdef")
             or tuple(native.balatro_selection_limits()) != LIMITS
+            or [tuple(x) for x in native.balatro_actor_zone_limits()] != list(ZONE_LIMITS)
             or [tuple(x) for x in native.balatro_public_context_schema()] != [x for x in CONTEXT_LAYOUT if x[0] != "source_availability"]
             or len(actions) != N_ACTIONS or len(selectors) != N_SELECTORS
             or [actions[i] for i in SEL_ACTIONS] != list(selectors)
@@ -214,6 +250,7 @@ def unpack_macro(action, row, *, cap=None):
 
 
 def validate_specs(mask, spec, counts):
+    counts = validate_zone_counts(counts, len(mask))
     if (mask.shape != (len(counts), N_ACTIONS) or spec.shape != (len(counts), N_SELECTORS, 3)
             or mask.dtype != np.uint8 or spec.dtype != np.int32 or (mask > 1).any()):
         raise ValueError("successor mask/spec mismatch")
@@ -284,15 +321,13 @@ class Buffers:
         on = np.asarray(on, np.int64)
         if len(set(on.tolist())) != len(on) or (on < 0).any() or (on >= self.n).any() or not np.asarray(active)[on].all():
             raise ValueError("inactive lane")
-        counts = self.core.actor_counts(on.tolist())
-        if np.asarray(counts).shape != (len(on), 2) or (np.asarray(counts) > [24, 20]).any():
-            raise ValueError("unsupported public hand/Joker capacity")
+        counts = validate_zone_counts(self.core.actor_zone_counts(on.tolist()), len(on), on)
         self.core.computed(active, *self.base)
         masks = [[int(v) for v in row if v > 0][:2] for row in self.base[2][on]]
         tables = pack_proposals(self.core.public_order_proposals(on.tolist(), masks), masks, counts)
         context = public_contexts(self.core, on)
-        packet = Packet(*(a[on] for a in self.base), context, *tables)
-        return packet.validate(counts)
+        packet = Packet(*(a[on] for a in self.base), context, *tables, counts)
+        return packet.validate()
 
 
 class OrderAdapter(OrderProposalResidual):
@@ -391,6 +426,62 @@ def allowed(chosen, done, lo, hi, eligible, required, masker, declared=None):
         cards[declared] = (hand | missing[declared]) & ~chosen[declared] & (remaining[declared] > 0)[:, None]
         stop[declared] = halt & ~missing[declared].any(1)
     return torch.cat([cards & ~done[:, None], (stop | done)[:, None]], 1)
+
+
+@torch.no_grad()
+def decision_disposition(mask, spec, hctx, counts, actions, picks):
+    """Distinguish actual nontrainable forced decisions from branching pointers.
+
+    A single action is not necessarily a single macro. Only when every next
+    ordered pick (including STOP) on the unique path is forced do we certify
+    no alternative. Fresh harvest should retain each disposition in its source
+    ledger, never count a deterministic state as a failed game or quietly omit it.
+    """
+    validate_specs(mask, spec, counts)
+    n = len(mask)
+    if (hctx.shape != (n,32) or hctx.dtype != np.int32 or actions.shape != (n,)
+            or actions.dtype != np.int32 or picks.shape != (n,WIDTH) or picks.dtype != np.int32):
+        raise ValueError("invalid root disposition arrays")
+    dispositions = []
+    index = {act: v for v, act in enumerate(SEL_ACTIONS)}
+    for row, act in enumerate(actions):
+        p = unpack_macro(int(act), picks[row])
+        if not mask[row,act]:
+            raise ValueError("root incumbent outside native legal actions")
+        v = index.get(int(act), -1)
+        lo, hi, bits = spec[row,v] if v >= 0 else (0,-1,0)
+        if hi < 0:
+            if p:
+                raise ValueError("non-target incumbent has picks")
+            dispositions.append("action-choice" if mask[row].sum() > 1 else "deterministic-action")
+            continue
+        if not lo <= len(p) <= hi:
+            raise ValueError("root incumbent has wrong target count")
+        # Other legal actions already establish an action-level choice; exact
+        # replay on those states still verifies their incumbent/candidates.
+        if mask[row].sum() > 1:
+            dispositions.append("action-choice")
+            continue
+        ctx = torch.from_numpy(hctx[row:row+1]).long()
+        eligible = ((torch.tensor([int(bits)])[:, None] >> torch.arange(WIDTH)) & 1).bool()
+        required = ((ctx[:, :WIDTH] >> 9) & 1).bool() & eligible
+        if v in (JOKER_SELECTOR,HAND_SELECTOR):
+            required.zero_()
+        target = 12 if v == 0 else v-21 if 21 <= v < 32 else -1
+        declared = torch.tensor([0]) if target >= 0 else None
+        masker = hs.HandMasker(ctx,torch.tensor([target]),boss=True,ctx_host=hctx[row:row+1]) if target >= 0 else None
+        chosen, done = torch.zeros((1,WIDTH),dtype=torch.bool),torch.zeros(1,dtype=torch.bool)
+        lower, upper = torch.tensor([int(lo)]),torch.tensor([int(hi)])
+        branch = False
+        for slot in (*p, WIDTH):
+            allowed_next = allowed(chosen, done, lower, upper, eligible, required, masker, declared)
+            if not allowed_next[0,slot]:
+                raise ValueError("root incumbent outside native pointer legality")
+            branch |= bool(allowed_next.sum() > 1)
+            if slot < WIDTH:
+                chosen[0,slot] = True
+        dispositions.append("pointer-choice" if branch else "deterministic-selection")
+    return dispositions
 
 
 def public_hand_info(hctx):
@@ -531,19 +622,20 @@ def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
     return act, picks, lp, ent
 
 
-def actor(model, dev, obs, sel, mask, spec, hctx, packet, counts, *, forced=None, sample=False):
+def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False):
     """Actual shared actor and exact likelihood (including candidate/PPO updates).
 
     Fresh data stores Packet.arrays(), the 24-wide ordered picks, and the same
     action/selector ABI receipt. No set-equivalent action label or recovery
     from historical width-five trajectories is accepted.
     """
+    counts = packet.validate().zone_counts
     validate_specs(mask, spec, counts)
     if (obs.shape != (len(counts), 8282) or sel.shape != (len(counts), 44) or hctx.shape != (len(counts), 32)
             or obs.dtype != np.float32 or sel.dtype != np.float32 or hctx.dtype != np.int32
             or not np.isfinite(obs).all() or not np.isfinite(sel).all()):
         raise ValueError("unexpected successor flat actor input layout")
-    c = packet.validate(counts).device(dev, hctx)
+    c = packet.device(dev, hctx)
 
     def tensor(z):
         return torch.from_numpy(np.ascontiguousarray(z)).to(dev)
@@ -560,5 +652,11 @@ def step_active(core, actions, picks, active, buffers, flags):
         raise ValueError("successor transition macro shape mismatch")
     for row in np.flatnonzero(active):
         unpack_macro(int(actions[row]), picks[row])
+    if active.dtype != np.uint8 or (active > 1).any() or flags.shape != (len(active),5) or flags.dtype != np.uint8:
+        raise ValueError("invalid successor transition buffers")
     core.step_active_flags(actions, picks, active, *buffers, flags)
+    overflow = np.flatnonzero(active & flags[:, 4])
+    if len(overflow):
+        validate_zone_counts(core.actor_zone_counts(overflow.tolist()), len(overflow), overflow)
+        raise ValueError("native overflow flag without matching public zone overflow")
     return transition_flags(flags, active)

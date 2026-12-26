@@ -10,6 +10,10 @@ from antezero_agent.env import ACTIONS, SEL_VERBS
 from torch import nn
 
 
+def zones(counts):
+    return np.array([(*r, *([0]*7)) for r in counts], np.int32)
+
+
 def packet(counts, orders=()):
     n = len(counts)
     q = np.full((n, s.PROPOSALS, 24), -1, np.int32)
@@ -24,7 +28,7 @@ def packet(counts, orders=()):
         masks[row, col], plays[row, 0] = 3, 3
     return s.Packet(np.zeros((n, s.GLOB), np.float32), np.zeros((n, s.ROWS, s.COLS), np.float32),
                     plays, np.zeros((n, s.PLAYS, 2), np.float32),
-                    np.zeros((n, s.CONTEXT_SIZE), np.float32), q, f, v, sel, masks).validate(counts)
+                    np.zeros((n, s.CONTEXT_SIZE), np.float32), q, f, v, sel, masks, zones(counts)).validate()
 
 
 def fixture(n):
@@ -134,15 +138,17 @@ def test_bell_explicit_play_and_death_order():
 
 def test_native_contract_and_overflow_not_loss():
     native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
-                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"])
+                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
+                             balatro_actor_zone_limits=lambda: s.ZONE_LIMITS)
     actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
     sha = "a"*64
     receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
-                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS, precision="fp32")
+                   picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS, precision="fp32",
+                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False)
     s.validate_native(native, actions, selectors, receipt, sha)
     with pytest.raises(ValueError, match="contract"):
         s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
-    with pytest.raises(ValueError, match="capacity"):
+    with pytest.raises(s.CapacityOverflow, match="hand=25 > 24"):
         packet([(25, 2)])
     flags = np.array([[0, 0, 1, 0, 1]], np.uint8)
     with pytest.raises(ValueError, match="overflow"):
@@ -157,7 +163,7 @@ def test_native_contract_and_overflow_not_loss():
 def test_single_combined_packet_and_exact_native_mask_provenance():
     order = [1, 0] + [-1]*22
     obs = SimpleNamespace(
-        actor_counts=lambda lanes: [(3, 2)]*len(lanes),
+        actor_zone_counts=lambda lanes: zones([(3, 2)]*len(lanes)),
         computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
         tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
         public_history_complete=lambda lanes: [i == 0 for i in lanes],
@@ -230,7 +236,7 @@ def test_real_small_encoder_zero_context_and_new_mask_parity(monkeypatch):
         assert torch.equal(out[0][:,:-1], old[0])
         assert torch.equal(action_logp(new,out[0],out[3],new_mask)[:,:-1], old_lp)
         spec = np.tile(np.array([0,-1,0],np.int32),(1,s.N_SELECTORS,1))
-        a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p,[(0,0)])
+        a, picks, lp, _, _ = s.actor(new, "cpu", obs,sel,new_mask.numpy().astype(np.uint8), spec,ctx,p)
         assert a.item() == old_lp.argmax().item()
         assert (picks == -1).all() and lp.item() == old_lp.max().item()
 
@@ -240,40 +246,42 @@ def test_masked_context_is_verified_again_at_learner_boundary():
     memory = s.context_view(p.history, "joker_memory")
     memory[0, 1] = 1
     with pytest.raises(ValueError, match="masked"):
-        p.validate([(3, 2)])
+        p.validate()
     memory[0, 0] = 1
-    p.validate([(3, 2)])
+    p.validate()
     memory[0, 1] = 3
     with pytest.raises(ValueError, match="masked"):
-        p.validate([(3, 2)])
+        p.validate()
     memory[0, 1] = 1
     history = s.context_view(p.history, "run_history")
     history[0, 0] = 1
     with pytest.raises(ValueError, match="masked"):
-        p.validate([(3, 2)])
+        p.validate()
     s.context_view(p.history, "source_availability")[0, 1] = 1
-    p.validate([(3, 2)])
+    p.validate()
     copy = s.context_view(p.history, "copy_history")
     copy[0, :3] = [.5, 0., 1.]
     copy[0, 26] = 1.  # visible exact evidence in third slot
-    p.validate([(3, 2)])
+    p.validate()
     copy[0, 0] = .25  # bad unknown probability, not .5 public prior
     with pytest.raises(ValueError, match="masked"):
-        p.validate([(3, 2)])
+        p.validate()
     copy[0, 0], copy[0, 3] = .5, .5  # outside visible hand capacity
     with pytest.raises(ValueError, match="masked"):
-        p.validate([(3, 2)])
+        p.validate()
 
 
 def test_same_width_reordered_segment_receipt_rejected():
     assert s.CONTEXT_SIZE == 401
     native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS,
-                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"])
+                             balatro_public_context_schema=lambda: [x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
+                             balatro_actor_zone_limits=lambda: s.ZONE_LIMITS)
     actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
     sha = "a"*64
     meta = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
                 picks=24, flags=5, context=s.context_schema(), context_columns=s.CONTEXT_SIZE,
-                order_proposals=s.PROPOSALS, precision="fp32")
+                order_proposals=s.PROPOSALS, precision="fp32",
+                   actor_zones=[list(x) for x in s.ZONE_LIMITS], reorder_mask=False)
     s.validate_native(native, actions, selectors, meta, sha)
     reordered = meta["context"][::-1]
     with pytest.raises(ValueError, match="contract"):
@@ -326,14 +334,86 @@ def test_full_spec_and_cashout_native_actor_contract():
     spec[1,20]=[7,7,127]
     spec[1,32]=[8,8,255]
     spec[1,0]=[1,5,255]
-    s.validate_specs(mask,spec,[(0,2),(8,7)])
+    s.validate_specs(mask,spec,zones([(0,2),(8,7)]))
     spec[0,0]=[1,5,3]
     with pytest.raises(ValueError,match="stale"):
-        s.validate_specs(mask,spec,[(0,2),(8,7)])
+        s.validate_specs(mask,spec,zones([(0,2),(8,7)]))
     spec[0,0]=[0,-1,0]
     spec[1,20]=[5,5,31]
     with pytest.raises(ValueError,match="order"):
-        s.validate_specs(mask,spec,[(0,2),(8,7)])
+        s.validate_specs(mask,spec,zones([(0,2),(8,7)]))
     flags=np.array([[1,0,0,0,0]],np.uint8)
     with pytest.raises(ValueError,match="illegal"):
         s.transition_flags(flags,[1])
+
+
+@pytest.mark.parametrize("zone", range(len(s.ZONE_LIMITS)))
+def test_native_actor_capacity_overflow_each_zone(zone):
+    name, limit = s.ZONE_LIMITS[zone]
+    counts = np.array([[w for _, w in s.ZONE_LIMITS]],np.int32)
+    assert np.array_equal(s.validate_zone_counts(counts,1),counts)
+    counts[0,zone] = limit+1
+    with pytest.raises(s.CapacityOverflow, match=f"{name}={limit+1} > {limit}") as e:
+        s.validate_zone_counts(counts,1,[7])
+    assert e.value.details == ((7,name,limit+1,limit),)
+    # Unsupported roots must stop before any computed/native actor input.
+    core = SimpleNamespace(actor_zone_counts=lambda lanes: counts,
+                           computed=lambda *a: pytest.fail("computed an overflow root"))
+    with pytest.raises(s.CapacityOverflow,match=name):
+        s.Buffers(core,1).rows(np.ones(1,np.uint8),[0])
+
+
+def test_native_actor_zone_descriptor_and_config_are_exact():
+    native = SimpleNamespace(balatro_selection_limits=lambda:s.LIMITS,
+                             balatro_public_context_schema=lambda:[x for x in s.CONTEXT_LAYOUT if x[0] != "source_availability"],
+                             balatro_actor_zone_limits=lambda:s.ZONE_LIMITS)
+    actions, selectors = [*ACTIONS,"REORDER_HAND"],[*SEL_VERBS,"REORDER_HAND"]
+    sha="a"*64
+    meta=dict(version=s.VERSION,native=sha,limits=list(s.LIMITS),actions=actions,selectors=selectors,picks=24,flags=5,
+              context=s.context_schema(),context_columns=s.CONTEXT_SIZE,order_proposals=s.PROPOSALS,precision="fp32",
+              actor_zones=[list(x) for x in s.ZONE_LIMITS],reorder_mask=False)
+    s.validate_native(native,actions,selectors,meta,sha)
+    for wrong in (dict(meta,reorder_mask=True),dict(meta,actor_zones=meta["actor_zones"][::-1])):
+        with pytest.raises(ValueError,match="contract"):
+            s.validate_native(native,actions,selectors,wrong,sha)
+    native.balatro_actor_zone_limits=lambda:s.ZONE_LIMITS[:-1]
+    with pytest.raises(ValueError,match="contract"):
+        s.validate_native(native,actions,selectors,meta,sha)
+    with pytest.raises(ValueError,match="occupancy"):
+        s.validate_zone_counts([[24,20]],1)
+    assert s.exact_options({}) == {"reorder_mask":False}
+    with pytest.raises(ValueError,match="reorder_mask"):
+        s.exact_options({"reorder_mask":True})
+
+
+def test_forced_source_dispositions_are_not_dropped_or_misclassified():
+    n=6
+    m=np.zeros((n,s.N_ACTIONS),np.uint8)
+    sp=np.tile(np.array([0,-1,0],np.int32),(n,s.N_SELECTORS,1))
+    ctx=np.zeros((n,32),np.int32)
+    ctx[1:4,:2]=[1024|2,1024|4|512]
+    ctx[1:4,24:30]=[2,0,0,0,1,2]
+    # Cashout sole action; mandatory singleton PLAY; two-card mandatory
+    # order choice; explicit ordered Death; forced implicit DISCARD; action choice.
+    m[0,5]=1
+    m[1,0]=1
+    sp[1,0]=[1,1,2]
+    ctx[1,29]=1
+    m[2,0]=1
+    sp[2,0]=[2,2,3]
+    ctx[2,28]=2
+    m[3,71]=1
+    sp[3,2]=[2,2,3]
+    m[4,1]=1
+    sp[4,1]=[0,0,0]
+    m[5,[5,41]]=1
+    a=np.array([5,0,0,71,1,5],np.int32)
+    p=np.stack([s.pad_macro(act, order) for act,order in zip(a,[[],[1],[0,1],[1,0],[],[]],strict=True)])
+    occupancy=zones([(0,2),(2,2),(2,2),(2,2),(1,2),(0,2)])
+    assert s.decision_disposition(m,sp,ctx,occupancy,a,p)==[
+        "deterministic-action","deterministic-selection","pointer-choice","pointer-choice",
+        "deterministic-selection","action-choice"]
+    bad=p.copy()
+    bad[1]=s.pad_macro(0,[0])
+    with pytest.raises(ValueError,match="pointer"):
+        s.decision_disposition(m,sp,ctx,occupancy,a,bad)
