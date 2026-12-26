@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 import antezero_sim
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 import torch
 from antezero_agent.env import DECKS, BalatroVecEnv

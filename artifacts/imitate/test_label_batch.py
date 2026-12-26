@@ -1,9 +1,7 @@
 """Labels must agree with positions whose answer is known beforehand."""
-from pathlib import Path
 from types import SimpleNamespace
 
-import antezero_sim
-import experiment_multihorizon as mh
+import research_config as mh
 import label_batch as lb
 import numpy as np
 import pytest
@@ -11,7 +9,6 @@ import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv
 from antezero_agent.models import _make
-from computed import sha
 
 CONFIG = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
 PLAY = lb.NAMES.index("PLAY")
@@ -29,14 +26,14 @@ def last_hand(obs, packet, row):
 
 
 @pytest.fixture(scope="module")
-def setup(tmp_path_factory):
+def setup(tmp_path_factory, test_native_receipt):
     torch.manual_seed(5)
     env = BalatroVecEnv(1, threads=1, **mh.options())
     model = exact.initialize_model(_make(CONFIG, env.groups)).float().eval()
     env.close()
     path = tmp_path_factory.mktemp("model") / "tiny.pt"
     path.write_bytes(b"unused: the labeller is handed the model itself")
-    receipt = exact.native_receipt_fields(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
+    receipt = test_native_receipt
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(lb, "HARVEST_THREADS", 2)
         yield model, receipt, path

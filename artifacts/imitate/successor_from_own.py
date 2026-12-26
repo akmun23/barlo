@@ -14,7 +14,7 @@ import torch
 from antezero_agent.env import BalatroVecEnv
 from antezero_agent.models import _make
 from computed import sha
-from experiment_multihorizon import options
+from research_config import options
 from successor_actor import (
     HAND_ACTION,
     HAND_SELECTOR,

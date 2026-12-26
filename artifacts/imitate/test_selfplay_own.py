@@ -197,8 +197,9 @@ def test_paired_uses_only_complete_pairs_and_clusters_decks():
 
 
 @pytest.fixture
-def qualified(tmp_path, monkeypatch):
+def qualified(tmp_path, monkeypatch, test_native_receipt):
     receipt = rl.qualified_receipt()
+    assert receipt == test_native_receipt
     monkeypatch.setattr(bank.lb, "HARVEST_THREADS", 1)
     model = tiny()
     path = tmp_path / "start.pt"

@@ -7,10 +7,11 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("antezero_agent")
 
-import experiment_multihorizon as mh  # noqa: E402
 import puzzle_rollout_compute as roll  # noqa: E402
 from antezero_agent.models.policy import Policy  # noqa: E402
 from puzzle_views import first_views  # noqa: E402
+
+SHOP = 3
 
 
 @pytest.fixture
@@ -48,7 +49,7 @@ def test_greedy_rollout_preserves_order_and_only_requests_shop_values(native_bat
     # The critic gate is tested independently of game-phase transitions. Mark
     # two observations as requested leaves while keeping the same actor inputs
     # and legal mask for both implementations.
-    obs[::5, mh.SHOP] = 1
+    obs[::5, SHOP] = 1
     x = torch.from_numpy(np.concatenate([obs, sel], 1))
     sp, hc = torch.from_numpy(spec).long(), torch.from_numpy(hctx).long()
     a, _, v, pk, _, _ = model.act(x, torch.from_numpy(mask).bool(), sp, hc, hctx, greedy=True)
@@ -63,9 +64,9 @@ def test_greedy_rollout_preserves_order_and_only_requests_shop_values(native_bat
     ref = win(feat).numpy()
     calls.clear()
     result = roll.greedy_rollout(SimpleNamespace(model=model, dev=torch.device("cpu")),
-                                 SimpleNamespace(win=win), obs, sel, mask, spec, hctx, shop=mh.SHOP, amp=False)
+                                 SimpleNamespace(win=win), obs, sel, mask, spec, hctx, shop=SHOP, amp=False)
     aa, pp, ww = result
-    leaves = obs[:, mh.SHOP] == 1
+    leaves = obs[:, SHOP] == 1
     assert calls == [int(leaves.sum())]
     assert np.array_equal(aa, a.numpy()) and np.array_equal(pp, pk.numpy())
     assert np.isnan(ww[~leaves]).all()

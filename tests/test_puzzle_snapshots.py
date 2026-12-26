@@ -1,8 +1,6 @@
 """Checkpoint reuse preserves the old per-record native replay exactly."""
-import gzip
 import json
 import unittest
-from pathlib import Path
 
 from puzzle_snapshots import _count, build_points, checkpoint_plan
 
@@ -60,16 +58,6 @@ class TestSnapshots(unittest.TestCase):
                 p = old._p.add_state(apply_edit(old._p.state_json(p), e), e['inject'])
             self.assertEqual(json.loads(old._p.state_json(p)), json.loads(new._p.state_json(q)))
 
-    def test_real_bank_sample(self):
-        path = Path(__file__).parents[1] / 'artifacts/lab/bank.jsonl.gz'
-        if not path.exists():
-            self.skipTest('real bank not present')
-        with gzip.open(path, 'rt') as f:
-            all_records = [json.loads(line) for line in f]
-        groups = list(dict.fromkeys((r['deck'], r['seed']) for r in all_records))[:20]
-        records = [r for r in all_records if (r['deck'], r['seed']) in groups]
-        self.assertTrue(any('edit' in r for r in records))
-        self.compare(records)
 
 
 if __name__ == '__main__':

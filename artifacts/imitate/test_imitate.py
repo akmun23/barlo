@@ -3,12 +3,12 @@
 import itertools
 from types import SimpleNamespace
 
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 import pytest
 import torch
 from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv
-from computed import Buffers, Computed, choose, forward, load_policy, on_device
+from computed import Buffers, Computed, choose, forward, on_device
 from imitate import FAMILY
 from puzzle_rollout_compute import action_logp
 from selfplay import evaluate, spec_rows
@@ -18,18 +18,19 @@ DEV = torch.device("cpu")
 
 @pytest.fixture(scope="module")
 def world():
-    """96 lanes some way into random games, with the General policy and an untrained computed part."""
+    """96 lanes some way into random games, with a seeded policy and an untrained computed part."""
+    if len(ACTIONS) != 152:
+        pytest.skip("This legacy picker test requires the published 152-action layout")
     env = BalatroVecEnv(96, threads=2, **mh.options())
     seen, live = Buffers(env._core, 96), np.ones(96, np.uint8)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
     for i in range(96):
         env.set_deck(i, DECKS[i % 15], 8)
     env._core.reset_active(np.arange(96, dtype=np.uint64) + 61_900_000_000, live, *buf)
-    if len(ACTIONS) != 152:
-        pytest.skip("General plays the published 152 actions; this engine has more")
-    m, _ = load_policy(mh.MODEL, env.groups)
-    m.eval()
+    from antezero_agent.models import _make
+
     torch.manual_seed(0)
+    m = _make(dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0]), env.groups).eval()
     now = lambda: [np.concatenate(buf[:2], 1), *map(np.copy, buf[2:]), *seen.rows(live, slice(None))]  # noqa: E731
     for _ in range(25):
         z = now()
@@ -39,7 +40,8 @@ def world():
         over = (info["terminated"] | info["truncated"]).astype(np.uint8)
         if over.any():
             env._core.reset_active(np.arange(96, dtype=np.uint64) + 61_900_001_000, over, *buf)
-    return m, now()
+    yield m, now()
+    env.close()
 
 
 @torch.no_grad()

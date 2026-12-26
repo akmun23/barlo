@@ -25,7 +25,7 @@ import time
 from pathlib import Path
 
 import antezero_sim
-import experiment_multihorizon as mh
+import research_config as mh
 import label_batch as lb
 import numpy as np
 import successor_actor as exact

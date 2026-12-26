@@ -634,7 +634,7 @@ def test_relation_representatives_are_local_to_each_lane():
 
 
 def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
-    import experiment_multihorizon as mh
+    import research_config as mh
     from antezero_agent.env import DECKS, BalatroVecEnv
 
     env = BalatroVecEnv(3, threads=2, **s.exact_options(mh.options()))

@@ -17,7 +17,7 @@ import queue
 import threading
 import time
 
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 import torch
 from antezero_agent.env import ACTIONS, IDS, BalatroVecEnv, StartPool

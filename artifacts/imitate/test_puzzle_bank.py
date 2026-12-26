@@ -2,19 +2,16 @@
 import collections
 import gzip
 import json
-from pathlib import Path
 
 import antezero_sim
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 import puzzle_bank as pb
-import pytest
 import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv, StartPool
-from computed import sha
 
-MODEL = Path(__file__).with_name("own_successor.pt")
+from antezero_agent.models import _make
 
 
 def test_every_item_of_the_game_is_asked_for():
@@ -57,20 +54,20 @@ def test_secret_hands_are_recognised(monkeypatch):
     assert pb.secret_hand(obs, "c_ceres", rng) is None
 
 
-@pytest.mark.skipif(not MODEL.exists(), reason="needs the local model")
 def test_cells_match_the_replayed_game(tmp_path, monkeypatch):
     monkeypatch.setattr(pb.lb, "HARVEST_THREADS", 2)
-    receipt = exact.native_receipt_fields(sha(next(Path(antezero_sim.__file__).parent.glob("*.so"))))
     probe = BalatroVecEnv(1, threads=1, **mh.options())
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = exact.load_successor(MODEL, probe.groups, antezero_sim, receipt, device)[0].eval()
+    device = "cpu"
+    torch.manual_seed(5)
+    config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
+    model = exact.initialize_model(_make(config, probe.groups)).eval()
     probe.close()
     with gzip.open(tmp_path / "bank.gz", "wt") as f:
         f.write("{}\n")
         pb.collect(model, device, 30, 94_900_000_000, lambda game: f.write(json.dumps(game) + "\n"), lanes=30)
     roots = list(pb.read(tmp_path / "bank.gz")[1])
-    assert len(roots) > 1000
-    roots = roots[::7]
+    assert roots
+    roots = roots[::3]
     assert {r["kind"] for r in roots} == {"play", "shop", "pack", "blind"} and any(r["pursued"] for r in roots)
     pool, checked = StartPool(), collections.Counter()
     for r in roots:

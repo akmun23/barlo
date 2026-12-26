@@ -1,7 +1,7 @@
 """The model carried onto the engine decides exactly like its source, in real games."""
 import copy
 
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 import pytest
 import successor_actor as exact

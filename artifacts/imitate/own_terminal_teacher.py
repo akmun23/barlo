@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-import experiment_multihorizon as mh
+import research_config as mh
 import numpy as np
 from antezero_agent.env import BalatroVecEnv, StartPool
 from puzzle_snapshots import checkpoint_plan

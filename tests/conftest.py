@@ -1,7 +1,7 @@
 """Which tests run depends on the simulator that is installed.
 
-The puzzle tools train on General's published layout (152 actions) and need the
-research build of that simulator; the engine in engine/ has its own layout and
+The remaining compute parity tests use General's published layout (152 actions)
+and need the research build of that simulator; the engine in engine/ has its own layout and
 its own tests (artifacts/imitate). What does not fit is left out, with a line
 in the report header, rather than failing for want of a simulator.
 """
@@ -16,9 +16,7 @@ try:
 except ImportError:
     PUBLISHED, RESEARCH = True, False  # tests that need a simulator skip themselves
 collect_ignore = [] if RESEARCH else [
-    "test_active_slots.py", "test_candidate_compute.py", "test_multihorizon.py", "test_rollout_compute.py",
-    "test_gpu_backend.py", "test_training_batch_backend.py", "test_training_compute.py", "test_puzzle_lab.py",
-    "test_puzzle_snapshots.py", "test_puzzle_teacher_cache.py", "test_ordered_play_native.py"]
+    "test_active_slots.py", "test_rollout_compute.py", "test_gpu_backend.py", "test_puzzle_snapshots.py"]
 if not PUBLISHED:
     collect_ignore += ["test_cpu_eval.py", "test_greedy_cpu.py"]
 
