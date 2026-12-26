@@ -1,0 +1,238 @@
+--- a/sim/src/joker/effect.rs
++++ b/sim/src/joker/effect.rs
+@@ -87,7 +87,7 @@
+ #[derive(Clone, Copy, Debug)]
+ pub(crate) enum LifecycleCtx {
+ 	OpenBooster,
+-	SellingSelf,
++	SellingSelf { preview_invisible_target: Option<usize> },
+ 	SellingCard,
+ 	RerollShop,
+ 	EndingShop,
+--- a/sim/src/joker/lifecycle.rs
++++ b/sim/src/joker/lifecycle.rs
+@@ -35,7 +35,7 @@
+ 				g.events.status_extra();
+ 			}
+ 		}
+-		(LifecycleCtx::SellingSelf, _) => selling_self(g, ji, j, blueprinted),
++		(LifecycleCtx::SellingSelf { preview_invisible_target }, _) => selling_self(g, ji, j, blueprinted, preview_invisible_target),
+ 		(LifecycleCtx::SellingCard, J::Campfire) if !blueprinted => {
+ 			g.areas.jokers[ji].ability.x_mult += 0.25;
+ 			g.events.push(Event::StatusLater(0.75));
+@@ -119,7 +119,7 @@
+ }
+ 
+ /// `context.selling_self`.
+-fn selling_self(g: &mut Game, ji: usize, j: Joker, blueprinted: bool) {
++fn selling_self(g: &mut Game, ji: usize, j: Joker, blueprinted: bool, preview_invisible_target: Option<usize>) {
+ 	match j {
+ 		Joker::Luchador if !g.blind.disabled && g.blind.is_boss() => {
+ 			g.events.status_extra();
+@@ -135,7 +135,11 @@
+ 			let picked = areas::pick_card(&mut g.rng, "invisible", &g.areas.jokers, |i, _| {
+ 				targets.contains(&i)
+ 			});
++			// The preview fixes only this public chance outcome on a clone.
++			// Consume exactly the same named RNG draw/event path as a real sale.
++			let picked = preview_invisible_target.or(picked);
+ 			if let Some(pick) = picked {
++				assert!(targets.contains(&pick), "invalid Invisible preview target");
+ 				duplicate_joker(g, pick);
+ 			}
+ 		}
+--- a/sim/src/joker/mod.rs
++++ b/sim/src/joker/mod.rs
+@@ -17,5 +17,5 @@
+ 	queue_consumable,
+ };
+ pub(crate) use event::{JokerEvent, run_event};
+-pub(crate) use lifecycle::{duplicate_joker, invisible_targets};
++pub(crate) use lifecycle::invisible_targets;
+ pub(crate) use order_role::{BlindAct, Money, Op, OrderRole, Pass, Special, order_role};
+--- a/sim/src/shop/store.rs
++++ b/sim/src/shop/store.rs
+@@ -290,10 +290,10 @@
+ 	}
+ }
+ 
+-pub(crate) fn do_sell(g: &mut Game, area: Area, idx: usize) {
++pub(crate) fn do_sell(g: &mut Game, area: Area, idx: usize, preview_invisible_target: Option<usize>) {
+ 	let id = g.areas.card_at(area, idx).core().id;
+ 	if area == Area::Jokers {
+-		joker::calc_joker(g, idx, LifecycleCtx::SellingSelf);
++		joker::calc_joker(g, idx, LifecycleCtx::SellingSelf { preview_invisible_target });
+ 	}
+ 	// The coin sound's 'after' event, then `delay(0.2)`.
+ 	g.events.delay(0.2);
+--- a/sim/src/actions/step.rs
++++ b/sim/src/actions/step.rs
+@@ -17,6 +17,21 @@
+ /// [`step`] for `a` without its check: counts rearranges, queues the
+ /// action's events and runs them.
+ pub(crate) fn run(g: &mut Game, a: Action) {
++	run_selected_sale(g, a, None);
++}
++
++/// A build preview may enumerate one public Invisible copy outcome on a clone.
++/// The real action remains `SellJoker`, including checks, event timings, RNG
++/// draw count and the usual lifecycle effects. No actor can force this target.
++pub(crate) fn preview_invisible_sale(g: &mut Game, index: u8, target: usize) -> Result<(), ActionError> {
++	let action = Action::SellJoker(index);
++	g.check(action)?;
++	assert!(crate::joker::invisible_targets(&g.areas, usize::from(index)).contains(&target));
++	run_selected_sale(g, action, Some(target));
++	Ok(())
++}
++
++fn run_selected_sale(g: &mut Game, a: Action, preview_invisible_target: Option<usize>) {
+     g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
+ 	use Action as A;
+ 
+@@ -56,8 +71,8 @@
+ 			flow::do_discard(g, &mut sel[..m.len()], /* hook= */ false);
+ 		}
+ 		A::UseConsumable { index, targets } => use_from(g, Area::Consumables, index, targets),
+-		A::SellJoker(i) => shop::do_sell(g, Area::Jokers, usize::from(i)),
+-		A::SellConsumable(i) => shop::do_sell(g, Area::Consumables, usize::from(i)),
++		A::SellJoker(i) => shop::do_sell(g, Area::Jokers, usize::from(i), preview_invisible_target),
++		A::SellConsumable(i) => shop::do_sell(g, Area::Consumables, usize::from(i), None),
+ 		A::MoveJoker { from, to } => {
+ 			let c = g.areas.jokers.remove(usize::from(from));
+ 			g.areas.jokers.insert(usize::from(to), c);
+--- a/sim/src/actions/mod.rs
++++ b/sim/src/actions/mod.rs
+@@ -9,4 +9,4 @@
+ pub(crate) use check::{check, legal_actions};
+ pub(crate) use parse::Operands;
+ pub use parse::{Action, ActionError, ParseError};
+-pub(crate) use step::{preview_hand, preview_play, run, step};
++pub(crate) use step::{preview_hand, preview_invisible_sale, preview_play, run, step};
+--- a/sim/src/obs/build_preview/capacity.rs
++++ b/sim/src/obs/build_preview/capacity.rs
+@@ -434,11 +434,10 @@
+ 		.into_iter()
+ 		.map(|t| {
+ 			let mut w = v.clone();
+-			// The copy comes first in a sale; made here, the sale itself must
+-			// not make another.
+-			joker::duplicate_joker(&mut w, t);
+-			w.areas.jokers[i].ability.invis_rounds = 0.0;
+-			sell(w)
++			actions::preview_invisible_sale(&mut w, num::byte(i), t)
++				.expect("sale and copy target were checked");
++			place_copies(&mut w);
++			w
+ 		})
+ 		.collect()
+ }
+@@ -600,6 +599,13 @@
+ pub(super) fn score_worlds(
+ 	scratch: &mut Scratch, worlds: &[Game], plays: &[CardMask], digest: u64, share: f64,
+ ) -> (f64, f64) {
++	// `Capacity` factors a single hands/target and round-share scalar out
++	// of the expected score. Fail qualification rather than silently choose
++	// one world's scalar if the public outcome distribution differs there.
++	let first = &worlds[0];
++	assert!(worlds.iter().all(|w| w.round.hands_left == first.round.hands_left
++		&& w.blind.chips == first.blind.chips && w.blind.disabled == first.blind.disabled),
++		"preview worlds vary in hands/target/share; require separate outcome-weighted capacity");
+ 	let (mut total, mut clear) = (0.0, 0usize);
+ 	for w in worlds {
+ 		let best = if hand_digest(&w.areas, &w.blind, &w.hands) == digest {
+@@ -641,6 +647,7 @@
+ 	let mut rounds = Vec::with_capacity(if whole_rounds { seeds.len() } else { 0 });
+ 	let mut spare: Option<Game> = None;
+ 	let mut scratch = Scratch::default();
++	let mut previous_metadata = None;
+ 	for &s in seeds {
+ 		let copy = if let Some(mut v) = spare.take() {
+ 			v.clone_from(g);
+@@ -652,6 +659,11 @@
+ 		let v = &worlds[0];
+ 		hands = v.round.hands_left;
+ 		chips = v.blind.chips;
++		if matches!(blind, BlindKind::FinalHeart | BlindKind::FinalLeaf) {
++			let metadata = (hands, chips);
++			assert!(previous_metadata.is_none_or(|old| old == metadata), "sampled boss metadata varies; require outcome-weighted capacity");
++			previous_metadata = Some(metadata);
++		}
+ 		let plays = rank_plays(v);
+ 		let digest = hand_digest(&v.areas, &v.blind, &v.hands);
+ 		let (best, clear) = score_worlds(&mut scratch, &worlds, &plays, digest, 1.0);
+@@ -770,3 +782,75 @@
+ 	}
+ 	best
+ }
++
++
++#[cfg(test)]
++mod invisible_sale_physical_tests {
++	use super::*;
++	use crate::data::Back;
++	use crate::inject::Inject;
++	use crate::Stake;
++	use std::collections::BTreeMap;
++
++	fn fixture(with_chicot: bool) -> Game {
++		let mut g = Game::new_run("LEAFSALE", Back::Red, Stake::White);
++		g.set_tracing(false);
++		g.areas.limits.jokers.limit = 12.0;
++		for (j, edition) in [
++			(Joker::Invisible, None), (Joker::Campfire, Some(Edition::Negative)),
++			(Joker::Blueprint, None), (Joker::TodoList, None),
++			(Joker::Troubadour, None), (Joker::Burglar, None),
++		] {
++			g.inject(Inject::Joker { joker: j, edition, eternal: false });
++		}
++		if with_chicot { g.inject(Inject::joker(Joker::Chicot)); }
++		g.areas.jokers[0].ability.invis_rounds = 2.0;
++		g.run.ante = 8;
++		g.blind_select.boss = BlindKind::FinalLeaf;
++		g.blind_select.on_deck = Some(BlindSlot::Boss);
++		g.blind_select.states[BlindSlot::Small] = BlindStatus::Skipped;
++		g.blind_select.states[BlindSlot::Big] = BlindStatus::Skipped;
++		g.blind_select.states[BlindSlot::Boss] = BlindStatus::Select;
++		g.step(Action::SelectBlind).unwrap();
++		g
++	}
++
++	#[test]
++	fn every_forced_invisible_target_matches_normal_physical_sale() {
++		for chicot in [false, true] {
++			let root = fixture(chicot);
++			let targets = joker::invisible_targets(&root.areas, 0);
++			assert_eq!(targets.len(), if chicot { 6 } else { 5 });
++			let stream = Key::new_with("invisible");
++			for target in targets.iter().copied() {
++				// Test-only seed-state search selects the desired ordinary native
++				// branch without altering any other random stream. The production
++				// preview does no search or RNG replacement to force a target.
++				let matched = (0..4096).find_map(|i| {
++					let mut rng = root.rng.clone();
++					rng.set_state(&stream, f64::from(i) / 4096.0);
++					let mut probe = rng.clone();
++					let picked = areas::pick_card(&mut probe, "invisible", &root.areas.jokers, |j, _| targets.contains(&j));
++					(picked == Some(target)).then_some(rng)
++				}).expect("fixture has a native RNG state for every target");
++				let mut physical = root.clone();
++				physical.rng = matched;
++				let mut same_rng = physical.clone();
++				physical.step(Action::SellJoker(0)).unwrap();
++				actions::preview_invisible_sale(&mut same_rng, 0, target).unwrap();
++				assert_eq!(physical.to_dump(), same_rng.to_dump(), "same RNG target {target}");
++				assert_eq!(format!("{:?}", physical.events), format!("{:?}", same_rng.events));
++				assert_eq!(physical.rng.draws(), same_rng.rng.draws());
++				let mut forced = root.clone();
++				actions::preview_invisible_sale(&mut forced, 0, target).unwrap();
++				let dump_without_rng = |g: &Game| { let mut d = g.to_dump(); d.as_object_mut().unwrap().remove("rng"); d };
++				assert_eq!(dump_without_rng(&physical), dump_without_rng(&forced), "only Invisible stream differs for target {target}");
++				assert_eq!(format!("{:?}", physical.events), format!("{:?}", forced.events), "event queue/timers for target {target}");
++				let streams = |g: &Game| g.rng.named_streams().filter(|(k, _)| k != "invisible").collect::<BTreeMap<_, _>>();
++				assert_eq!(streams(&physical), streams(&forced));
++				assert_eq!(physical.rng.draws(), forced.rng.draws());
++				assert_eq!(best_play(&physical), best_play(&forced));
++			}
++		}
++	}
++}
