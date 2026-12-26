@@ -850,3 +850,43 @@ def test_coverage_v3_catalog_and_missing_mechanic_gate():
         validate_v3_plan(plan, manifest)
     with pytest.raises(ValueError, match="cross-role"):
         validate_v3_plan(dict(plan, source_role="fatal"), manifest)
+
+
+def test_successor_material_round_arms_and_action_command_roundtrip():
+    import numpy as np
+    from antezero_agent.env import ACTIONS
+    from last_blind_rescue_teacher import PLAY, successor_candidate_arms
+    from mechanic_coverage_audit import GROUPS, INV, group
+
+    for name, code in (("REROLL_BOSS", "reroll_boss"), ("REROLL", "reroll"), ("REDEEM_0", "redeem 0"),
+                       ("OPEN_1", "open 1"), ("SELL_JOKER_0", "sell_joker 0")):
+        arm = (ACTIONS.index(name), ())
+        assert teacher.from_native(code) == arm and teacher.commands(arm, 0) == [code]
+    obs = np.zeros(max(off + n * c for off, n, c in GROUPS.values()), np.float32)
+    scalars = group(obs, "scalars")[0]
+    scalars[17] = next(k for k, v in INV["blind"].items() if v == "bl_psychic")
+    scalars[18] = 1
+    jokers = group(obs, "jokers")
+    j = next(k for k, v in INV["center"].items() if v == "j_luchador")
+    jokers[:4, 0] = 1
+    jokers[[0, 2, 3], 1] = j
+    jokers[1, 7] = 1  # hidden sale candidate, not an inferred identity
+    jokers[3, 6] = 1  # visible debuffed Luchador cannot disable
+    sell = [ACTIONS.index(f"SELL_JOKER_{i}") for i in range(4)]
+    mask = np.zeros(len(ACTIONS), np.uint8)
+    mask[[PLAY, sell[0], sell[1], sell[3]]] = 1
+    vmap = np.full(len(ACTIONS), -1, np.int32)
+    vmap[PLAY] = 0
+    spec = np.array([[1, 5, 31]], np.int32)
+    root = dict(action=PLAY, picks=[0, 1, 2, 3, 4])
+    def arms():
+        return successor_candidate_arms(root, obs, np.array([31]), np.array([[.9, 0.]]), mask, spec, vmap)
+    a = arms()
+    assert a[0] == (PLAY, (0, 1, 2, 3, 4))
+    assert (sell[0], ()) in a and (sell[1], ()) in a
+    assert (sell[2], ()) not in a and (sell[3], ()) not in a
+    assert all((PLAY, (i,)) in a for i in range(5))
+    spec[0, 0] = 5  # old native mask cannot produce the new legal short actions
+    assert all(len(p) == 5 for k, p in arms() if k == PLAY)
+    scalars[19] = 1
+    assert all(k not in sell for k, _ in arms())

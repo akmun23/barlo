@@ -114,7 +114,7 @@ def from_native(code):
     cmd = p[0]
     if cmd == "discard":
         return macro(DISCARD, tuple(i for i in range(24) if int(p[1]) & (1 << i)))
-    if cmd in ("use", "buy", "buy_use", "pick", "sell_consumable", "sell_joker"):
+    if cmd in ("use", "buy", "buy_use", "pick", "sell_consumable", "sell_joker", "redeem", "open"):
         prefix = {
             "use": "USE_CONS",
             "buy": "BUY",
@@ -122,13 +122,17 @@ def from_native(code):
             "pick": "PICK",
             "sell_consumable": "SELL_CONS",
             "sell_joker": "SELL_JOKER",
+            "redeem": "REDEEM",
+            "open": "OPEN",
         }[cmd]
         name = f"{prefix}_{p[1]}"
         if name not in ACTIONS:
             return None
         bits = int(p[2]) if len(p) > 2 else 0
         return macro(ACTIONS.index(name), tuple(i for i in range(24) if bits & (1 << i)))
-    return None
+    name = {"select": "SELECT_BLIND", "skip": "SKIP_BLIND", "reroll_boss": "REROLL_BOSS",
+            "reroll": "REROLL", "end_shop": "END_SHOP", "skip_pack": "SKIP_PACK", "cash_out": "CASH_OUT"}.get(cmd)
+    return macro(ACTIONS.index(name), ()) if name is not None and len(p) == 1 else None
 
 
 def commands(arm, n):
@@ -148,6 +152,8 @@ def commands(arm, n):
         ("BUY_", "buy"),
         ("SELL_CONS_", "sell_consumable"),
         ("SELL_JOKER_", "sell_joker"),
+        ("REDEEM_", "redeem"),
+        ("OPEN_", "open"),
     ):
         if name.startswith(prefix):
             slot = int(name[len(prefix) :])
@@ -158,6 +164,8 @@ def commands(arm, n):
         {
             "SELECT_BLIND": "select",
             "SKIP_BLIND": "skip",
+            "REROLL_BOSS": "reroll_boss",
+            "REROLL": "reroll",
             "END_SHOP": "end_shop",
             "SKIP_PACK": "skip_pack",
             "CASH_OUT": "cash_out",

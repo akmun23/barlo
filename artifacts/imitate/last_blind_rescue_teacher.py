@@ -115,6 +115,38 @@ def candidate_arms(root, plays, values, mask, spec, vmap):
     return list(unique.values())
 
 
+def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap):
+    """Dormant complete-legal successor round nomination, no historical plan changes.
+
+    Material sales and short Psychic plays can beat an immediate score-only
+    shortlist. Include all visible opportunities with fixed public structure;
+    unknown face-down sales are candidates, never inferred identities.
+    Caller must use the separately qualified successor schema and retain all
+    these arms in independent terminal confirmation (not a top-three score cut).
+    """
+    from mechanic_coverage_audit import INV, group
+
+    base = macro(root["action"], root["picks"])
+    if not allowed(*base, mask, spec, vmap):
+        return []
+    arms = candidate_arms(root, plays, values, mask, spec, vmap) or [base]
+    scalar = group(obs, "scalars")[0]
+    if scalar[18] and not scalar[19]:
+        for i, card in enumerate(group(obs, "jokers")):
+            if card[0] and (card[7] or (not card[6] and INV["center"].get(int(card[1])) == "j_luchador")):
+                arms.append(macro(ACTIONS.index(f"SELL_JOKER_{i}"), ()))
+        if INV["blind"].get(int(scalar[17])) == "bl_psychic":
+            # Matador's debuffed-hand payout and partial cycling are both
+            # material even though these plays score zero immediately.
+            if mask[PLAY]:
+                bits = int(spec[vmap[PLAY], 2])
+                arms.extend(macro(PLAY, (i,)) for i in range(24) if bits & (1 << i))
+                for m in plays[:2]:
+                    cards = [i for i in range(24) if int(m) > 0 and int(m) & (1 << i)]
+                    arms.extend(macro(PLAY, cards[:k]) for k in range(2, min(len(cards), 5)))
+    return list(dict.fromkeys(a for a in arms if allowed(*a, mask, spec, vmap)))
+
+
 def probe(g, arm, world):
     # Independent public-root redeals; no original hidden future read.
     h = g.clone()
