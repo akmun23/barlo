@@ -181,6 +181,21 @@ legacy checkpoints is handled by the exporter). Policy v1 remains frozen to
 the baseline config above. Shipped v1 clients reject format v2 before
 download via the format/min-client-version gates.
 
+**Format v3 / hand reorder (2026-12-26, unreleased):** `format: "barlo-safetensors-v3"`
+has the v1 baseline values except `action_schema: barlo-actions-v2` (C2, 153
+actions / 33 selection verbs, append-only `REORDER_HAND`) and
+`env_schema: barlo-env-v2` (C5, pinned AnteZero commit + hand-reorder patch).
+It requires source provenance (`env_schema`, `env_patch_sha256`) and rejects
+non-matching selection-verb/glob-head shapes. No v3 model is published until a
+compatible client release exists. (The original PR used format v2; v2 is
+reserved here for policy v2/AnteZero-16M, so hand reorder uses v3.)
+
+| `format` | obs | action | env | arch | runtime |
+|---|---|---|---|---|---|
+| `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` |
+| `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/2` | `candle-policy-v2` |
+| `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v2` | `barlo-env-v2` | `policy/1` | `candle-policy-v1` |
+
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
 
@@ -189,6 +204,7 @@ download via the format/min-client-version gates.
 | `0.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
 | `1.1.0` | `barlo-safetensors-v1` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1` | `candle-policy-v1` | `stateless` | `[]` |
 | `1.2.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2` | `barlo-obs-v1` | `barlo-actions-v1` | `barlo-env-v1` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
+| `1.3.0` | `barlo-safetensors-v1`, `barlo-safetensors-v2`, `barlo-safetensors-v3` | `barlo-obs-v1` | `barlo-actions-v1`, `barlo-actions-v2` | `barlo-env-v1`, `barlo-env-v2` | `policy/1`, `policy/2` | `candle-policy-v1`, `candle-policy-v2` | `stateless` | `[]` |
 
 The publish pipeline refuses a model unless `min_client_version` is a released
 client in this table and that client supports the model's format, schemas,
@@ -239,11 +255,11 @@ as a mere "new model" drop.
 | # | Contract | Current version | Primary definition |
 |---|---|---|---|
 | C1 | Observation schema | **v1** — 8,282 floats in 18 groups (+ 44-float selection vector) | upstream commit `4475dadcdebca50653143f1a6d8185f82c69ddc3`, `sim/src/balatro/obs.rs`; `docs/ARCHITECTURE.md` §Observation |
-| C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
+| C2 | Action space | **v1** — 152 discrete ids + autoregressive card picker; **v2** (unreleased) — v1 + `REORDER_HAND` | upstream commit `4475dadc…`, `agent/src/antezero_agent/env.py` + `models/policy.py`; `docs/ARCHITECTURE.md` §Actions |
 | C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head; **v2** — config-driven policy incl. HL-Gauss value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
 | C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields + `contract` block); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{contracts,registry,publishing,signing}.py` |
-| C5 | Simulator version | pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`** | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
-| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` explicit contract for config-driven policy | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
+| C5 | Simulator version | **v1** — pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`**; **v2** (unreleased) — commit + `patches/antezero-env-v2.patch` | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
+| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` policy v2/HL-Gauss; **v3** — `barlo-safetensors-v3` unreleased hand reorder | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
 
 ## C1 — Observation schema (v1)
 
@@ -441,3 +457,4 @@ challenges, which are not simulated.
 | 2026-12-22 | C1–C6 | protocol | Added the non-negotiable model/client compatibility protocol (strict schema/arch gating, fail-closed validation, release ordering, future manifest fields). | Docs-only; no schema/runtime change yet. |
 | 2026-12-22 | C1–C6 | protocol v1 baseline | Froze v1 contract identifiers (`barlo-obs-v1`, `barlo-actions-v1`, `barlo-env-v1`, `policy/1`, `candle-policy-v1`), the manifest/registry `contract` block, legacy v1 normalization and the released-client compatibility table; enforced in exporter, publish gate, registry/CLI/eval and tests. | `barlo` compatibility-enforcement commit; no model contract or weight change. |
 | 2026-12-26 | C3, C6 | policy/2, `barlo-safetensors-v2`, `candle-policy-v2` | Added config-driven policy v2 with HL-Gauss categorical value head (`value_bins`/`value_range`), explicit contract block parsing, and client v1.2.0 support; first published model is community `antezero-16m` from happyPydog (format conversion, attributed). | `barlo-client` v1.2.0; `barlo` exporter/contracts/publisher + signed registry; old v1 clients reject format v2 before download. |
+| 2026-12-26 | C2, C5, C6 | actions v2, env v2, `barlo-safetensors-v3` | Added unreleased hand-reorder contract (append-only `REORDER_HAND`, pinned env patch); assigned format v3 to avoid colliding with published policy-v2 format v2. | `barlo` PR #4 adapted; `barlo-client` PR #1 adapted; no v3 model published. |

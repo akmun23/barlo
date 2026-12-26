@@ -18,6 +18,8 @@ Used by Barlo:
 - `scripts/patches/antezero-training-compute.patch` contains MIT-licensed
   upstream code context and compute-only modifications for a separate training
   checkout of the same pinned revision.
+- `patches/antezero-env-v2.patch` contains MIT-licensed upstream code context
+  and an unreleased hand-reordering extension to the same pinned revision.
 - `src/barlo/play/ids.json` is copied from upstream
   `agent/src/antezero_agent/ids.json` (center/blind ids used to decode
   observations).

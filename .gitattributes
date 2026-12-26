@@ -2,7 +2,7 @@
 *.py text eol=lf
 *.sh text eol=lf
 *.json text eol=lf
-*.patch text eol=lf whitespace=-blank-at-eol
+*.patch text eol=lf whitespace=-blank-at-eol,-space-before-tab
 *.md text eol=lf
 *.yml text eol=lf
 barlo text eol=lf

@@ -23,11 +23,15 @@ import json
 from pathlib import Path
 
 from barlo.models.contracts import (
-    BASELINE_CONTRACT,
+    ENV_SCHEMA_V1,
+    ENV_SCHEMA_V2,
+    FORMAT_CONTRACTS,
     FORMAT_V1,
     FORMAT_V2,
-    POLICY_V2_CONTRACT,
+    FORMAT_V3,
+    HAND_REORDER_PATCH_SHA256,
     ContractError,
+    validate_export_action_schema,
     validate_manifest,
     validate_policy_config,
     validate_safetensors_manifest,
@@ -79,6 +83,7 @@ def export(
     model_id: str | None = None,
     source_name: str | None = None,
     min_client_version: str | None = None,
+    env_schema: str = ENV_SCHEMA_V1,
     provenance: dict[str, str] | None = None,
 ) -> None:
     import torch
@@ -91,14 +96,41 @@ def export(
     raw_config = dict(checkpoint["config"])
     arch_version = _policy_arch_version(raw_config)
     config = _normalize_policy_config(raw_config, arch_version)
+    shapes = {
+        name: list(t.shape)
+        for name, t in state.items()
+        if isinstance(t, torch.Tensor)
+    }
     if min_client_version is None:
-        min_client_version = "0.1.0" if arch_version == 1 else "1.2.0"
-    contract = copy.deepcopy(BASELINE_CONTRACT if arch_version == 1 else POLICY_V2_CONTRACT)
-    format = FORMAT_V1 if arch_version == 1 else FORMAT_V2
+        if arch_version == 2:
+            min_client_version = "1.2.0"
+        elif shapes.get("sel_verb.weight", [None])[0] == 33 or env_schema == ENV_SCHEMA_V2:
+            min_client_version = "1.3.0"
+        else:
+            min_client_version = "0.1.0"
     try:
         validate_policy_config(config, arch_version=arch_version)
+        if arch_version == 2:
+            if env_schema != ENV_SCHEMA_V1:
+                raise ContractError("policy v2 export requires env schema barlo-env-v1")
+            model_format = FORMAT_V2
+            sel_verb = shapes.get("sel_verb.weight", [])
+            d_model = int(config["d_model"])
+            if len(sel_verb) != 2 or sel_verb != [32, d_model]:
+                raise ContractError(
+                    f"policy v2 sel_verb.weight shape {sel_verb} must be [32, {d_model}]"
+                )
+            glob_head = shapes.get("glob_head.weight", [])
+            if glob_head and glob_head != [21, d_model]:
+                raise ContractError(
+                    f"policy v2 glob_head.weight shape {glob_head} must be [21, {d_model}]"
+                )
+        else:
+            model_format = validate_export_action_schema(shapes, env_schema, min_client_version)
     except ContractError as exc:
         raise SystemExit(f"{model_pt}: {exc}") from exc
+    contract = copy.deepcopy(FORMAT_CONTRACTS[model_format])
+    format = model_format
 
     tensors = {}
     for name, tensor in state.items():
@@ -139,6 +171,9 @@ def export(
             for name, t in tensors.items()
         },
     }
+    if model_format == FORMAT_V3:
+        manifest["source"]["env_schema"] = env_schema
+        manifest["source"]["env_patch_sha256"] = HAND_REORDER_PATCH_SHA256
     if model_id:
         manifest["model_id"] = model_id
     if provenance:
@@ -165,6 +200,12 @@ def main() -> None:
         default=None,
         help="minimum released barlo-client version supporting this contract (CONTRACTS.md)",
     )
+    ap.add_argument(
+        "--env-schema",
+        choices=(ENV_SCHEMA_V1, ENV_SCHEMA_V2),
+        default=ENV_SCHEMA_V1,
+        help="training environment contract; explicitly attest v2 for hand-reorder exports",
+    )
     ap.add_argument("--author", default="", help="original model author (stored in model.json provenance)")
     ap.add_argument("--author-url", default="", help="URL for the author's work/model page")
     ap.add_argument("--source-url", default="", help="original source URL for the checkpoint")
@@ -185,6 +226,7 @@ def main() -> None:
         args.model_id,
         args.source_name,
         args.min_client_version,
+        env_schema=args.env_schema,
         provenance=provenance,
     )
 
