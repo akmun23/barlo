@@ -265,7 +265,9 @@ def test_leaf_sale_requires_debuff_release():
     assert pair(*args) == {("bl_final_leaf", "bl_final_leaf")}
 
 
-def test_native_event_route_is_gated_and_concealed_is_explicit_shortage():
+def test_native_event_route_is_gated_and_concealed_is_explicit_shortage(monkeypatch):
+    import harvest_coverage
+    monkeypatch.setattr(harvest_coverage, "V3_ACTOR_QUALIFICATION", None)
     with pytest.raises(ValueError, match="not qualified"):
         m.checked_native_events(None, 0, (), {})
     o = state()

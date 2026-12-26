@@ -320,7 +320,7 @@ def test_successor_journal_exact_panels_and_reader_weight_specification():
     with pytest.raises(ValueError,match="ordered tasks"):
         j.reconstruct_report(db,plan,identity)
     db.close()
-    with pytest.raises(ValueError,match="successor ordered-width"):
+    with pytest.raises(ValueError,match="prelabel receipt not yet qualified"):
         j.load_verified_reader(None,"synthetic.plan.json","synthetic.json","synthetic.sqlite3",device="cpu")
 
 
@@ -352,7 +352,8 @@ def test_successor_cli_fails_before_reads_and_legacy_refuses_v3(monkeypatch, tmp
     import mechanic_terminal_teacher as teacher
 
     args = SimpleNamespace(successor_plan=tmp_path / 'not-read.plan.json',successor_bootstrap_policy=None,run=False)
-    with pytest.raises(ValueError, match='not qualified'):
+    monkeypatch.setattr(harvest, 'V3_ACTOR_QUALIFICATION', ("0" * 64, "0" * 64))  # another engine build was qualified
+    with pytest.raises(ValueError, match='receipt differs'):
         teacher.successor_cli(args)
     monkeypatch.setattr(harvest, 'require_v3_actor_contract', lambda: None)
     with pytest.raises(ValueError, match='aggregate mechanic prelabel'):
@@ -410,10 +411,14 @@ def test_structural_event_join_exact_pairs_and_gate_only():
                    replace(event,comparisons=(replace(observed,first=(arms[0][0],(0,))),))):
         with pytest.raises(ValueError):
             _join_verified(root,arms,structural,broken)
-    with pytest.raises(ValueError,match='not qualified'):
-        _collect_verified_mechanics(None,None,None,None)
-    with pytest.raises(ValueError,match="not qualified"):
-        prepare_successor_mechanics(None,None,None,None,device="cpu")
+    # On an engine that has not passed its checks neither step starts.
+    with pytest.MonkeyPatch.context() as patch:
+        import harvest_coverage
+        patch.setattr(harvest_coverage, 'V3_ACTOR_QUALIFICATION', None)
+        with pytest.raises(ValueError,match='not qualified'):
+            _collect_verified_mechanics(None,None,None,None)
+        with pytest.raises(ValueError,match="not qualified"):
+            prepare_successor_mechanics(None,None,None,None,device="cpu")
 
 
 def test_exact_distinct_no_target_mechanic_edges_count_one_source_group():

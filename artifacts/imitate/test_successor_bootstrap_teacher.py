@@ -204,13 +204,15 @@ def test_bootstrap_identity_reject_checkpoint_or_tampered_config():
             b.validate_identity(n,b.DEFAULT,wrong)
 
 
-def test_bootstrap_production_gates_before_replay_and_grade():
+def test_bootstrap_production_gates_before_replay_and_grade(monkeypatch):
+    import harvest_coverage
+    monkeypatch.setattr(harvest_coverage, "V3_ACTOR_QUALIFICATION", None)
     from own_terminal_teacher import BootstrapNative, SuccessorNative, SuccessorReplayNative
 
     assert issubclass(BootstrapNative,SuccessorReplayNative) and not issubclass(BootstrapNative,SuccessorNative)
     with pytest.raises(ValueError,match='not qualified'):
         BootstrapNative([],1,receipt={},policy_receipt={},episodes=[],config=b.DEFAULT)
-    # Production native/actor gate is intentionally closed; even a call
+    # On an engine that has not passed its checks, even a call
     # without any allocated native/checkpoint must fail before touching it.
     native=BootstrapNative.__new__(BootstrapNative)
     assert not hasattr(native,'model_path')

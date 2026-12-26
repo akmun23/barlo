@@ -779,6 +779,7 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
     with pytest.raises(ValueError, match="qualified native"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
     monkeypatch.setattr(harvest, "V3_HARVEST_NATIVE", "native")
+    monkeypatch.setattr(harvest, "V3_ACTOR_QUALIFICATION", None)
     with pytest.raises(ValueError, match="overflow contract"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
     monkeypatch.setattr(harvest, "require_v3_actor_contract", lambda: None)

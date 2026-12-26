@@ -103,9 +103,9 @@ def require_coverage_v3(native, base, games):
     require_v3_actor_contract()
 
 
-# Independently verified exact native binary and actor receipt digest;
-# remains None until the combined actual native/actor canary qualifies.
-V3_ACTOR_QUALIFICATION=None
+# Exact engine binary and actor receipt that passed all four checks of
+# successor_native_canary.py; any other build stays refused until it does too.
+V3_ACTOR_QUALIFICATION=("8ed608f5836dbc42426038014baa62994e77700686e56cfc119d797e7056a5cb","30ac925e357b1f4708624ea5831a0fcb74841bf6e134366acad358099e4a30cd")
 
 
 def require_v3_actor_contract():

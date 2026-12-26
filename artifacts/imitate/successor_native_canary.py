@@ -399,7 +399,7 @@ def continuation_canary(expected_sha):
         stages=[8598,8599]
         plan=dict(coverage_version=3,continuation='exact-successor-actor',ranker_sha=None,
                   roots=[dict(root=root,actions=[a,z])],stages=stages,source_role='diagnostic-only')
-        identity=dict(schema='diagnostic-only-no-reuse',purpose='no-update-interface-proof',native=expected_sha,role='diagnostic-only',
+        identity=dict(schema=j.SCHEMA,purpose='no-update-interface-proof',native=expected_sha,role='diagnostic-only',
                       plan_sha=j.digest(plan),roots_sha=j.digest([root]),stages=stages,model=frozen,ranker=None,
                       actor_receipt_sha=j.digest(receipt),writer_sha=j.writer_source_digest(),source_sha=script_sha,
                       precision='cpu-fp32',slots=r.n,discovery=8,confirmation=24,
