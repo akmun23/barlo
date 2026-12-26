@@ -31,6 +31,7 @@ from successor_mechanic_candidates import VMAP, CandidateTargetShortage, success
 NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
 WORLD_BASE = 95_000_000_000
+REJOIN_WORLDS = 2
 
 
 def numpy_moves(result):
@@ -139,6 +140,9 @@ class Labeller(SuccessorNative):
                 out[i] = str(e)
                 continue
             others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]))
+            if self.redraw([(i, WORLD_BASE - 1 - w) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
+                out[i] = "hidden cards cannot be redrawn exactly"
+                continue
             if len(others) >= self.n:
                 raise ValueError("more alternatives than lanes")
             same = self.rejoining(model, dev, i, [own, *others]) if others else set()
@@ -146,11 +150,27 @@ class Labeller(SuccessorNative):
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
         return out
 
-    def rejoining(self, model, dev, i, arms, worlds=2, steps=12):
+    def redraw(self, requests, lanes):
+        """Start each lane in a new world; returns the lanes whose hidden cards the engine cannot redraw exactly."""
+        try:
+            self.reset(requests, True, lanes=lanes)
+            return []
+        except ValueError:
+            refused = []
+            for request, lane in zip(requests, lanes, strict=True):
+                try:
+                    self.reset([request], True, lanes=[lane])
+                except ValueError as e:
+                    if not str(e).startswith("public hidden"):
+                        raise
+                    refused.append(lane)
+            return refused
+
+    def rejoining(self, model, dev, i, arms, steps=12):
         """Alternatives that only reorder the model's plan: their line comes back
         to a decision of the model's own line in every world tried."""
         same = set(arms[1:])
-        for w in range(worlds):
+        for w in range(REJOIN_WORLDS):
             live = self.reset([(i, WORLD_BASE - 1 - w)] * len(arms), True)
             self.verify_packet(live, [i] * len(arms))
             seen = [set() for _ in arms]
@@ -191,7 +211,14 @@ class Labeller(SuccessorNative):
             for lane, task in zip(free, queue):
                 fresh[int(lane)] = job[lane] = task
             if fresh:
-                started = self.reset([(i, w) for i, _, w in fresh.values()], True, lanes=list(fresh))
+                refused = self.redraw([(i, w) for i, _, w in fresh.values()], list(fresh))
+                for lane in refused:
+                    results[fresh.pop(lane)] = None
+                if refused and not fresh and not live.any():
+                    continue
+                started = np.zeros(self.n, np.uint8)
+                started[list(fresh)] = 1
+            if fresh:
                 # Same public decision in the new world, down to every model input.
                 self.verify_packet(started, [fresh[k][0] for k in sorted(fresh)])
                 live[started == 1], blinds[started == 1] = 1, 0

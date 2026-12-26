@@ -6,6 +6,7 @@ from pathlib import Path
 
 import antezero_sim
 import experiment_multihorizon as mh
+import numpy as np
 import puzzle_bank as pb
 import pytest
 import successor_actor as exact
@@ -30,6 +31,30 @@ def test_order_covers_every_cell_first_and_drops_nothing():
     out = list(pb.ordered(rows))
     assert len(out) == len(rows) and all(r in out for r in rows)
     assert {c for r in out[:4] for c in r["cells"]} == {c for r in rows for c in r["cells"]}
+
+
+def test_rare_roles_are_aimed_at():
+    vouchers = {c[0] for c in antezero_sim.centers() if c[0].startswith("v_")}
+    pairs = {f"v_{a}": f"v_{b}" for a, b in pb.FIRST.items()}
+    assert len(pairs) == 16 and set(pairs) | set(pairs.values()) == vouchers
+    for role in pb.everything():
+        deck, wish = pb.aim(role, 3)
+        assert deck in pb.DECKS and role.split(":")[1] in wish
+    assert "v_magic_trick" in pb.aim("redeemed:v_illusion", 0)[1] and pb.aim("held in play:c_sigil", 0)[0] == "b_ghost"
+    names = {c[0] for c in antezero_sim.centers()}
+    assert set(pb.SPECTRAL) <= names and {k for k in pb.COPIES if k[:2] != "p_"} <= names
+
+
+def test_secret_hands_are_recognised(monkeypatch):
+    rng, obs = np.random.default_rng(0), np.zeros(4000)
+    hand = lambda *cards: [(k, "c_base", np.array([1, 1, rank, suit, 0, 0, 0, 0])) for k, (rank, suit) in enumerate(cards)]  # noqa: E731
+    monkeypatch.setattr(pb, "shown", lambda *_: held)
+    held = hand((5, 1), (5, 2), (5, 3), (5, 4), (9, 1), (5, 1))
+    assert pb.secret_hand(obs, "c_planet_x", rng) == (pb.PLAY, [0, 1, 2, 3, 5]) and pb.secret_hand(obs, "c_eris", rng) is None
+    held = hand((5, 1), (9, 1), (5, 1), (9, 2), (5, 1), (9, 1))
+    assert pb.secret_hand(obs, "c_ceres", rng) == (pb.PLAY, [0, 2, 4, 1, 5])
+    obs[17] = next(k for k, v in pb.NAME["blind"].items() if v == "bl_final_bell")
+    assert pb.secret_hand(obs, "c_ceres", rng) is None
 
 
 @pytest.mark.skipif(not MODEL.exists(), reason="needs the local model")

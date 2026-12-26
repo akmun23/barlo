@@ -86,6 +86,35 @@ def test_same_plan_in_another_order_is_dropped(setup):
         native.close()
 
 
+def test_a_new_world_hides_nothing_new_and_refusals_are_withheld(setup, monkeypatch):
+    model, receipt, path = setup
+    roots = lb.harvest(model, "cpu", 24, 93_200_000_000, (1, 2))
+    native = lb.Labeller(roots, 8, receipt=receipt, model_path=path, threads=2)
+    try:
+        for i in range(len(roots)):
+            _, _, packet = native.input_rows(native.reset([(i, 0)], False))
+            native.public_computed[i] = tuple(z[0].copy() for z in packet.arrays())
+            assert not native.redraw([(i, 700 + w) for w in range(8)], range(8))
+            # Raises if any model input tells the worlds apart.
+            native.verify_packet(np.ones(8, np.uint8), [i] * 8)
+        own = roots[0]["action"], tuple(roots[0]["picks"])
+        tasks = [(0, own, 1000 + w) for w in range(12)]
+        whole, reset = native.play_out(model, "cpu", tasks), native.reset
+
+        def picky(requests, fresh_world, **more):
+            if fresh_world and any(w % 3 == 0 for _, w in requests):
+                raise ValueError("public hidden sort tie")
+            return reset(requests, fresh_world, **more)
+
+        monkeypatch.setattr(native, "reset", picky)
+        assert native.play_out(model, "cpu", tasks) == {t: None if t[2] % 3 == 0 else whole[t] for t in tasks}
+        monkeypatch.setattr(native, "reset", lambda *a, **k: (_ for _ in ()).throw(ValueError("something else")))
+        with pytest.raises(ValueError, match="something else"):
+            native.redraw(tasks[:1], [0])
+    finally:
+        native.close()
+
+
 def test_compare_leaves_withheld_worlds_out():
     x, y = [[1, 9, 24, 0], None, [0, 3, 6, 0]], [[0, 5, 12, 0], [1, 9, 24, 0], [0, 4, 9, 0]]
     row = lb.compare(x, y)

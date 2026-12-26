@@ -38,7 +38,7 @@ ZONES = {"BUY": "shop", "BUY_USE": "shop", "REDEEM": "vouchers", "OPEN": "booste
 SLOTS = {a: (ZONES[n.rsplit("_", 1)[0]], int(n.rsplit("_", 1)[1])) for a, n in enumerate(lb.NAMES) if n.rsplit("_", 1)[0] in ZONES}
 SELL = {a: int(n.rsplit("_", 1)[1]) for a, n in enumerate(lb.NAMES) if n.startswith("SELL_JOKER_")}
 USE = {a: int(n.rsplit("_", 1)[1]) for a, n in enumerate(lb.NAMES) if n.startswith("USE_CONS_")}
-SKIP, REROLL, LEAVE = (lb.NAMES.index(n) for n in ("SKIP_BLIND", "REROLL", "END_SHOP"))
+PLAY, DISCARD, SKIP, REROLL, LEAVE = (lb.NAMES.index(n) for n in ("PLAY", "DISCARD", "SKIP_BLIND", "REROLL", "END_SHOP"))
 #: Items that only work together; a game goes after all of one line.
 BUILDS = [("j_" + " j_".join(line.split())).split() for line in """baron mime shoot_the_moon raised_fist
 blueprint brainstorm hologram dna certificate
@@ -56,6 +56,53 @@ bull bootstraps to_the_moon rocket golden cloud_9
 castle hit_the_road yorick mail faceless trading burnt merry_andy drunkard
 stone marble erosion glass hiker obelisk
 acrobat dusk selzer hanging_chad loyalty_card mystic_summit burglar""".splitlines()]
+
+
+#: Vouchers that are only sold once the first of the pair is redeemed.
+FIRST = dict(p.split(":") for p in """overstock_plus:overstock_norm liquidation:clearance_sale glow_up:hone reroll_glut:reroll_surplus
+omen_globe:crystal_ball observatory:telescope nacho_tong:grabber recyclomancy:wasteful tarot_tycoon:tarot_merchant
+planet_tycoon:planet_merchant money_tree:seed_money antimatter:blank illusion:magic_trick petroglyph:hieroglyph
+retcon:directors_cut palette:paint_brush""".split())
+#: Planets that are only offered once their hand was played: copies of each card needed of one rank, then of another.
+SECRET = {"c_planet_x": (5, 0, False), "c_ceres": (3, 2, True), "c_eris": (5, 0, True)}
+#: What turns a deck into copies of few cards.
+COPIES = "c_ouija c_sigil c_cryptid c_death c_strength c_hanged_man j_dna j_certificate p_spectral_normal p_spectral_jumbo p_spectral_mega p_arcana_mega".split()
+SPECTRAL = "c_familiar c_grim c_incantation c_talisman c_aura c_wraith c_sigil c_ouija c_ectoplasm c_immolate c_ankh c_deja_vu c_hex c_trance c_medium c_cryptid".split()
+
+
+def aim(role, turn):
+    """(deck, wishes) of a game that tries to bring about one role, such as `held in play:c_sigil`."""
+    where, item = role.split(":")
+    wish, deck = {item, "c_soul"}, DECKS[turn % len(DECKS)]
+    if item[2:] in FIRST:
+        wish.add("v_" + FIRST[item[2:]])
+    if item in SPECTRAL and where.startswith("held"):
+        deck = "b_ghost"  # the only deck whose shop sells them; packs make you use them at once
+        wish |= {"j_sixth_sense", "j_seance"}
+    if item in SECRET:
+        deck = ("b_erratic", "b_checkered", "b_abandoned")[turn % 3]
+        wish |= {*COPIES, "p_celestial_normal", "p_celestial_jumbo", "p_celestial_mega"}
+    return deck, wish
+
+
+def secret_hand(obs, planet, rng):
+    """(action, cards) that plays the hand `planet` needs, or now and then throws away what does not lead there."""
+    if NAME["blind"].get(int(obs[17])) == "bl_final_bell":  # it chooses a card itself
+        return None
+    three, two, flush = SECRET[planet]
+    hand = [(slot, int(r[2]), int(r[3])) for slot, key, r in shown(obs, "hand") if key != "m_stone"]
+    groups = collections.defaultdict(list)
+    for slot, rank, suit in hand:
+        groups[rank, suit if flush else 0].append(slot)
+    for (rank, suit), cards in groups.items():
+        if len(cards) >= three:
+            rest = next((c[:two] for (other, s), c in groups.items() if s == suit and other != rank and len(c) >= two), None) if two else []
+            if rest is not None:
+                return PLAY, cards[:three] + rest
+    if obs[14] > 0 and groups and rng.random() < .5:
+        best = max(groups.values(), key=len)
+        return DISCARD, [slot for slot, *_ in hand if slot not in best][:5]
+    return None
 
 
 def pack_kind(key):
@@ -158,8 +205,11 @@ def pursue(obs, mask, spec, wish, move, rng):
 
 
 @torch.no_grad()
-def collect(model, dev, games, base, write, lanes=128):
-    """Calls `write` with every finished game: its script and all decisions in it. Returns the count of every cell."""
+def collect(model, dev, games, base, write, lanes=128, roles=()):
+    """Calls `write` with every finished game: its script and all decisions in it. Returns the count of every cell.
+
+    With `roles`, every game goes after one of them instead of what is seen least.
+    """
     env = BalatroVecEnv(lanes, threads=6, **exact.exact_options({**mh.options(), "record": True}))
     core, seen = env._core, exact.Buffers(env._core, lanes)
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
@@ -179,10 +229,10 @@ def collect(model, dev, games, base, write, lanes=128):
     while True:
         fresh = np.zeros(lanes, np.uint8)
         for lane, g in zip(np.flatnonzero(live == 0), queue):
-            deck = DECKS[g % len(DECKS)]
+            deck, wanted = aim(roles[g % len(roles)], g // len(roles)) if roles else (DECKS[g % len(DECKS)], None)
             env.set_deck(int(lane), deck, 8)
             few = sorted(every, key=lambda c: (sum(have[f"{c}@{a}"] for a in range(1, 9)), c))[:len(every) // 4]
-            fresh[lane], wish[lane] = 1, wishes(rng, few) if g // len(DECKS) % 2 else None
+            fresh[lane], wish[lane] = 1, wanted or (wishes(rng, few) if g // len(DECKS) % 2 else None)
             game[lane] = dict(seed=base + g, deck=deck, pursued=wish[lane] is not None, script="", decisions=[])
         if fresh.any():
             core.reset_active(np.asarray([g["seed"] if g else 0 for g in game], np.uint64), fresh, *buf)
@@ -213,6 +263,10 @@ def collect(model, dev, games, base, write, lanes=128):
                 move = pursue(b[0][j], b[2][j], b[3][j], wish[i], int(a[j]), rng)
                 if move != a[j]:
                     a[j], p[j] = move, -1
+                planet = next((c for c in SECRET if c in wish[i]), None) if roles else None
+                if planet and PHASE.get(int(b[0][j, :10].argmax())) == "play" and b[4][j][29] >= 5:
+                    if (forced := secret_hand(b[0][j], planet, rng)) and b[2][j][forced[0]] and forced[1]:
+                        a[j], p[j] = forced[0], exact.pad_macro(*forced)
         act, picks = np.full(lanes, -1, np.int32), np.full_like(env._cards, -1)
         act[on], picks[on] = a, p
         info = core.step_active(act, picks, live, *buf)
@@ -260,6 +314,8 @@ def report(have):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--games", type=int, default=600)
+    p.add_argument("--rare", type=Path, nargs="+", help="go after the roles seen at the fewest antes in these banks")
+    p.add_argument("--fewest", type=int, default=2, help="with --rare: roles seen at no more antes than this")
     p.add_argument("--seed-base", type=int, default=94_100_000_000)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
     p.add_argument("--out", type=Path, required=True)
@@ -270,7 +326,14 @@ def main():
     probe = BalatroVecEnv(1, threads=1, **mh.options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, exact.native_receipt_fields(native), dev)[0].eval()
     probe.close()
-    kept = 0
+    kept, roles = 0, []
+    if args.rare:
+        antes = collections.defaultdict(set)
+        for q in (q for path in args.rare for q in read(path)[1]):
+            for role, ante in (c.split("@") for c in q["cells"]):
+                antes[role].add(ante)
+        roles = sorted(role for role in everything() if len(antes[role]) <= args.fewest)
+        print(f"going after {roles}", flush=True)
 
     with gzip.open(args.out, "wt") as f:
         def write(game):
@@ -279,7 +342,7 @@ def main():
             f.write(json.dumps(game) + "\n")
 
         f.write(json.dumps(dict(native=native, model=sha(args.model), stake=8, seed_base=args.seed_base, games=args.games)) + "\n")
-        have = collect(model, dev, args.games, args.seed_base, write)
+        have = collect(model, dev, args.games, args.seed_base, write, roles=roles)
     print(f"{kept} decisions from {args.games} games, {time.monotonic() - t0:.0f}s", *report(have), sep="\n")
 
 
