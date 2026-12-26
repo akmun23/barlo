@@ -165,7 +165,7 @@ def plan(args, meta):
     return report
 
 
-def prepare(native):
+def prepare(native, pair=(SELECT, SKIP)):
     arms = {}
     for start in range(0, len(native.rows), native.n):
         inds = list(range(start, min(start + native.n, len(native.rows))))
@@ -173,30 +173,33 @@ def prepare(native):
         on, b, comp = native.input_rows(active)
         for k, ok in enumerate(native.verify(on, inds)):
             i = inds[k]
-            if not ok or not b[2][k, [SELECT, SKIP]].all():
+            if not ok or not b[2][k, list(pair)].all():
                 raise RuntimeError(f"saved root {i} no longer verifies")
             base = native.rows[i]["action"]
-            arms[i] = [base, SKIP if base == SELECT else SELECT]
+            if base not in pair:
+                raise RuntimeError(f"saved incumbent {i} is not in the action pair")
+            arms[i] = [base, pair[1] if base == pair[0] else pair[0]]
             native.public_computed[i] = tuple(z[k].copy() for z in comp)
     return arms
 
 
-def label(args, report, device="cuda"):
+def label(args, report, device="cuda", *, pair=(SELECT, SKIP), stem=None, stage_ids=(8280, 8281)):
+    stem = STEM if stem is None else stem
     native = Native(report["roots"], args.slots)
     try:
-        arms = prepare(native)
+        arms = prepare(native, pair)
         model, _ = load_policy(str(MODEL), native.env.groups, "cpu")
         model.eval()
         native.ranker = BlindRanker(str(RANKER))
         dev = torch.device(device)
         if dev.type == "cpu":
             model.eval_fp32 = True
-        stages = (("discovery", 8280, args.discovery), ("confirmation", 8281, args.confirm))
+        stages = (("discovery", stage_ids[0], args.discovery), ("confirmation", stage_ids[1], args.confirm))
         all_results = {}
         for name, stage, n in stages:
             tasks = [(i, a, w) for i, cs in arms.items() for w in worlds(i, stage, n) for a in cs]
             all_results[name] = run_batched(
-                STEM + "-" + name, native, model, dev, tasks, "grade", MODEL, RANKER, version=1
+                stem + "-" + name, native, model, dev, tasks, "grade", MODEL, RANKER, version=1
             )
         records = []
         gains = harms = incomplete = 0
@@ -224,7 +227,7 @@ def label(args, report, device="cuda"):
             source_run=report["source_run"],
             execution=dev.type,
         )
-        atomic_json(BASE / (STEM + ".json"), out)
+        atomic_json(BASE / (stem + ".json"), out)
         print(json.dumps({k: v for k, v in out.items() if k != "roots"}), flush=True)
     finally:
         native.close()
