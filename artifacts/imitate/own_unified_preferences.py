@@ -246,6 +246,9 @@ class Provenance:
         if (stem in CLEAN_STEMS or parts[1] == "cpu-fp32" or receipt is not None) and receipt != {"version": version}:
             return {}
         slots, discovery, confirm = map(int, parts[2:5])
+        v3 = plan.get("coverage_version") == 3
+        if v3 and (stem not in CLEAN_STEMS or (discovery, confirm) != (8, 24)):
+            return {}
         if slots <= 0 or not (0 < discovery <= 100 and 0 < confirm <= 100) or not parts[6]:
             return {}
 
@@ -288,6 +291,8 @@ class Provenance:
             w = worlds(i, stages[0], discovery)
             vals = [score(d, i, a, w) for a in cs]
             valid = [j for j in range(len(cs)) if all(x is not None for x in vals[j])]
+            if v3 and len(valid) != len(cs):
+                return {}
             if 0 not in valid or len(valid) < 2:
                 continue
             finals[i] = [cs[j] for j in valid]
@@ -303,7 +308,18 @@ class Provenance:
                 confirmation_seeds=w,
             )
         expected = json.loads(encode(list(records.values())))
-        return {r["root_index"]: r for r in expected} if report.get("roots") == expected else {}
+        if report.get("roots") != expected:
+            return {}
+        if v3:
+            from mechanic_terminal_teacher import validate_v3_plan
+
+            manifest = json.loads((BASE / plan["source_manifest"]).read_text())
+            receipt = validate_v3_plan(plan, manifest, report, raise_on_failure=False)
+            if not receipt["complete"] or report.get("coverage_v3_receipt") != receipt:
+                return {}
+        elif "coverage_v3_receipt" in report:
+            return {}
+        return {r["root_index"]: r for r in expected}
 
     def prepared_label(self, stem, report, r, actions, values, seeds):
         if not hasattr(self, "prepared_cache"):

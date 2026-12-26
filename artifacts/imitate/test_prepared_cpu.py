@@ -766,6 +766,9 @@ def test_coverage_v3_native_capture_and_dormant_reservation(monkeypatch):
     with pytest.raises(ValueError, match="qualified native"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
     monkeypatch.setattr(harvest, "V3_HARVEST_NATIVE", "native")
+    with pytest.raises(ValueError, match="overflow contract"):
+        harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
+    monkeypatch.setattr(harvest, "require_v3_actor_contract", lambda: None)
     harvest.require_coverage_v3("native", V3_HARVEST_SEED, V3_HARVEST_GAMES)
     with pytest.raises(ValueError, match="exact reserved cohort"):
         harvest.require_coverage_v3("native", V3_HARVEST_SEED + 1, V3_HARVEST_GAMES)
@@ -890,3 +893,156 @@ def test_successor_material_round_arms_and_action_command_roundtrip():
     assert all(len(p) == 5 for k, p in arms() if k == PLAY)
     scalars[19] = 1
     assert all(k not in sell for k, _ in arms())
+
+
+def test_coverage_v3_end_to_end_native_pack_and_provenance(tmp_path, monkeypatch):
+    import gzip
+    import zlib
+
+    import harvest_coverage as harvest
+    import nebula_loss_shop_teacher as build
+    import numpy as np
+    from antezero_agent.env import ACTIONS, SEL_VERBS
+    from own_terminal_teacher import Native
+
+    # One new controlled native game (no held/source bank, no learned model).
+    # The fixture alone narrows deck/cohort and quota requirements; production
+    # remains blocked until exact successor occupancy + full-order qualification.
+    seed = 85550102  # canonical HSPZBH22, predeclared build partition
+    native = journal.CLEAN_NATIVE
+    monkeypatch.setattr(teacher, "BASE", tmp_path)
+    monkeypatch.setattr(trainer, "BASE", tmp_path)
+    monkeypatch.setattr(teacher, "DECKS", ["b_red"])
+    monkeypatch.setattr(harvest, "V3_HARVEST_NATIVE", native)
+    monkeypatch.setattr(harvest, "V3_HARVEST_SEED", seed)
+    monkeypatch.setattr(harvest, "V3_HARVEST_GAMES", 1)
+    monkeypatch.setattr(harvest, "require_v3_actor_contract", lambda: None)
+    model, ranker = tmp_path / "model", tmp_path / "ranker"
+    model.write_bytes(b"controlled actor fixture")
+    ranker.write_bytes(b"controlled ranker fixture")
+    model_sha, ranker_sha = journal.sha(model), journal.sha(ranker)
+    stem = journal.CLEAN_STEM + "-v3-build"
+    stages = teacher.V3_ROLE_STAGES["build"]
+    monkeypatch.setattr(trainer, "CLEAN_STEMS", (*trainer.CLEAN_STEMS, stem))
+    monkeypatch.setitem(teacher.PREPARED, stem, stages)
+    prefix = f"clean_coverage_{native[:16]}_{seed}"
+    source, dbpath, manifest_path = (tmp_path / f"{prefix}{s}" for s in (".jsonl.gz", ".sqlite3", ".manifest.json"))
+    schema = harvest.coverage_v3_schema()
+    meta = dict(base=seed, games=1, model=model_sha, ranker=ranker_sha, native=native,
+                schema="clean-public-harvest-v3", coverage_version=3, precision="FP32", device="cpu", stake=8,
+                torch_threads=2, native_threads=2, terminal_labels="none; only newly harvested public own roots",
+                source_partition="coverage-v3-role:blake2b64%2;own-preference-v1:blake2b64%20", actor_schema=schema)
+    generation = json.dumps(meta, sort_keys=True)
+
+    class Ranker:
+        opened = False
+
+        def act(self, model, dev, obs, sel, mask, spec, hctx, comp, decks):
+            acts = np.zeros(len(obs), np.int32)
+            picks = np.full((len(obs), 5), -1, np.int32)
+            for i, row in enumerate(mask):
+                options = ("SELECT_BLIND", "PLAY", "SKIP_PACK", "END_SHOP") if self.opened else (
+                    "SELECT_BLIND", "PLAY", "OPEN_0", "OPEN_1", "OPEN_2", "OPEN_3", "SKIP_PACK", "END_SHOP")
+                acts[i] = next(j for j in map(ACTIONS.index, options) if row[j])
+                name = ACTIONS[acts[i]]
+                if name.startswith("OPEN_"):
+                    self.opened = True
+                if name == "PLAY":
+                    if self.opened:
+                        picks[i, 0] = 0
+                    else:
+                        k = max(np.flatnonzero(comp[2][i] > 0), key=lambda k: (comp[3][i, k, 1], comp[3][i, k, 0]))
+                        cards = [j for j in range(24) if int(comp[2][i, k]) & (1 << j)]
+                        picks[i, :len(cards)] = cards
+            return acts, picks
+
+    with sqlite3.connect(dbpath) as db:
+        db.execute("CREATE TABLE clean_generation(metadata TEXT)")
+        db.execute("INSERT INTO clean_generation VALUES (?)", (generation,))
+        db.execute("CREATE TABLE games(run TEXT,deck TEXT,seed INTEGER,payload BLOB,PRIMARY KEY(run,deck,seed))")
+        assert harvest.record_shard([("b_red", seed)], db, generation, torch.nn.Identity(), Ranker(), 1, "cpu") == 1
+        raw = zlib.decompress(db.execute("SELECT payload FROM games").fetchone()[0])
+    with gzip.open(source, "wb") as stream:
+        stream.write(raw + b"\n")
+    ep = json.loads(raw)
+    assert ep["role"] == "build" and ep["source_group"] == "HSPZBH22"
+    manifest = dict(meta=meta, source_path=source.name, source_sha=journal.sha(source), source_groups=1,
+                    deck_games={"b_red": 1}, role_groups={f"b_red|build|{ep['split']}": 1})
+    manifest_path.write_text(journal.encode(manifest))
+    verified = teacher.clean_manifest(manifest_path, model_sha, ranker_sha, native, allow_v3=True)
+    assert list(teacher.clean_episodes(*verified)) == [ep]
+    with pytest.raises(ValueError, match="dedicated role"):
+        teacher.clean_manifest(manifest_path, model_sha, ranker_sha, native)
+    # Use outcome-independent broad source roots, exact native public replay,
+    # actual legal macros, then stub only expensive terminal continuations.
+    r = next(r for r in ep["roots"] if r["family"] == "buffoon_pack")
+    assert teacher.v3_role_root(ep, r)
+    vmap = np.array([SEL_VERBS.index(a) if a in SEL_VERBS else -1 for a in ACTIONS])
+    n = Native([r], 1, threads=1)
+    monkeypatch.setattr(build, "broad_probe", lambda *a: None)
+    try:
+        active = n.reset([(0, 0)], False)
+        on, b, _ = n.input_rows(active)
+        assert n.verify(on, [0]) == [True]
+        assert harvest.coverage_v3_legal(b[2][0], b[3][0]) == r["legal"]
+        audit = {}
+        entries = build.broad_preflight(n, vmap, stages[0], audit)
+        assert len(entries) == 1 and audit[0]["reason"] == "qualified"
+    finally:
+        n.close()
+    entry = entries[0]
+    entry["native_qualified"] = True  # actual actor_check just succeeded
+    assert len(entry["actions"]) == 3 and {ACTIONS[a] for a, _ in entry["actions"]} == {"PICK_0", "PICK_1", "SKIP_PACK"}
+    plan = dict(coverage_version=3, actor_schema=schema, source_role="build", source_manifest=manifest_path.name,
+                source_manifest_sha=journal.sha(manifest_path), source_path=source.name, source_sha=manifest["source_sha"],
+                wheel_sha=native, model_sha=model_sha, ranker_sha=ranker_sha, stages=stages,
+                screening={"qualified": 1}, roots=[entry])
+    path = tmp_path / f"{stem}.plan.json"
+    path.write_text(journal.encode(plan))
+    plan = json.loads(path.read_text())
+    with pytest.raises(ValueError, match="gate incomplete"):
+        teacher.clean_plan_source(plan, model_sha, ranker_sha, native)
+    # Fixture-only subset of real quota contract. No production switch and no
+    # relaxing the independently seeded 8+24 common-world terminal requirement.
+    monkeypatch.setattr(teacher, "v3_requirements", lambda role: [(ep["split"], "phase", "buffoon_pack")])
+    teacher.clean_plan_source(plan, model_sha, ranker_sha, native)
+    arms = [trainer.macro(*a) for a in plan["roots"][0]["actions"]]
+    row = plan["roots"][0]["root"]
+    v = f"prepared-2:cpu-fp32:1:8:24:{journal.sha(path)}:fixture:2:2"
+    labeldb = tmp_path / "labels.sqlite3"
+    monkeypatch.setattr(trainer, "journal_path", lambda _: labeldb)
+    for phase, stage, count in zip(("discovery", "confirm"), stages, (8, 24), strict=True):
+        tasks = teacher.stage_tasks({0: arms}, stage, count)
+        data = {t: [t[1] == arms[1], 9 if t[1] == arms[1] else 2] for t in tasks}
+        signature = journal.encode(dict(tasks=journal.task_hash(tasks, [row]), model=model_sha, ranker=ranker_sha,
+                                        native=native, method="grade", version=v))
+        j = journal.Journal(labeldb, f"{stem}-{phase}", signature)
+        try:
+            j.write(tasks, data)
+        finally:
+            j.close()
+    report = json.loads(journal.encode(dict(prepared_receipt={"version": v}, roots=[dict(root_index=0, root=row,
+        actions=arms, discovery=[[[a == arms[1], 9 if a == arms[1] else 2]] * 8 for a in arms], seeds=teacher.worlds(0, stages[0], 8),
+        confirmation_actions=arms, confirmation=[[[a == arms[1], 9 if a == arms[1] else 2]] * 24 for a in arms], confirmation_seeds=teacher.worlds(0, stages[1], 24))])))
+    report["coverage_v3_receipt"] = teacher.validate_v3_plan(plan, manifest, report)
+    proof = trainer.Provenance(model_sha, native, ranker_sha)
+    def label(rep):
+        rr = rep["roots"][0]
+        return proof.label(stem, rep, rr, *trainer.terminal(stem, rr))
+    try:
+        assert label(report) == f"verified:cpu-fp32:{native}"
+        assert label(dict(report, coverage_v3_receipt={"complete": True})) == "unverified"
+        broken = json.loads(journal.encode(report))
+        broken["roots"][0]["confirmation"][1][0] = None
+        assert label(broken) == "unverified"
+        broken = json.loads(journal.encode(report))
+        broken["roots"][0]["confirmation_seeds"][0] += 1
+        assert label(broken) == "unverified"
+        # A journal row removal also fails, even with the intact report.
+        proof.cache.clear()
+        proof.prepared_cache.clear()
+        with sqlite3.connect(labeldb) as db:
+            db.execute("DELETE FROM results WHERE rowid=(SELECT max(rowid) FROM results)")
+        assert label(report) == "unverified"
+    finally:
+        proof.db.close()

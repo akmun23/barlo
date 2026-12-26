@@ -450,6 +450,7 @@ def check_plan_collisions(path, rows, stages):
 
 
 
+V3_ROLE_STAGES = {"fatal": (8560, 8561), "build": (8570, 8571)}
 V3_PHASES = {
     "build": ("shop", "buffoon_pack", "tarot_pack", "planet_pack", "spectral_pack", "standard_pack"),
     "fatal": ("hand", "blind"),
@@ -528,6 +529,16 @@ def v3_complete_graph(arms, record, discovery_worlds=8, confirm_worlds=24):
     return "complete", dvalid, cvalid
 
 
+def v3_requirements(role):
+    required = {
+        "phase": V3_PHASES[role],
+        "deck": DECKS,
+        "ante": [str(a) for a in range(1, 5 if role == "build" else 9)],
+        "subtype": ("PICK", "SKIP_PACK", "targeted", "death-directed", "ordered") if role == "build" else ("PLAY", "DISCARD", "SELECT", "SKIP", "ordered"),
+    }
+    return [(split, dim, value) for split in ("train", "val", "test") for dim, values in required.items() for value in values]
+
+
 def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
     """Fail closed on omitted gameplay strata, role overlap, or incomplete labels.
 
@@ -582,13 +593,7 @@ def validate_v3_plan(plan, manifest, report=None, *, raise_on_failure=True):
         if not entry.get("native_qualified"):
             raise ValueError("coverage-v3 root lacks exact native actor preflight")
     stage = "confirmation" if report is not None else "native-qualified"
-    required = {
-        "phase": V3_PHASES[role],
-        "deck": DECKS,
-        "ante": [str(a) for a in range(1, 5 if role == "build" else 9)],
-        "subtype": ("PICK", "SKIP_PACK", "targeted", "death-directed", "ordered") if role == "build" else ("PLAY", "DISCARD", "SELECT", "SKIP", "ordered"),
-    }
-    missing = [f"{split}|{dim}|{value}" for split in ("train", "val", "test") for dim, values in required.items() for value in values if not matrix[split, dim, value][stage]]
+    missing = ["|".join(k) for k in v3_requirements(role) if not matrix[k][stage]]
     result = dict(
         stage=stage, roots=len(groups), complete=not missing and (report is None or reasons["complete"] == len(groups)),
         missing=missing, reasons=dict(reasons), matrix={"|".join(k): dict(v) for k, v in sorted(matrix.items())},
@@ -723,6 +728,8 @@ def clean_plan_source(plan, model_hash, ranker_hash, native_hash):
     if v3 != (manifest["meta"].get("coverage_version") == 3):
         raise ValueError("coverage-v3 plan/source mismatch")
     if v3:
+        if tuple(plan.get("stages", ())) != V3_ROLE_STAGES.get(plan.get("source_role")):
+            raise ValueError("coverage-v3 role namespace differs")
         validate_v3_plan(plan, manifest)
     if tuple(plan.get("stages", ())) == PREPARED[CLEAN_OPENING_STEM]:
         from opening_clean_plan import validate_exclusion

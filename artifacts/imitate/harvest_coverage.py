@@ -81,10 +81,18 @@ def coverage_v3_partition(script):
 def require_coverage_v3(native, base, games):
     if V3_HARVEST_NATIVE is None or native != V3_HARVEST_NATIVE or (base, games) != (V3_HARVEST_SEED, V3_HARVEST_GAMES):
         raise ValueError("coverage-v3 requires a qualified native and exact reserved cohort")
+    require_v3_actor_contract()
+
+
+def require_v3_actor_contract():
+    # V19 did not report exact public occupancy or the complete ordered width.
+    # Successor integration must implement both before any new source is admitted.
+    raise ValueError("coverage-v3 successor ordered-width and overflow contract not qualified")
 
 
 def coverage_v3_schema():
-    return hashlib.sha256(json.dumps([ACTIONS, SEL_VERBS, N_HAND], separators=(",", ":")).encode()).hexdigest()
+    limits = getattr(antezero_sim, "balatro_selection_limits", lambda: None)()
+    return hashlib.sha256(json.dumps([ACTIONS, SEL_VERBS, N_HAND, limits], separators=(",", ":")).encode()).hexdigest()
 
 
 def coverage_v3_legal(mask, spec):
