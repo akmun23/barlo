@@ -1,0 +1,82 @@
+--- a/agent/src/antezero_agent/env.py
++++ b/agent/src/antezero_agent/env.py
+@@ -34,6 +34,10 @@
+ COUNT_NAMES = ["hand", "jokers", "consumables", "shop", "vouchers", "boosters", "pack", "deck", "tags", "discard"]
+ N_HAND = 24
+ HS_CTX = 32
++SELECTION_LIMITS = tuple(antezero_sim.balatro_selection_limits())
++if SELECTION_LIMITS != (5, 20, N_HAND):
++    raise ValueError("unexpected full-order native selection contract")
++MAX_PICKS = max(SELECTION_LIMITS)
+ 
+ 
+ def _layout():
+@@ -70,7 +74,7 @@
+     names += ["SKIP_PACK"] + [f"SELL_JOKER_{i}" for i in range(J)] + [f"SELL_CONS_{i}" for i in range(C)]
+     names += [f"USE_CONS_{i}" for i in range(C)] + [f"JOKER_RIGHT_{i}" for i in range(J - 1)]
+     names += [f"JOKER_FRONT_{i}" for i in range(J)] + [f"JOKER_BACK_{i}" for i in range(J)]
+-    names += ["REORDER_JOKERS"] + PLAY_HAND_ACTIONS
++    names += ["REORDER_JOKERS"] + PLAY_HAND_ACTIONS + ["REORDER_HAND"]
+     return names
+ 
+ 
+@@ -81,6 +85,7 @@
+     + [f"PICK_{i}" for i in range(8)]
+     + ["REORDER_JOKERS"]
+     + PLAY_HAND_ACTIONS
++    + ["REORDER_HAND"]
+ )
+ N_SEL_VERBS = len(SEL_VERBS)
+ 
+@@ -200,8 +205,14 @@
+ 
+     def step(self, action):
+         a, cards = action if isinstance(action, tuple) else (action, ())
+-        picks = [int(c) for c in cards if int(c) >= 0]
++        picks = [int(c) for c in cards]
++        count = next((i for i, c in enumerate(picks) if c < 0), len(picks))
++        if any(c != -1 for c in picks[count:]) or len(picks) > MAX_PICKS:
++            raise ValueError("malformed successor selection padding")
++        picks = picks[:count]
+         info = dict(self._core.step_into(int(a), picks, self._buf, self._selbuf, self._mask, self._specs, self._hctx))
++        if info["capacity_overflow"]:
++            raise ValueError("actor capacity overflow: unsupported episode, not loss")
+         info["action_mask"] = self.action_masks()
+         for k in ("illegal", "won", "dead_end"):
+             info[k] = bool(info[k])
+@@ -240,7 +251,7 @@
+         self._masks = np.zeros((self.n, self.n_actions), dtype=np.uint8)
+         self._specs = np.zeros((self.n, len(self.sel_verbs), 3), dtype=np.int32)
+         self._hctx = np.zeros((self.n, HS_CTX), dtype=np.int32)
+-        self._cards = np.full((self.n, 5), -1, dtype=np.int32)
++        self._cards = np.full((self.n, MAX_PICKS), -1, dtype=np.int32)
+         self.next_seed = int(seed_start)
+         self.reset_seeds = np.zeros(self.n, dtype=np.uint64)
+         self._seed_ar = np.arange(self.n, dtype=np.uint64)
+@@ -284,11 +295,15 @@
+         else:
+             self.reset_seeds[:] = reset_seeds
+         c = self._cards if cards is None else np.ascontiguousarray(cards, dtype=np.int32)
++        if c.shape != (self.n, MAX_PICKS):
++            raise ValueError("successor selection requires exact packed width")
+         infos = dict(
+             self._core.step_all(
+                 a, c, self.reset_seeds, self._obs, self._sel, self._masks, self._specs, self._hctx
+             )
+         )
++        if np.any(infos["capacity_overflow"]):
++            raise ValueError("actor capacity overflow: unsupported cohort, not losses")
+         infos = self._infos_now(infos)
+         return (
+             self._obs_dict(),
+--- a/agent/src/antezero_agent/models/policy.py
++++ b/agent/src/antezero_agent/models/policy.py
+@@ -416,6 +416,8 @@
+                    record=False, joker_h=None, greedy=False):
+         """Card picks for the selection actions: a pointer head over the hand cards (joker slots for REORDER_JOKERS);
+         greedy: each pick the most likely."""
++        if "REORDER_HAND" in self.sel_verbs:
++            raise ValueError("full-order successor requires the shared exact macro actor/learner")
+         Bn, dev = hand_h.shape[0], hand_h.device
+         active = (verb >= 0) & (hi >= 0)
+         vh = ro[torch.arange(Bn, device=dev), verb.clamp(min=0)] if ro.dim() == 3 else ro

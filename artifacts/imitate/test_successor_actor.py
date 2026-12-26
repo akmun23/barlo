@@ -1,0 +1,197 @@
+"""Small synthetic CPU tests; no native successor wheel or real model loaded."""
+from types import SimpleNamespace
+
+import computed
+import numpy as np
+import pytest
+import successor_actor as s
+import torch
+from antezero_agent.env import ACTIONS, SEL_VERBS
+from torch import nn
+
+
+def packet(counts, orders=()):
+    n = len(counts)
+    q = np.full((n, s.PROPOSALS, 24), -1, np.int32)
+    f = np.zeros((n, s.PROPOSALS, 6), np.float32)
+    v = np.zeros((n, s.PROPOSALS), bool)
+    sel = np.full((n, s.PROPOSALS), -1, np.int32)
+    masks = np.zeros((n, s.PROPOSALS), np.int32)
+    plays = np.zeros((n, s.PLAYS), np.int32)
+    for row, col, kind, order in orders:
+        q[row, col, :len(order)] = order
+        f[row, col, 0], v[row, col], sel[row, col] = 2., True, kind
+        masks[row, col], plays[row, 0] = 3, 3
+    return s.Packet(np.zeros((n, s.GLOB), np.float32), np.zeros((n, s.ROWS, s.COLS), np.float32),
+                    plays, np.zeros((n, s.PLAYS, 2), np.float32),
+                    np.zeros((n, s.CONTEXT_SIZE), np.float32), q, f, v, sel, masks).validate(counts)
+
+
+def fixture(n):
+    torch.manual_seed(9)
+    actions, sels = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
+    vmap = torch.full((len(actions),), -1, dtype=torch.long)
+    for i, a in enumerate(sels):
+        vmap[actions.index(a)] = i
+    ht, he = s.hs.verb_targets(sels)
+    d = 2
+    m = SimpleNamespace(actions=actions, sel_verbs=sels, sel_vmap=vmap,
+                        sel_ht=torch.tensor(ht), sel_he=torch.tensor(he),
+                        jmove_mask=torch.zeros(len(actions), dtype=torch.bool), jmove_gate=lambda a: torch.zeros(n, 1),
+                        sel_verb_reorder_jokers=20, d=d, sel_verb=nn.Embedding(len(sels), d),
+                        sel_q=nn.Linear(2*d, d), sel_k=nn.Identity(), sel_cond=nn.Identity(),
+                        hand_emb=nn.Embedding(13, d), sel_stop=torch.zeros(d),
+                        _prep_hand_info=lambda _: None, _eval_hand=lambda p, _: torch.full((len(p),), 12, dtype=torch.long),
+                        computed=SimpleNamespace(step=lambda c, r, *args: torch.zeros(len(r), 1, 25),
+                                                 successor_order=s.OrderAdapter()))
+    out = (torch.randn(n, len(actions)), None, torch.randn(n, 24, d), torch.randn(n, d),
+           (torch.zeros(n, 1), torch.zeros(n, 1)), torch.randn(n, 20, d))
+    return m, out
+
+
+def root_inputs(n, action, selector, sizes):
+    mask = torch.zeros(n, s.N_ACTIONS, dtype=torch.bool)
+    mask[:, action] = True
+    spec = torch.full((n, s.N_SELECTORS, 3), -1, dtype=torch.long)
+    for i, (lo, hi, bits) in enumerate(sizes):
+        spec[i, selector] = torch.tensor([lo, hi, bits])
+    ctx = np.zeros((n, 32), np.int32)
+    return mask, spec, ctx
+
+
+def test_width_exact_routes_and_legacy_zero_parity():
+    n = 2
+    m, out = fixture(n)
+    mask, spec, ctx = root_inputs(n, s.JOKER_ACTION, s.JOKER_SELECTOR, [(5, 5, 31)]*n)
+    c = packet([(8, 5)]*n).device("cpu", ctx)
+    row = torch.arange(n)
+    a = torch.full((n,), s.JOKER_ACTION)
+    vi = torch.full((n,), s.JOKER_SELECTOR)
+    args = ([m], [1.], [out], c, row, a, vi, spec[:, 20, 0], spec[:, 20, 1],
+            spec[:, 20, 2], torch.from_numpy(ctx), ctx)
+    old = computed.choose(*args)
+    _, new, _, _ = s.macros(m, out, c, mask, spec, ctx)
+    assert torch.equal(old, new[:, :5]) and (new[:, 5:] == -1).all()
+    # Direct shared picker preserves the old sample RNG order and likelihood.
+    torch.manual_seed(12)
+    old, old_lp = computed.choose(*args, sample=True)
+    torch.manual_seed(12)
+    pk, lp, _ = s.choose(m, out, c, row, a, vi, spec[:, 20, 0], spec[:, 20, 1], spec[:, 20, 2],
+                         ctx, sample=True, max_steps=5)
+    assert torch.equal(pk[:, :5], old) and torch.equal(lp, old_lp)
+    _, _, forced_lp, _ = s.macros(m, out, c, mask, spec, ctx, forced=(a, pk))
+    assert torch.equal(forced_lp, lp)
+
+
+@pytest.mark.parametrize("action,selector,size", [(s.JOKER_ACTION, 20, 7), (s.HAND_ACTION, 32, 24)])
+def test_full_permutation_order_prefix_and_grad(action, selector, size):
+    m, out = fixture(1)
+    mask, spec, ctx = root_inputs(1, action, selector, [(size, size, (1 << size)-1)])
+    counts = [(size, 7)] if selector == 32 else [(8, size)]
+    target = list(reversed(range(size)))
+    c = packet(counts, [(0, 0, selector, target)]).device("cpu", ctx)
+    a, p, lp, _ = s.macros(m, out, c, mask, spec, ctx, sample=True)
+    assert sorted(p[0, :size].tolist()) == list(range(size))
+    _, _, exact_lp, _ = s.macros(m, out, c, mask, spec, ctx, forced=(a, p))
+    assert torch.equal(lp, exact_lp)
+    (-exact_lp.mean()).backward()
+    assert torch.isfinite(m.sel_q.weight.grad).all()
+    m.computed.successor_order.pick.weight.data[0, 0] = 100
+    _, preferred, _, _ = s.macros(m, out, c, mask, spec, ctx)
+    assert preferred[0, :size].tolist() == target
+    # Legal identity and unknown permutation still possible, not forced by table.
+    identity = torch.from_numpy(s.pad_macro(action, range(size))[None]).long()
+    assert torch.isfinite(s.macros(m, out, c, mask, spec, ctx, forced=(a, identity))[2]).all()
+    malformed = identity.clone()
+    malformed[0, 1] = malformed[0, 0]
+    with pytest.raises(ValueError, match="invalid ordered"):
+        s.macros(m, out, c, mask, spec, ctx, forced=(a, malformed))
+
+
+def test_bell_explicit_play_and_death_order():
+    m, out = fixture(1)
+    ctx = np.zeros((1, 32), np.int32)
+    ctx[0, :3] = [1024 | 2, 1024 | 4 | 512, 1024 | 6]
+    ctx[0, 24:30] = [3, 0, 0, 0, 1, 5]
+    c = packet([(3, 2)]).device("cpu", ctx)
+    # Death target pair: the locked card can occur on either side, always included.
+    act = ACTIONS.index("USE_CONS_0")
+    for order in ([0, 1], [1, 0]):
+        legal, spec, _ = root_inputs(1, act, 2, [(2, 2, 7)])
+        pk = torch.from_numpy(s.pad_macro(act, order)[None]).long()
+        assert torch.isfinite(s.macros(m, out, c, legal, spec, ctx, forced=(torch.tensor([act]), pk))[2]).all()
+    pk = torch.from_numpy(s.pad_macro(act, [0, 2])[None]).long()
+    with pytest.raises(ValueError, match="invalid ordered"):
+        s.macros(m, out, c, legal, spec, ctx, forced=(torch.tensor([act]), pk))
+    legal, spec, _ = root_inputs(1, 0, 0, [(1, 3, 7)])
+    for order in ([1], [0, 1], [1, 0]):
+        pk = torch.from_numpy(s.pad_macro(0, order)[None]).long()
+        assert torch.isfinite(s.macros(m, out, c, legal, spec, ctx, forced=(torch.tensor([0]), pk))[2]).all()
+    pk = torch.from_numpy(s.pad_macro(0, [0])[None]).long()
+    with pytest.raises(ValueError, match="invalid ordered"):
+        s.macros(m, out, c, legal, spec, ctx, forced=(torch.tensor([0]), pk))
+
+
+def test_native_contract_and_overflow_not_loss():
+    native = SimpleNamespace(balatro_selection_limits=lambda: s.LIMITS)
+    actions, selectors = [*ACTIONS, "REORDER_HAND"], [*SEL_VERBS, "REORDER_HAND"]
+    sha = "a"*64
+    receipt = dict(version=s.VERSION, native=sha, limits=list(s.LIMITS), actions=actions, selectors=selectors,
+                   picks=24, flags=5, history=s.CONTEXT_SIZE, order_proposals=s.PROPOSALS)
+    s.validate_native(native, actions, selectors, receipt, sha)
+    with pytest.raises(ValueError, match="contract"):
+        s.validate_native(native, actions, selectors, dict(receipt, picks=5), sha)
+    with pytest.raises(ValueError, match="capacity"):
+        packet([(25, 2)])
+    flags = np.array([[0, 0, 1, 0, 1]], np.uint8)
+    with pytest.raises(ValueError, match="overflow"):
+        s.transition_flags(flags, [True])
+    with pytest.raises(ValueError, match="width"):
+        s.unpack_macro(0, np.zeros(5, np.int32))
+    with pytest.raises(ValueError, match="macro"):
+        s.pad_macro(0, range(6))
+    with pytest.raises(ValueError, match="permutation"):
+        packet([(8, 7)], [(0, 0, 20, [0, 2, 1])])
+
+def test_single_combined_packet_and_exact_native_mask_provenance():
+    order = [1, 0] + [-1]*22
+    obs = SimpleNamespace(
+        actor_counts=lambda lanes: [(3, 2)]*len(lanes),
+        computed=lambda active, g, i, p, v: p.__setitem__((slice(None), 0), 3),
+        tag_contexts=lambda lanes: np.zeros((len(lanes), 96), np.float32),
+        public_history_contexts_v1=lambda lanes: np.ones((len(lanes), 44), np.float32),
+        public_joker_memories=lambda lanes: np.zeros((len(lanes), 151), np.float32),
+        public_order_proposals=lambda lanes, masks: [[(20, order, 3, [0.]*6)] for _ in lanes],
+    )
+    b = s.Buffers(obs, 2, history_known=[True, False])
+    p = b.rows(np.ones(2, np.uint8), [1, 0])
+    assert p.order_valid.sum() == 2 and np.all(p.history[:, s.PUBLIC_HISTORY_SIZE-1] == [0, 1])
+    c = p.device("cpu", np.zeros((2,32), np.int32))
+    assert "public_history" in c and "order" in c
+    obs.public_order_proposals = lambda lanes, masks: [[(20, order, 4, [0.]*6)] for _ in lanes]
+    with pytest.raises(ValueError, match="unqualified"):
+        b.rows(np.ones(2, np.uint8), [0, 1])
+
+
+def test_explicit_own_model_head_extension(monkeypatch):
+    import antezero_sim
+    from antezero_agent.models import policy
+
+    groups, _ = antezero_sim.balatro_obs_layout()
+    base = policy.Policy(groups, d=8, layers=1, heads=2)
+    base.computed = computed.Computed(base.d)
+    original = base.state_dict()
+    monkeypatch.setattr(policy, "ACTIONS", [*ACTIONS, "REORDER_HAND"])
+    monkeypatch.setattr(policy, "SEL_VERBS", [*SEL_VERBS, "REORDER_HAND"])
+    new = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), original, migrate=True)
+    state = new.state_dict()
+    for k, v in original.items():
+        assert torch.equal(state[k][:v.shape[0]] if state[k].shape != v.shape else state[k], v)
+    assert not state["computed.history.weight"].count_nonzero()
+    assert not state["computed.successor_order.gate.weight"].count_nonzero()
+    assert not state["computed.successor_order.pick.weight"].count_nonzero()
+    assert not state["glob_head.weight"][-1].count_nonzero()
+    restored = s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), state)
+    assert all(torch.equal(v, restored.state_dict()[k]) for k, v in state.items())
+    with pytest.raises(ValueError, match="shape"):
+        s.initialize_model(policy.Policy(groups, d=8, layers=1, heads=2), original)
