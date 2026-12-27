@@ -489,3 +489,52 @@ def test_recorded_terminal_continuations(recorded_episode):
         assert len(steps) == 64 and all(torch.equal(frozen[k], v) for k, v in model.state_dict().items())
     finally:
         env.close()
+
+
+
+def test_fresh_quota_filters_skip_and_resume_after_stable_shard():
+    roots = [dict(script=f"seed L{i} deck b_red stake 8\n", lineage=f"L{i}", fingerprint=[i, 1]) for i in range(10)]
+    # The first selected root is already skipped: a fresh quota still picks
+    # two new roots in this same original shard, not zero or a shifted shard.
+    done = {lb.attempt_key(roots[0])}
+    first = list(lb.fresh_quota(iter(roots), done, (0, 2), 2, 0))
+    assert [r["lineage"] for r in first] == ["L2", "L4"]
+    resumed = list(lb.fresh_quota(iter(roots), done, (0, 2), 4, 2))
+    assert [r["lineage"] for r in resumed] == ["L6", "L8"]
+    assert list(lb.fresh_quota(iter(roots), done, (0, 2), 4, 4)) == []
+    assert list(lb.fresh_quota(iter(roots), done, (1, 2), 0, 0)) == []
+    assert len(done) == 5
+    assert list(lb.fresh_quota(iter([roots[1], roots[1]]), done, (0, 1), 2, 0)) == [roots[1]]
+
+
+def test_prior_attempts_match_receipt_source_and_world_without_counting_abstain():
+    from short_contract import estimate, strata
+
+    header = {k: "same" for k in lb.ATTEMPT_RECEIPT_FIELDS}
+    header.update(native="native", short=False, confirm=8, rejoin=2, rounds=[1], sources=[dict(path="p", sha="s", header={})],
+                  world=dict(base=100, stride=11, groups=["L0", "L1"], end=122, owner="label-diagnostic:prior"))
+    source = dict(path="p", sha="s", header={}, groups={"3": "L0", "4": "L1"}, selected={"L0", "L1"})
+    ledger = dict(runs={"100": dict(owner="label-diagnostic:prior", seed_range=[100, 122], bank_seeds=[])})
+    lb.check_attempt_header(header, header)
+    with pytest.raises(ValueError):
+        lb.check_attempt_header(dict(header, native="old"), header)
+    with pytest.raises(ValueError):
+        lb.check_attempt_header({k: v for k, v in header.items() if k != "scout_schema"}, header)
+    groups = lb.check_attempt_world(header, ledger, "label-diagnostic:prior")
+    with pytest.raises(ValueError):
+        lb.check_attempt_world(header, ledger, "label-diagnostic:wrong")
+    root = dict(script="seed L0 deck b_red stake 8\n", lineage="L0", seed=3, deck="b_red", source_sha="s", world_group=0,
+                fingerprint=[1, 2], replayed_packet="p", mechanic_audit={}, source_action=0, source_picks=[])
+    a = [[0, 2, 1, 1]] * 8  # approximate: attempted but never qualified
+    b = [[1, 8, 2, 1]] * 8
+    row = dict(root=root, native="native", result={}, race_nomination={}, outcomes=dict(own=a, rival=b),
+               confirmation=dict(first=3, **strata(a, b, 8)), confirmed=dict(terminal=estimate(a, b, "terminal", 8)))
+    attempts, counts = lb.prior_attempts([row], header, {"p": source}, groups)
+    assert attempts == {("L0", (1, 2)): "abstained"} and counts["abstained"] == 1 and not counts["qualified"]
+    assert lb.prior_attempts([dict(row, root=dict(root, source_sha="other"))], header, {"p": source}, groups)[0] == {}
+    with pytest.raises(ValueError):
+        lb.prior_attempts([dict(row, root=dict(root, world_group=1))], header, {"p": source}, groups)
+    with pytest.raises(ValueError):
+        lb.prior_attempts([row, row], header, {"p": source}, groups)
+    with pytest.raises(ValueError):
+        lb.prior_attempts([row], dict(header, sources=[dict(path="p", sha="s", header={"wrong": 1})]), {"p": source}, groups)

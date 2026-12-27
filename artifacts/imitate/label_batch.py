@@ -34,6 +34,7 @@ from short_contract import (
     SCOUT_SCHEMA,
     SOURCE_SCHEMA,
     cash_differences,
+    check_source,
     estimate,
     milestone,
     scout_keep,
@@ -690,6 +691,95 @@ def saved(path):
         yield from (json.loads(row) for row in f if row.endswith("\n"))
 
 
+ATTEMPT_RECEIPT_FIELDS = (
+    "native", "actor_receipt", "model", "stake", "candidate_model", "continuation_model", "short", "short_schema",
+    "horizon", "confirmation_schema", "proposal_schema", "mechanic_schema", "scout_schema", "source_schema", "source_qualification",
+)
+
+
+def attempt_key(root):
+    """The same public root is identified by its canonical source lineage and fingerprint."""
+    lineage = root["script"].split()[1]
+    if lineage != root["lineage"]:
+        raise ValueError("attempt lineage does not match script")
+    return lineage, tuple(root["fingerprint"])
+
+
+def check_attempt_header(previous, current):
+    """Only a same actor/native/objective/selection contract may suppress roots."""
+    if any(k not in previous or previous[k] != current[k] for k in ATTEMPT_RECEIPT_FIELDS):
+        raise ValueError("skip labels use a different model/native/objective/schema receipt")
+
+
+def check_attempt_world(head, ledger, owner):
+    """Prior diagnostic worlds must have a real, independent reservation."""
+    bank = head["world"]
+    base, stride, groups = bank["base"], bank["stride"], bank["groups"]
+    expected = head["rejoin"] + sum(head["rounds"]) + head["confirm"]
+    end = world_seed(base, stride, len(groups), 0)
+    reserved = ledger["runs"].get(str(base))
+    if (stride != expected or head["confirm"] < 8 or head["rejoin"] != REJOIN_WORLDS
+            or not head["rounds"] or any(r <= 0 for r in head["rounds"]) or bank["end"] != end or bank["owner"] != owner
+            or groups != sorted(set(groups)) or reserved is None or reserved["owner"] != owner
+            or reserved["seed_range"] != [base, end] or reserved["bank_seeds"]):
+        raise ValueError("skip labels have no matching diagnostic world reservation")
+    return {lineage: i for i, lineage in enumerate(groups)}
+
+
+def prior_attempts(rows, previous, current_sources, group_index):
+    """Return attempts, not training coverage; ignore roots outside current source receipts."""
+    by_sha = {source["sha"]: source for source in current_sources.values()}
+    declared = {source["sha"]: source for source in previous["sources"]}
+    attempts, stats = {}, collections.Counter()
+    for row in rows:
+        root = row["root"]
+        source = by_sha.get(root["source_sha"])
+        if source is None:
+            stats["ignored_other_source"] += 1
+            continue
+        expected = {k: source[k] for k in ("path", "sha", "header")}
+        if (declared.get(root["source_sha"]) != expected or row.get("native") != previous["native"]
+                or check_source(root, source, source["groups"]) != {k: root[k] for k in ("source_sha", "lineage")}
+                or root["lineage"] not in source["selected"] or group_index.get(root["lineage"]) != root["world_group"]
+                or not root.get("replayed_packet") or "mechanic_audit" not in root
+                or "source_action" not in root or "source_picks" not in root):
+            raise ValueError("skip root does not match its current source receipt")
+        key = attempt_key(root)
+        status = "skipped"
+        if "result" in row:
+            if "race_nomination" not in row:
+                raise ValueError("skip labels lack paired nomination receipt")
+            own, rival = row["outcomes"]["own"], row["outcomes"]["rival"]
+            n = previous["confirm"]
+            if row["confirmation"] != dict(first=previous["rejoin"] + sum(previous["rounds"]), **strata(own, rival, n)):
+                raise ValueError("skip paired confirmation receipt differs")
+            objectives = ("survival", "capacity") if previous["short"] else ("terminal",)
+            qualified = {objective: estimate(own, rival, objective, n) for objective in objectives}
+            if row["confirmed"] != qualified:
+                raise ValueError("skip confirmation estimate differs")
+            status = "qualified" if any(v["direction"] != "abstain" for v in qualified.values()) else "abstained"
+        elif not isinstance(row.get("skipped"), str):
+            raise ValueError("prior attempt has neither a result nor a skipped disposition")
+        if key in attempts:
+            raise ValueError("duplicate root in prior label file")
+        attempts[key] = status
+        stats[status] += 1
+    return attempts, stats
+
+
+def fresh_quota(roots, done, part, total, existing):
+    """Shard the unchanged source order, dedup/skip, THEN take remaining quota."""
+    def fresh():
+        for root in itertools.islice(roots, part[0], None, part[1]):
+            key = attempt_key(root)
+            if key not in done:
+                done.add(key)
+                yield root
+
+    remaining = None if total is None else max(0, total - existing)
+    return itertools.islice(fresh(), remaining)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--bank", type=Path, nargs="+", required=True, help="label puzzle banks together, least covered items first")
@@ -710,12 +800,17 @@ def main():
     p.add_argument("--skip", type=Path, nargs="+", default=[], help="files of lines whose decisions need no labelling again")
     p.add_argument("--out", type=Path, required=True, help="a file of lines; labelling goes on where it ended")
     args = p.parse_args()
+    if args.roots is not None and args.roots < 0 or not 0 <= args.part[0] < args.part[1]:
+        p.error("roots must be nonnegative and part must be a valid K/N shard")
     if any(x <= 0 for x in args.rounds):
         p.error("confirmed labels require reserved source banks and positive screening rounds")
     if args.horizon:
         p.error("approximate model-value horizon is not a confirmed objective")
     if args.confirm < 8:
         p.error("confirmation bank must contain at least eight independent worlds")
+    if args.roots == 0:
+        print("zero root quota; no labels or worlds allocated", flush=True)
+        return
     torch.set_num_threads(min(2, args.threads))
     dev, t0 = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu", time.monotonic()
     native_sha = exact.native_binary_sha(antezero_sim)
@@ -754,42 +849,60 @@ def main():
             check = json.loads(next(f))
         if check != head:
             raise ValueError("output source or diagnostic receipt differs")
-    if previous_run is None:
-        reserve(args.world_base, end, {}, owner)
-    elif previous_run["owner"] != owner or previous_run["seed_range"] != [args.world_base, end] or previous_run["bank_seeds"]:
-        raise ValueError("diagnostic redraw range belongs to another run")
-    def known(q):
-        return q["script"].split()[1], tuple(q["fingerprint"])
-
-    done, confirmed = {known(row["root"]) for path in args.skip for row in saved(path)}, collections.Counter()
+    # Prior attempts are accepted only from matching contracts and currently
+    # qualified source archives; incomplete/unsupported attempts are not lessons.
+    done, stats, confirmed = set(), collections.Counter(), collections.Counter()
+    for path in args.skip:
+        if path.resolve() == args.out.resolve():
+            continue  # current output handled as immutable resume below
+        with path.open() as f:
+            prior = json.loads(next(f))
+        check_attempt_header(prior, head)
+        prior_groups = check_attempt_world(prior, ledger, "label-diagnostic:" + portable_path(path))
+        attempts, report = prior_attempts(saved(path), prior, sources, prior_groups)
+        stats.update(report)
+        done.update(attempts)
+    existing_keys = set()
     count = judged = 0
 
     def record(r):
         nonlocal count, judged
         count += 1
-        done.add(known(r["root"]))
+        key = attempt_key(r["root"])
+        if key in existing_keys:
+            raise ValueError("duplicate root in output")
+        existing_keys.add(key)
+        done.add(key)
         if "result" in r:
             judged += 1
             confirmed.update(f"{name}:{v['direction']}" for name, v in r["confirmed"].items())
 
-    if args.out.exists() and b"\n" in (text := args.out.read_bytes()):
-        previous = json.loads(text[: text.index(b"\n")])
+    truncate_to = None
+    if args.out.exists() and b"\n" in (output_text := args.out.read_bytes()):
+        previous = json.loads(output_text[: output_text.index(b"\n")])
         if previous != head:
             raise ValueError("the output file was started with another model or settings")
+        resume_groups = check_attempt_world(head, ledger, owner)
+        resumed, _ = prior_attempts(saved(args.out), head, sources, resume_groups)
+        if sum(1 for _ in saved(args.out)) != len(resumed):
+            raise ValueError("output contains roots outside its declared source receipt")
         for row in saved(args.out):
             record(row)
+        truncate_to = output_text.rindex(b"\n") + 1
+    if args.roots is not None and count >= args.roots:
+        print(f"{count} existing decisions satisfy total quota {args.roots}; no new labels", flush=True)
+        return
+    if previous_run is None:
+        reserve(args.world_base, end, {}, owner)
+    elif previous_run["owner"] != owner or previous_run["seed_range"] != [args.world_base, end] or previous_run["bank_seeds"]:
+        raise ValueError("diagnostic redraw range belongs to another run")
+    if truncate_to is not None:
         with args.out.open("r+b") as f:
-            f.truncate(text.rindex(b"\n") + 1)
+            f.truncate(truncate_to)
     elif args.out.exists():
         args.out.unlink()
-
-    def fresh(roots):
-        for q in roots:
-            if known(q) not in done:
-                done.add(known(q))
-                yield q
-
-    todo = fresh(itertools.islice(roots, args.part[0], args.roots and args.roots * args.part[1], args.part[1]))
+    print(f"prior attempts: {len(done)} unique incl. {count} resumed; skip dispositions={dict(stats)}", flush=True)
+    todo = fresh_quota(roots, done, args.part, args.roots, count)
     with args.out.open("a") as f:
         if not f.tell():
             f.write(json.dumps(head) + "\n")
