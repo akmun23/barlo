@@ -46,3 +46,17 @@ def test_ordered_supervision_resume_receipt_is_objective_and_corpus_bound():
     assert supervision_receipt(games, {"native": "receipt-native"}, "start-sha", False, .2) != receipt
     assert supervision_receipt(games, {"native": "other-native"}, "start-sha", False, .1) != receipt
     assert supervision_receipt(games, {"native": "receipt-native"}, "other-start", False, .1) != receipt
+
+
+def test_behavior_counts_only_physical_identity_order_macros():
+    from antezero_agent.env import ACTIONS
+    from compare_games import behavior
+
+    joker, hand = (ACTIONS.index(x) for x in ("REORDER_JOKERS", "REORDER_HAND"))
+    moves = np.array([[joker, 0, 1, -1], [joker, 1, 0, -1], [0, 0, 1, -1],
+                      [hand, 0, 1, 2], [hand, 1, 0, 2], [joker, -1, -1, -1]])
+    identity, order = behavior(moves, [3, 3])
+    np.testing.assert_array_equal(identity, [1, 1])
+    np.testing.assert_array_equal(order, [2, 3])
+    with pytest.raises(ValueError, match="lengths"):
+        behavior(moves, [5])
