@@ -52,6 +52,14 @@ impl Limit {
 		Limit { limit: l, real: l }
 	}
 
+	/// Direct non-hand slot changes preserve raw arithmetic and mirror the
+	/// displayed limit into dump metadata, unlike a clamped hand-size change.
+	#[inline]
+	pub(crate) fn change_slots(&mut self, delta: f64) {
+		self.limit += delta;
+		self.real = self.limit;
+	}
+
 	/// `CardArea:change_size(delta)` (the deferred part).
 	#[inline]
 	pub fn change(&mut self, delta: f64) {

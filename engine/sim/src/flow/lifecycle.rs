@@ -242,7 +242,7 @@ pub(crate) fn set_edition(
 	c.core_mut().edition = e;
 	pricing.set_cost(c, area);
 	if e == Some(Edition::Negative) && !had && c.core().added_to_deck {
-		negative_limit(limits, c.is_consumable()).limit += 1.0;
+		negative_limit(limits, c.is_consumable()).change_slots(1.0);
 	}
 }
 
@@ -423,7 +423,7 @@ fn joker_effects(
 /// The Negative card's slot coming or going, and the debuffs to refresh.
 fn slot_effects(limits: &mut Limits, events: &mut EventQueue, change: DeckChange) {
 	if change.negative_slot {
-		negative_limit(limits, change.consumable).limit += change.direction.sign();
+		negative_limit(limits, change.consumable).change_slots(change.direction.sign());
 	}
 	events.push(Event::RefreshDebuffs);
 }
@@ -441,7 +441,7 @@ pub(super) fn destroy_card(g: &mut Game, mut c: impl CardLike) {
 	if let Some(card) = c.as_card()
 		&& card.queue_negative_removal
 	{
-		negative_limit(&mut g.areas.limits, card.kind.is_consumable()).limit -= 1.0;
+		negative_limit(&mut g.areas.limits, card.kind.is_consumable()).change_slots(-1.0);
 	}
 	unmark_used(&g.areas, &mut g.history, &c);
 }

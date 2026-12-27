@@ -507,7 +507,7 @@ pub(crate) fn run_event(g: &mut Game, e: ShopEvent) {
 			Rate::PlayingCard => g.shop.playing_card_rate = v,
 		},
 		E::InterestCap(v) => g.run.interest_cap = v,
-		E::ConsumableSlot => g.areas.limits.consumables.limit += 1.0,
+		E::ConsumableSlot => g.areas.limits.consumables.change_slots(1.0),
 		E::Discount(d) => {
 			g.shop.discount_percent = d;
 			flow::set_cost_all(&mut g.areas, g.shop.discount_percent);
@@ -516,7 +516,7 @@ pub(crate) fn run_event(g: &mut Game, e: ShopEvent) {
 			g.shop.base_reroll_cost -= d;
 			g.shop.reroll_cost = (g.shop.reroll_cost - d).max(0.0);
 		}
-		E::JokerSlot => g.areas.limits.jokers.limit += 1.0,
+		E::JokerSlot => g.areas.limits.jokers.change_slots(1.0),
 	}
 }
 

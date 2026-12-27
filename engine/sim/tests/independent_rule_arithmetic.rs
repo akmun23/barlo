@@ -117,3 +117,32 @@ fn skipping_a_blind_does_not_spend_a_perishable_round() {
     assert_eq!(g.areas.jokers[0].ability.sticker, Some(Sticker::Perishable { tally: 5.0 }));
     assert!(!g.areas.jokers[0].core.debuff);
 }
+
+
+#[test]
+fn nonhand_slot_metadata_tracks_vouchers_and_negative_ownership() {
+    use sim::data::{Edition, Planet, Voucher};
+    use sim::inject::Consumable;
+    fn expect(g: &Game, joker: f64, consumable: f64) {
+        let limits = &g.areas.limits;
+        assert_eq!((limits.jokers.limit, limits.jokers.real), (joker, joker));
+        assert_eq!((limits.consumables.limit, limits.consumables.real), (consumable, consumable));
+        let restored = Game::from_dump(&g.to_dump()).expect("roundtrip slot metadata");
+        assert_eq!(restored.areas.limits, *limits);
+    }
+    let mut g = Game::new_run("SLOTS", Back::Red, Stake::Gold);
+    expect(&g, 5.0, 2.0);
+    g.inject(Inject::Voucher(Voucher::CrystalBall));
+    expect(&g, 5.0, 3.0);
+    g.inject(Inject::Voucher(Voucher::Antimatter));
+    expect(&g, 6.0, 3.0);
+    g.inject(Inject::Joker { joker: Joker::Joker, edition: Some(Edition::Negative), eternal: false });
+    expect(&g, 7.0, 3.0);
+    g.inject(Inject::Consumable { card: Consumable::Planet(Planet::Pluto), edition: Some(Edition::Negative) });
+    expect(&g, 7.0, 4.0);
+    g.step(Action::SelectBlind).expect("first blind");
+    g.step(Action::SellJoker(0)).expect("remove negative joker");
+    expect(&g, 6.0, 4.0);
+    g.step(Action::SellConsumable(0)).expect("remove negative consumable");
+    expect(&g, 6.0, 3.0);
+}
