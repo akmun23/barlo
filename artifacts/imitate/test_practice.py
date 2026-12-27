@@ -60,3 +60,28 @@ def test_behavior_counts_only_physical_identity_order_macros():
     np.testing.assert_array_equal(order, [2, 3])
     with pytest.raises(ValueError, match="lengths"):
         behavior(moves, [5])
+
+
+def test_training_policy_validation_rejects_inactive_and_corrupt_picks():
+    import successor_actor as exact
+    from train_games import DISCARD, SELECTOR_MAP, validate_policy_targets
+
+    action = exact.CANONICAL_ACTIONS.index("END_SHOP")
+    play = exact.CANONICAL_ACTIONS.index("PLAY")
+    a = np.array([action, play, DISCARD])
+    spec = np.zeros((3, exact.N_SELECTORS, 3), np.int32)
+    spec[:, :, 1] = -1
+    spec[2, SELECTOR_MAP[DISCARD]] = [0, 5, 255]
+    mask = np.zeros((3, exact.N_ACTIONS), bool)
+    mask[np.arange(3), a] = True
+    picks = np.full((3, exact.WIDTH), -1, np.int32)
+    picks[2, :2] = [3, 1]
+    discard = np.array([False, False, True])
+    validate_policy_targets(mask, spec, a, picks, discard)
+    for i, j, v in ((0, 0, 1), (1, 0, 2), (2, 2, -2), (2, 3, 4)):
+        bad = picks.copy()
+        bad[i, j] = v
+        with pytest.raises(ValueError, match="inactive/padded"):
+            validate_policy_targets(mask, spec, a, bad, discard)
+    with pytest.raises(ValueError, match="discard set certificate"):
+        validate_policy_targets(mask, spec, a, picks, np.zeros(3, bool))

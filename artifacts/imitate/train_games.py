@@ -36,6 +36,7 @@ from barlo.eval import research_options
 
 IS_PLAY = np.array([a.startswith("PLAY") for a in ACTIONS])
 DISCARD = ACTIONS.index("DISCARD")
+SELECTOR_MAP = np.array([v for _, v in exact.NATIVE_SELECTOR_MAP], dtype=np.int64)
 HELD_OUT = 20
 SUPERVISION_SCHEMA = "ordered-witness-small-discard-v1"
 
@@ -261,9 +262,28 @@ def ahead(it, size=1):
         yield x
 
 
+def validate_policy_targets(mask, spec, a, pk, discard_sets):
+    """Reject inactive/stale targets at the loss boundary without a GPU sync."""
+    n = len(a)
+    if (a.shape != (n,) or pk.shape != (n, exact.WIDTH) or discard_sets.shape != (n,)
+            or not np.issubdtype(a.dtype, np.integer) or not np.issubdtype(pk.dtype, np.integer)
+            or np.any((a < 0) | (a >= len(SELECTOR_MAP))) or not mask[np.arange(n), a].all()):
+        raise ValueError("invalid recorded training action")
+    vi = SELECTOR_MAP[a]
+    hi = spec[np.arange(n), np.maximum(vi, 0), 1]
+    active = (vi >= 0) & (hi >= 0)
+    if (np.any(pk[~active] != -1) or np.any(pk < -1)
+            or np.any((pk[:, 1:] >= 0) & (pk[:, :-1] < 0))):
+        raise ValueError("invalid inactive/padded training picks")
+    count = (pk >= 0).sum(1)
+    if not np.array_equal(discard_sets, (a == DISCARD) & np.isin(count, (2, 3))):
+        raise ValueError("discard set certificate differs from native action and explicit pick count")
+
+
 def likelihood(model, dev, b):
     """Log-probability of the recorded action and of its cards, the action probabilities and the value output, per row."""
     obs, sel, mask, spec, hctx, *packet, a, pk, discard_sets, _, _ = b
+    validate_policy_targets(mask, spec, a, pk, discard_sets)
     c = exact.Packet(*packet).device(dev, hctx)
 
     def on(z):
@@ -279,8 +299,6 @@ def likelihood(model, dev, b):
         picks = on(pk).long()
         count = (picks >= 0).sum(1)
         small_discard = on(discard_sets).bool()
-        if not torch.equal(small_discard, (act == DISCARD) & ((count == 2) | (count == 3))):
-            raise ValueError("discard set certificate differs from native action and explicit pick count")
         ordered = r[~small_discard[r]]
         if len(ordered):
             lp = exact.choose(model, out, c, ordered, act[ordered], vi[ordered], lo[ordered], hi[ordered],
