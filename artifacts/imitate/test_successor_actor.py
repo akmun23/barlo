@@ -81,6 +81,24 @@ def test_width_exact_routes_fresh_actor():
         assert all(sorted(row[:5].tolist())==list(range(5)) for row in pk)
         assert torch.equal(s.macros(m,out,c,mask,spec,ctx,forced=(a,pk))[2],lp)
 
+def test_cards_of_a_free_set_are_as_likely_in_any_recorded_order():
+    m, out = fixture(2)
+    action, selector = s.CANONICAL_ACTIONS.index("DISCARD"), s.CANONICAL_SELECTORS.index("DISCARD")
+    mask, spec, ctx = root_inputs(2, action, selector, [(1, 5, 255)] * 2)
+    c = packet([(8, 0)] * 2).device("cpu", ctx)
+    order = torch.full((2, s.WIDTH), -1)
+    order[0, :3], order[1, :3] = torch.tensor([6, 1, 4]), torch.tensor([4, 6, 1])
+    r, act, vi = torch.arange(2), torch.full((2,), action), torch.full((2,), selector)
+    for k in range(2):  # both rows show the same cards
+        out[2][k], out[3][k] = out[2][0], out[3][0]
+
+    def likelihood(free):
+        return s.choose(m, out, c, r, act, vi, *spec[r, vi].unbind(1), ctx, forced_order=order, free=np.array(free))[1]
+
+    exact, free = likelihood([False, False]), likelihood([True, True])
+    assert exact[0] != exact[1] and torch.isclose(free[0], free[1])
+
+
 @pytest.mark.parametrize("action,selector,size", [(s.JOKER_ACTION, 20, 7), (s.HAND_ACTION, 32, 24)])
 def test_full_permutation_order_prefix_and_grad(action, selector, size):
     m, out = fixture(1)

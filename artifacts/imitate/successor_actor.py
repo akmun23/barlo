@@ -724,13 +724,13 @@ def action_logp(model, logits, readout, mask):
     return torch.where(model.jmove_mask, top[:, -1:] + sub, top[:, :-1]).masked_fill(~mask, -1e9)
 
 
-def successor_forward(model, x, obs, c, *, encoder_type=None):
+def successor_forward(model, x, obs, c, *, encoder_type=None, amp=False):
     if len(model.actions) != N_ACTIONS or len(model.sel_verbs) != N_SELECTORS:
         raise ValueError("not a successor actor")
     if (not hasattr(model.computed,"history") or not hasattr(model.computed,"successor_order")
             or not isinstance(getattr(model.computed,"ordered_prefix",None),OrderedPrefix)):
         raise ValueError("combined public history/order adapter required")
-    out = forward(model, x, obs, c, amp=False, encoder_type=encoder_type)
+    out = forward(model, x, obs, c, amp=amp, encoder_type=encoder_type)
     adapter = model.computed.successor_order
     delta = torch.zeros_like(out[0])
     delta[:, JOKER_ACTION] = adapter.gate_for(c, JOKER_SELECTOR)
@@ -852,10 +852,12 @@ def public_hand_type(chosen, prep):
     return hand_lut[selected.any(1).long(), m[:, 0], m[:, 1], straight, flush.long()]
 
 
-def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH):
+def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, free=None, sample=False, max_steps=WIDTH):
     """One recurrence for greedy, sampled, forced ordered macros and their LP.
 
     The rules and the looked-up facts of each pick come from the engine; the network only weighs them.
+    Where `free`, the forced cards are a set: the probability is that of the next card being any that is missing from
+    it, and the model takes them in the order it prefers, so nothing is learnt about an order that does not matter.
     """
     dev, n = r.device, len(r)
     if not LIMITS[0] <= max_steps <= WIDTH:
@@ -871,6 +873,8 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
     rows = (verb, spec, np.ascontiguousarray(np.asarray(hctx)[ids[:, 0]], np.int32),
             *(a[r].cpu().numpy() for a in (c["plays"], c["values"], order_picks, order_features, order_valid, order_selector)))
     order = None if forced_order is None else forced_order.cpu().numpy()
+    if free is not None:
+        whole = (order[..., None] == np.arange(WIDTH)).any(1)
 
     play, toss = is_kind(model, act)
     hand, ro, jok = out[2][r].float(), out[3][r].float(), out[5][r].float()
@@ -904,14 +908,25 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         if order is None:
             selection = lp.masked_fill(~on[0], -torch.inf)
             if sample:
-                selection = selection - torch.empty_like(selection).exponential_().log()
+                selection = selection / sample - torch.empty_like(selection).exponential_().log()
             p = selection.argmax(1)
             chosen = p.cpu().numpy()
         else:
             chosen = np.where(order[:, k] >= 0, order[:, k], WIDTH)
-            if (chosen > WIDTH).any() or not allow[np.arange(n), chosen].all():
+            if (chosen > WIDTH).any() or not (allow[np.arange(n), chosen] | (False if free is None else free)).all():
                 raise ValueError("invalid ordered macro or impossible native spec")
             p = torch.from_numpy(chosen).to(dev)
+        if free is not None:
+            left = whole & ~(picks[..., None] == np.arange(WIDTH)).any(1)
+            aim = np.zeros((n, WIDTH + 1), bool)
+            aim[np.arange(n), chosen] = True
+            aim[free] = np.concatenate([left, ~left.any(1, keepdims=True)], 1)[free]
+            if not (aim & allow).any(1).all():
+                raise ValueError("invalid ordered macro or impossible native spec")
+            aimed = lp.masked_fill(~torch.from_numpy(aim & allow).to(dev), -torch.inf)
+            p = aimed.detach().argmax(1)
+            lp = lp.scatter(1, p[:, None], torch.logsumexp(aimed, 1, keepdim=True))
+            chosen = p.cpu().numpy()
         # Nothing is left to weigh for a row that stopped before.
         steps.append((lp, p, torch.from_numpy(~done).to(dev, non_blocking=True)))
         card = ~done & (chosen < WIDTH)
@@ -925,7 +940,8 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
         prefix_state = ordered_prefix.add(prefix_state, token, slot, k)
     if not done.all() and not pointer_facts(max_steps, *rows, picks, done)[0][:, WIDTH].all():
         raise ValueError("invalid ordered macro or impossible native spec")
-    if order is not None and not np.array_equal(order, picks):
+    if order is not None and not np.array_equal(order, picks) and (
+            free is None or not np.array_equal(np.sort(order, 1), np.sort(picks, 1)) or not np.array_equal(order[~free], picks[~free])):
         raise ValueError("invalid ordered macro or impossible native spec")
     lps, ps, going = (torch.stack(v, 1) for v in zip(*steps, strict=True))
     logp = (lps.gather(2, ps[..., None])[..., 0] * going).sum(1)
@@ -943,14 +959,14 @@ def pointer_facts(step, *rows):
 
 
 def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
-    """Shared full action+ordered-pick likelihood for actor/learner/candidates."""
+    """Shared full action+ordered-pick likelihood for actor/learner/candidates. `sample` is True or a temperature."""
     if legal.shape != (len(out[0]), N_ACTIONS) or spec.shape != (len(out[0]), N_SELECTORS, 3):
         raise ValueError("successor actor action/spec width mismatch")
     lp_a = action_logp(model, out[0], out[3].float(), legal)
     if legal.dtype != torch.bool or spec.dtype != torch.long or not legal.any(1).all():
         raise ValueError("no legal successor action")
     if forced is None:
-        act = (lp_a - torch.empty_like(lp_a).exponential_().log()).argmax(1) if sample else lp_a.argmax(1)
+        act = (lp_a / sample - torch.empty_like(lp_a).exponential_().log()).argmax(1) if sample else lp_a.argmax(1)
         pk = None
     else:
         act, pk = forced

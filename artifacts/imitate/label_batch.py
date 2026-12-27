@@ -162,6 +162,8 @@ def spread(own, every, packet, versions, rng):
 class Labeller(SuccessorNative):
     #: Stop every game after the blinds in SHORT: did the move survive those, not win the run.
     short = False
+    #: Stop every game after so many further decisions and take the model's own judgement of how likely it is to be won.
+    horizon = 0
     #: What games are played on with.
     encoder = computed.WithTokens
 
@@ -282,6 +284,11 @@ class Labeller(SuccessorNative):
         moves = np.frombuffer(b"".join(self.moves.pop(key) if isinstance(key, int) else self.moves[key] for key in keys), MOVE_ROW)
         return on, moves["action"].astype(np.int32), moves["picks"].astype(np.int32)
 
+    def worth(self, model, dev, active):
+        """(lanes, how likely the model thinks each game is to be won from here)."""
+        on, inputs, packet = self.input_rows(active, snapshot=False)
+        return on, model.value(exact._actor_from_valid_packet(model, dev, *inputs, packet, encoder_type=self.encoder)[4]).clamp(0, 1).tolist()
+
     @torch.no_grad()
     def play_out(self, model, dev, tasks):
         """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
@@ -289,7 +296,7 @@ class Labeller(SuccessorNative):
         In short puzzles, beating the blinds in SHORT is what counts as won.
         """
         results, queue, job = {}, iter(tasks), [None] * self.n
-        live, blinds = np.zeros(self.n, np.uint8), np.zeros(self.n, int)
+        live, blinds, age = np.zeros(self.n, np.uint8), np.zeros(self.n, int), np.zeros(self.n, int)
         goal = np.full(self.n, np.iinfo(int).max)
         act = np.empty(self.n, np.int32)
         picks = np.empty((self.n, exact.WIDTH), np.int32)
@@ -319,13 +326,24 @@ class Labeller(SuccessorNative):
                     self.verify_packet(started, [i for i, f in zip(roots, full, strict=True) if f])
                     started[lanes] = 1
                 self.root_keys.update(zip(roots, keys, strict=True))
-                live[started == 1], blinds[started == 1] = 1, 0
+                live[started == 1], blinds[started == 1], age[started == 1] = 1, 0, 0
             if not live.any():
                 return results
             act.fill(-1)
             picks.fill(-1)
             going = live.copy()
             going[list(fresh)] = 0
+            due = (going & (age >= self.horizon)).astype(np.uint8) if self.horizon else np.zeros_like(going)
+            while due.any():
+                try:
+                    for lane, v in zip(*self.worth(model, dev, due), strict=True):
+                        results[job[lane]] = [round(v, 4), 0, 0, 0]
+                        live[lane] = going[lane] = 0
+                    break
+                except exact.UnsupportedPublicEvidence as e:
+                    for lane in {i for i, _ in e.details}:
+                        results[job[lane]] = None
+                        live[lane] = going[lane] = due[lane] = 0
             while going.any():
                 try:
                     on, *moves = self.decide(model, dev, going)
@@ -342,6 +360,7 @@ class Labeller(SuccessorNative):
             if not len(on):
                 continue
             info = self.core.step_active(act, picks, live, *self.buf)
+            age[on] += 1
             if info["illegal"][on].any():
                 raise RuntimeError("illegal move while playing out")
             blinds[on] += info["blinds"][on]
@@ -353,7 +372,7 @@ class Labeller(SuccessorNative):
                 if info["truncated"][lane]:
                     results[job[lane]] = None
                 else:
-                    results[job[lane]] = [int(info["won"][lane] or beaten[lane]), int(info["ante"][lane]), int(blinds[lane]),
+                    results[job[lane]] = [int(info["won"][lane] or beaten[lane]), int(info["ante"][lane]), 0 if self.horizon else int(blinds[lane]),
                                           int(info["approximate_rng_order"][lane])]
                 live[lane] = 0
 
@@ -413,7 +432,7 @@ def race(arms, rounds, play):
 def judge(model, dev, roots, args, receipt):
     """One line per decision: every tested move with its outcomes, and the winner's result in fresh worlds."""
     native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=args.threads)
-    native.short, native.encoder = args.short, args.encoder
+    native.short, native.horizon, native.encoder = args.short, args.horizon, args.encoder
 
     def play(tasks):
         """Worlds are numbered per decision; the same number is the same world for every move."""
@@ -478,6 +497,7 @@ def main():
     p.add_argument("--roots", type=int, help="stop after this many decisions instead of going on to the last")
     p.add_argument("--part", type=int, nargs=2, default=(0, 1), metavar=("K", "N"), help="only every N-th decision, from the K-th")
     p.add_argument("--short", action="store_true", help="judge by whether the next blinds are beaten, not the run")
+    p.add_argument("--horizon", type=int, default=0, help="judge by the model's own value of the position after so many decisions")
     p.add_argument("--kinds", nargs="+", choices=PHASES, default=list(PHASES), help="label only these kinds of decisions")
     p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
     p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
@@ -510,7 +530,7 @@ def main():
         roots = in_turns(args.bank, head, args.kinds)
     else:
         roots = (q for q in harvest(model, dev, args.roots or 8, args.seed_base, (1, 8)) if q["kind"] in args.kinds)
-    head |= dict(short=args.short and SHORT, kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
+    head |= dict(short=args.short and SHORT, horizon=args.horizon, kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
     def known(q):
         return q["seed"], tuple(q["fingerprint"])
 

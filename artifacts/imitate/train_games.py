@@ -1,0 +1,284 @@
+"""Learn from whole recorded games: the moves of stronger players, and from every game how likely it is to be won.
+
+RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
+Every 20th game is held out. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
+sets that the policy takes in its own order. The saved model is the running average of the weights. Goes on where it was stopped.
+"""
+
+import argparse
+import contextlib
+import copy
+import gzip
+import json
+import queue
+import threading
+import time
+from pathlib import Path
+
+import antezero_sim
+import numpy as np
+import successor_actor as exact
+import torch
+from antezero_agent.env import ACTIONS, DECKS, IDS, BalatroVecEnv, StartPool
+from label_batch import PHASES
+from selfplay_own import atomic, qualified_receipt
+
+from barlo.eval import research_options
+
+IS_PLAY = np.array([a.startswith("PLAY") for a in ACTIONS])
+DISCARD, USE, PICK = (ACTIONS.index(a) for a in ("DISCARD", "USE_CONS_0", "PICK_0"))
+DEATH = IDS["center"]["c_death"] + 1
+#: Only with one of these does the order of the played cards change what they score: some multiply where others add,
+#: or count the first card alone.
+ORDERED = [IDS["center"][k] + 1 for k in ("j_photograph", "j_hanging_chad", "j_ancient", "j_triboulet", "j_idol", "j_bloodstone")]
+GLASS, POLYCHROME = IDS["center"]["m_glass"] + 1, 3
+HELD_OUT = 20
+
+
+class Games:
+    """Recorded games of any source: how each starts, its moves and whether it was won."""
+
+    def __init__(self, paths):
+        self.start, won, n, self.source, moves, held, good_ = [], [], [], [], [], [], []
+        for path in paths:
+            z = np.load(path)
+            if "good" in z:  # published games start from their script's first line
+                source, part = path.stem.rsplit("_", 1)
+                with gzip.open(f"artifacts/upstream/{source}/games.jsonl.gz", "rt") as f:
+                    heads = [json.loads(x)["script"].split("\n", 1)[0] + "\n" for k, x in enumerate(f) if int(part) <= k < int(part) + len(z["n"])]
+                index, good = z["k"], z["good"]
+            else:
+                source, first = "own", json.loads(str(z["head"]))["first"]
+                heads = [(DECKS[i % len(DECKS)], first + int(i)) for i in z["index"]]
+                index, good = z["index"], np.ones(len(z["index"]), bool)
+            self.start += heads
+            self.source += [source] * len(heads)
+            won.append(z["won"]), n.append(z["n"]), held.append(index % HELD_OUT == 0), good_.append(good)
+            moves.append((z["acts"] if "acts" in z else z["moves"]).astype(np.int16))
+        self.won, self.moves, self.held = np.concatenate(won).astype(np.float32), np.concatenate(moves), np.concatenate(held)
+        self.at = np.concatenate([[0], np.cumsum(np.concatenate(n))])
+        self.source, self.good = np.array(self.source), np.concatenate(good_)  # a game that did not replay to its end is left out
+
+
+def stream(games, ids, lanes, threads, seed, forever, share=1.0):
+    """Decisions of many games at once, one per lane, or a random `share` of them: (model inputs, move, free, won, game)."""
+    rng = np.random.default_rng(seed)
+    env, pool = BalatroVecEnv(lanes, threads=threads, **exact.exact_options(research_options())), StartPool()
+    core, seen, point = env._core, exact.Buffers(env._core, lanes), {}
+    buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+    cons, pack, hand, joker = (next(g[1] for g in env.groups if g[0] == k) + 1 for k in ("consumables", "pack", "hand", "jokers"))
+    width = next(g[3] for g in env.groups if g[0] == "pack")
+
+    def order():
+        while True:
+            yield from rng.permutation(ids)
+            if not forever:
+                return
+
+    todo, live = order(), np.zeros(lanes, np.uint8)
+    at, end, game = (np.zeros(lanes, int) for _ in range(3))
+    wait = rng.integers(0, 300, lanes) if forever else np.zeros(lanes, int)  # spreads the lanes over the antes
+    t = 0
+    while True:
+        need, fresh, seeds = np.flatnonzero((live == 0) & (wait <= t)), np.zeros(lanes, np.uint8), np.zeros(lanes, np.uint64)
+        for i, g in zip(need, todo, strict=False):
+            start = games.start[g]
+            if isinstance(start, str):
+                if g not in point:
+                    point[g] = pool.add(start, [0])[0]
+                env.set_start(int(i), pool, point[g], reseed=False)
+            else:
+                env.set_start(int(i))
+                env.set_deck(int(i), start[0], 8)
+                seeds[i] = start[1]
+            game[i], at[i], end[i], fresh[i] = g, games.at[g], games.at[g + 1], 1
+        if fresh.any():
+            core.reset_active(seeds, fresh, *buf)
+            live |= fresh
+        t += 1
+        on = np.flatnonzero(live)
+        if not len(on):
+            if forever:
+                continue
+            env.close()
+            return
+        row = games.moves[at[on]]
+        a, pk = row[:, 0].astype(np.int32), row[:, 1:].astype(np.int32)
+        if not env._masks[on, a].all():
+            raise RuntimeError("a recorded move is not allowed here")
+        take = on if share >= 1 else on[rng.random(len(on)) < share]
+        packet = None
+        while packet is None and len(take):
+            some = np.zeros(lanes, np.uint8)
+            some[take] = 1
+            try:
+                packet = seen.rows(some, take)
+            except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
+                take = np.setdiff1d(take, [row[0] for row in e.details])  # no model may be shown these positions
+        if len(take):
+            k = np.searchsorted(on, take)
+            free = (pk[k, 1] >= 0) & (a[k] != exact.JOKER_ACTION) & (a[k] != exact.HAND_ACTION)
+            obs, play = env._obs[take], IS_PLAY[a[k]]
+            cards = obs[:, hand - 1:hand - 1 + 24 * width].reshape(len(take), 24, width)
+            ordered = np.isin(obs[:, joker:joker + 20 * width:width], ORDERED).any(1)
+            chosen = (pk[k][..., None] == np.arange(24)).any(1)
+            ordered |= (chosen & ((cards[..., 1] == GLASS) | (cards[..., 4] == POLYCHROME))).any(1)
+            free &= ~(play & ordered)
+            for j in np.flatnonzero(free & ~play & (a[k] != DISCARD)):
+                act = a[k[j]]
+                slot = cons + width * (act - USE) if USE <= act < USE + 10 else pack + width * (act - PICK)
+                free[j] = env._obs[take[j], slot] != DEATH
+            yield (*(z[take] for z in buf), *packet.arrays(), a[k], pk[k], free, games.won[game[take]], game[take].copy())
+        act, picks = np.full(lanes, -1, np.int32), np.full((lanes, exact.WIDTH), -1, np.int32)
+        act[on], picks[on] = a, pk
+        info = core.step_active(act, picks, live, *buf)
+        if info["illegal"][on].any():
+            raise RuntimeError("illegal recorded move")
+        at[on] += 1
+        over = on[at[on] >= end[on]]
+        if not (info["terminated"] | info["truncated"])[over].all():
+            raise RuntimeError("a game did not end where it should")
+        live[over] = 0
+
+
+def mixed(parts, rows, seed):
+    """Mixes the decisions of several steps before they are used."""
+    rng, held, n = np.random.default_rng(seed), [], 0
+    for p in parts:
+        held.append(p)
+        n += len(p[-1])
+        if n >= rows:
+            ix = rng.permutation(n)
+            b = [np.concatenate(z)[ix] for z in zip(*held, strict=True)]
+            held, n = [], 0
+            yield b
+
+
+def ahead(it, size=1):
+    q = queue.Queue(size)
+
+    def work():
+        try:
+            for x in it:
+                q.put(x)
+            q.put(None)
+        except BaseException as e:  # noqa: BLE001 - shown by the consumer
+            q.put(e)
+
+    threading.Thread(target=work, daemon=True).start()
+    while (x := q.get()) is not None:
+        if isinstance(x, BaseException):
+            raise x
+        yield x
+
+
+def likelihood(model, dev, b):
+    """Log-probability of the recorded action and of its cards, the action probabilities and the value output, per row."""
+    obs, sel, mask, spec, hctx, *packet, a, pk, free, _, _ = b
+    c = exact.Packet(*packet).device(dev, hctx)
+
+    def on(z):
+        return torch.from_numpy(np.ascontiguousarray(z)).to(dev, non_blocking=True)
+
+    out = exact.successor_forward(model, on(np.concatenate([obs, sel], 1)), obs, c, amp=dev == "cuda")
+    act, lp_a = on(a).long(), exact.action_logp(model, out[0].float(), out[3].float(), on(mask).bool())
+    vi = model.sel_vmap[act]
+    lo, hi, el = on(spec).long().gather(1, vi.clamp(min=0)[:, None, None].expand(-1, 1, 3)).squeeze(1).unbind(1)
+    r = torch.where((vi >= 0) & (hi >= 0))[0]
+    cards = torch.zeros(len(a), device=dev)
+    if len(r):
+        lp = exact.choose(model, out, c, r, act[r], vi[r], lo[r], hi[r], el[r], hctx, forced_order=on(pk).long()[r],
+                          free=free[r.cpu().numpy()], max_steps=max(exact.LIMITS[0], int(hi[r].max())))[1]
+        cards = cards.index_add(0, r, lp)
+    return lp_a.gather(1, act[:, None])[:, 0], cards, lp_a, out[1].float()
+
+
+@torch.no_grad()
+def judge(model, dev, games, bank):
+    """On games never trained on, per source and kind of decision: how likely the recorded moves are."""
+    rows = []
+    for s in range(0, len(bank[-1]), 512):
+        b = [z[s:s + 512] for z in bank]
+        la, lc, lp, v = likelihood(model, dev, b)
+        top = lp.argmax(1).cpu().numpy()
+        value = model.value(v).clamp(0, 1).cpu().numpy()
+        rows.append(np.stack([-la.cpu().numpy(), -lc.cpu().numpy(), (top == b[-5]) | (IS_PLAY[top] & IS_PLAY[b[-5]]), (value - b[-2]) ** 2], 1))
+    rows, state, source = np.concatenate(rows), bank[0][:, :10].argmax(1), games.source[bank[-1]]
+    report = {}
+    for name in np.unique(source):
+        on = source == name
+        base = games.won[bank[-1][on]].mean()
+        report[name] = dict(zip(("action", "cards", "same", "value_error"), rows[on].mean(0).round(4).tolist(), strict=True), value_base=round(float(base * (1 - base)), 4))
+        report[name] |= {kind: round(float(rows[on & np.isin(state, st), :2].sum(1).mean()), 3) for kind, st in PHASES.items()}
+    return report
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("games", type=Path, nargs="+")
+    p.add_argument("--start", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--lr", type=float, default=1.5e-4)
+    p.add_argument("--batch", type=int, default=1024)
+    p.add_argument("--micro", type=int, default=256)
+    p.add_argument("--lanes", type=int, default=512)
+    p.add_argument("--threads", type=int, default=5)
+    p.add_argument("--value", type=float, default=0.1)
+    p.add_argument("--only-value", action="store_true", help="games that show what a position is worth, not how to play it")
+    p.add_argument("--average", type=float, default=0.998)
+    p.add_argument("--every", type=int, default=250)
+    args = p.parse_args()
+    torch.manual_seed(0)
+    torch.set_num_threads(2)
+    dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
+    receipt, games = qualified_receipt(), Games(args.games)
+    model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, dev)
+    mean, opt = copy.deepcopy(model).requires_grad_(False), torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0, fused=dev == "cuda")
+    state, step = args.out.with_suffix(".state.pt"), 0
+    if state.exists():
+        old = torch.load(state, map_location=dev, weights_only=True)
+        model.load_state_dict(old["model"]), mean.load_state_dict(old["mean"]), opt.load_state_dict(old["opt"])
+        step = old["step"]
+        del old
+    held = np.flatnonzero(games.held & games.good)
+    held = np.random.default_rng(2).permutation(held)[:300]
+    bank = [np.concatenate(z) for z in zip(*stream(games, held, 150, 4, 1, False, share=0.07), strict=True)]
+    print(json.dumps(dict(games={s: int((games.source == s).sum()) for s in np.unique(games.source)}, decisions=int(games.at[-1]),
+                          held_out=len(bank[-1]), step=step, args={k: str(v) for k, v in vars(args).items()})), flush=True)
+    print(json.dumps(dict(step=step, held_out=judge(mean, dev, games, bank))), flush=True)
+    source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, step + 3, True), 8 * args.batch, step)), [], list(model.parameters())
+    while step < args.steps:
+        b = next(source)
+        for s in range(0, len(b[-1]) - args.batch + 1, args.batch):
+            lr = args.lr * min(1, (step + 1) / 100) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * min(1, step / args.steps))))
+            opt.param_groups[0]["lr"] = lr
+            for q in range(s, s + args.batch, args.micro):
+                part = [z[q:q + args.micro] for z in b]
+                la, lc, _, v = likelihood(model, dev, part)
+                learn = -(la + lc).sum() / args.batch * (not args.only_value)
+                worth = model.value_loss(v, torch.from_numpy(part[-2]).to(dev)).sum() / args.batch
+                (learn + args.value * worth).backward()
+                sums.append(torch.stack([learn.detach(), worth.detach()]) * args.batch / args.micro)
+            torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+            opt.step()
+            opt.zero_grad(set_to_none=True)
+            step += 1
+            with torch.no_grad():
+                torch._foreach_lerp_(list(mean.parameters()), params, 1 - min(args.average, step / (step + 10)))
+            if step % args.every == 0 or step >= args.steps:
+                loss = torch.stack(sums).mean(0).tolist()
+                print(json.dumps(dict(step=step, train=round(loss[0], 4), value=round(loss[1], 4), seconds=round(time.monotonic() - t0),
+                                      held_out=judge(mean, dev, games, bank))), flush=True)
+                sums = []
+                with atomic(args.out) as f:
+                    torch.save(dict(model=mean.state_dict(), config=config, successor_contract=receipt), f)
+                with atomic(state) as f:
+                    torch.save(dict(model=model.state_dict(), mean=mean.state_dict(), opt=opt.state_dict(), step=step), f)
+                if step >= args.steps:
+                    return
+
+
+if __name__ == "__main__":
+    with contextlib.suppress(KeyboardInterrupt):
+        main()
