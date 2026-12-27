@@ -17,12 +17,22 @@ import antezero_sim
 import numpy as np
 import successor_actor as exact
 import torch
-from label_batch import numpy_moves, packet_prints, saved
+from label_batch import (
+    MECHANIC_SCHEMA,
+    NAMES,
+    mechanic_context,
+    mechanic_keys,
+    mechanic_move,
+    numpy_moves,
+    packet_prints,
+    saved,
+)
 from own_terminal_teacher import SuccessorNative
 from proposal_contract import PROPOSAL_SCHEMA
 from selfplay_own import atomic, qualified_receipt
 from short_contract import CONFIRMATION, SOURCE_SCHEMA, check_header, check_source, estimate, held, strata, world_seed
 from short_contract import VERSION as SHORT_VERSION
+from successor_mechanic_candidates import family
 
 #: Paired objective improvement that makes a move e times as likely.
 BETA = 0.02
@@ -55,6 +65,56 @@ def spread(rows):
     return out
 
 
+def verify_mechanic_audit(row):
+    """Bind retained evidence to the exact selected macros and provenance."""
+    root = row["root"]
+    audit = root["mechanic_audit"]
+    own = audit["incumbent"]
+    if (own["action"] != NAMES[root["action"]] or own["picks"] != root["picks"]
+            or not set(audit["screened_exact"]) <= set(audit["screened"]) <= set(audit["catalogue"])):
+        raise ValueError("mechanic audit does not match root or catalogue")
+    if "screened_rival" in row:
+        rival = audit["rival"]
+        action, picks = row["screened_rival"]
+        if (rival is None or rival["action"] != NAMES[action] or rival["picks"] != picks
+                or set(audit["selected"]) != mechanic_keys(own, rival, audit["context"])
+                or not set(audit["selected"]) <= set(audit["screened"])):
+            raise ValueError("mechanic audit does not match screened rival")
+    elif audit["rival"] is not None or audit["selected"]:
+        raise ValueError("unselected root contains a confirmed contrast")
+
+
+def mechanic_coverage(rows, apart):
+    """Count actual catalogue/attempt/confirmation, not mastery or mere exposure."""
+    counts, exposed, seen_families = collections.Counter(), collections.Counter(), collections.defaultdict(set)
+    for row, split in zip(rows, apart, strict=True):
+        root, status = row["root"], row["status"]
+        audit = root["mechanic_audit"]
+        prefix = ("held" if split else "train", root["deck"], str(root["ante"]))
+        catalogue, screened, exact, selected = map(set, (audit["catalogue"], audit["screened"], audit["screened_exact"], audit["selected"]))
+        counts[(*prefix, "catalogue", "available" if audit["catalogue_available"] else "missing")] += 1
+        seen_families[prefix].update(key.removeprefix("family:") for key in catalogue if key.startswith("family:"))
+        for key in catalogue:
+            counts[(*prefix, key, "catalogued")] += 1
+            counts[(*prefix, key, "screened" if key in screened else "missing_screening")] += 1
+            if key in exact:
+                counts[(*prefix, key, "screened_exact")] += 1
+            if key in selected:
+                counts[(*prefix, key, "selected")] += 1
+                outcome = {"rival": "confirmed_positive", "own": "confirmed_negative", "abstain": "abstained"}[status]
+                counts[(*prefix, key, outcome)] += 1
+            elif key in screened:
+                counts[(*prefix, key, "missing_confirmation")] += 1
+        for name in {j[1] for j in audit["context"]["jokers"] if j[1] is not None}:
+            exposed[(*prefix, name)] += 1
+    # Derive the action-family universe from the actor ABI, excluding old
+    # slot-move verbs the candidate catalogue intentionally does not generate.
+    expected = {family(n) for n in NAMES if not n.startswith(("JOKER_FRONT_", "JOKER_BACK_", "JOKER_RIGHT_"))}
+    return dict(contrasts={"|".join(k): v for k, v in counts.items()},
+                visible_joker_exposure_not_contrasts={"|".join(k): v for k, v in exposed.items()},
+                families_not_catalogued_in_observed_cells={"|".join(k): sorted(expected - v) for k, v in seen_families.items()})
+
+
 def load(paths, objective, receipt, model_sha):
     from puzzle_bank import qualified_sources
     from seed_ledger import load as ledger_load
@@ -66,7 +126,7 @@ def load(paths, objective, receipt, model_sha):
         with path.open() as f:
             head = json.loads(next(f))
         check_header(head, dict(native=receipt["native"], actor_receipt=receipt, model=model_sha, stake=8,
-                                proposal_schema=PROPOSAL_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1", confirmation_schema=CONFIRMATION,
+                                proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1", confirmation_schema=CONFIRMATION,
                                 candidate_model=model_sha, continuation_model=model_sha))
         short = bool(head["short"])
         if head.get("horizon") or short != (objective != "terminal"):
@@ -100,6 +160,7 @@ def load(paths, objective, receipt, model_sha):
             if key in seen:
                 raise ValueError("duplicate puzzle root across label files")
             seen.add(key)
+            verify_mechanic_audit(r)
             r["short"] = short
             r["status"] = "skipped"
             if "result" in r:
@@ -132,6 +193,12 @@ def inputs_of(rows, receipt, model_path, slots=64):
             if (not all(native.verify(on, list(range(len(roots)))))
                     or [x.hex() for x in packet_prints(packet)] != [r["replayed_packet"] for r in roots]):
                 raise ValueError("replayed decision/current packet differs from the labelled one")
+            for obs, root in zip(b[0], roots, strict=True):
+                audit = root["mechanic_audit"]
+                context = mechanic_context(obs)
+                if context != audit["context"] or any(mechanic_move(obs, (NAMES.index(move["action"]), tuple(move["picks"])), context) != move
+                                                       for move in (audit["incumbent"], audit["rival"]) if move is not None):
+                    raise ValueError("replayed public mechanic evidence differs")
             parts.append([np.array(a) for a in (*b, *packet.arrays())])
     return [np.concatenate(c) for c in zip(*parts, strict=True)]
 
@@ -247,7 +314,7 @@ def main():
                                    for split, r in zip(apart, rows, strict=True))
     print(json.dumps(dict(objective=args.objective, decisions=len(rows), teach=len(teach), hold=len(hold), held_out=len(test),
                           lineage_groups=len({r["root"]["lineage"] for r in rows}),
-                          coverage={"|".join(k): v for k, v in coverage.items()}, seconds=round(time.monotonic() - t0),
+                          coverage={"|".join(k): v for k, v in coverage.items()}, mechanic_coverage=mechanic_coverage(rows, apart), seconds=round(time.monotonic() - t0),
                           prior={" ".join(map(str, k)): [round(100 * v[0], 2), round(100 * v[1] ** .5, 2)] for k, v in prior.items()})), flush=True)
     if len(teach) < args.batch:
         raise ValueError("too few independently confirmed training roots")

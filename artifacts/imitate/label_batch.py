@@ -41,13 +41,21 @@ from short_contract import (
 )
 from short_contract import VERSION as SHORT_VERSION
 from short_contract import rank as outcome_rank
-from successor_mechanic_candidates import VMAP, CandidateTargetShortage, successor_candidate_arms
+from successor_mechanic_candidates import (
+    VMAP,
+    CandidateTargetShortage,
+    candidate_evidence,
+    family,
+    group,
+    successor_candidate_arms,
+)
 
 from barlo.eval import research_options
 
 NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
 REJOIN_WORLDS = 2
+MECHANIC_SCHEMA = "public-mechanic-contrast-v1"
 #: Same public milestone for all alternatives: the current blind or the next ante.
 SHORT = {"play": "current_blind_post_cashout_shop", "shop": "next_ante_blind_select", "pack": "next_ante_blind_select", "blind": "next_ante_blind_select"}
 HARVEST_THREADS = 6
@@ -166,6 +174,91 @@ def spread(own, every, packet, versions, rng, hand_classes=None, report=None):
     return out
 
 
+def mechanic_context(obs):
+    """Public phase and current visible Joker combination, not action benefit."""
+    jokers = group(obs, "jokers")
+    slots = tuple(int(i) for i in np.flatnonzero(jokers[:, 0]))
+    names = candidate_evidence(obs, (exact.JOKER_ACTION, slots))["joker_order"]
+    # Never copy a concealed row. Slot, edition/debuff/stickers and displayed
+    # mult/xmult/chips/value counts of visible cards remain distinct.
+    visible = [[i, name, [float(x) for x in jokers[i, [4, 6, 11, 12, 13, 14, 15, 16, 17, 18, 22, 23]]] if name is not None else []]
+               for i, name in zip(slots, names, strict=True)]
+    slot = int(obs[26])
+    tag = int(group(obs, "blind_tags")[0, slot - 1]) if int(obs[:10].argmax()) == 0 and slot in (1, 2) else None
+    return dict(phase=int(obs[:10].argmax()), blind=int(obs[17]), next_slot=slot, boss=int(obs[27]), tag=tag, jokers=visible)
+
+
+def mechanic_move(obs, arm, context):
+    """Exact ordered physical slots and public values; concealed identity stays unknown."""
+    evidence = candidate_evidence(obs, arm)
+    evidence["picks"] = list(map(int, arm[1]))
+    evidence["targets"] = [list(x) for x in evidence["targets"]]
+    evidence["tag"] = context["tag"] if evidence["action"] == "SKIP_BLIND" else None
+    return evidence
+
+
+def mechanic_keys(own, rival, context):
+    """Mechanisms represented by a real alternative pair, not by inventory exposure."""
+    keys = set()
+    for move in (own, rival):
+        kind = family(move["action"])
+        keys.add("family:" + kind)
+        if move["item"] is not None:
+            keys.add(f"item:{kind}:{move['item']}")
+        if move["tag"]:
+            keys.add(f"skip_tag:{move['tag']}")
+        for target in move["targets"]:
+            if not target:
+                keys.add(f"target:{kind}:unknown")
+                continue
+            keys.add(f"target:{kind}:{target[0]}")
+            if target[1]:
+                keys.add(f"target:{kind}:edition_{target[1]}")
+            if target[2]:
+                keys.add(f"target:{kind}:seal_{target[2]}")
+        if move["action"].startswith("PLAY_"):
+            keys.add("declared:" + move["action"])
+    same_set_order = own["picks"] != rival["picks"] and sorted(own["picks"]) == sorted(rival["picks"])
+    if same_set_order and family(own["action"]) == family(rival["action"]) == "PLAY":
+        keys.add("contrast:played_order")
+    if same_set_order and own["action"] == rival["action"] and own["item"] == rival["item"] == "c_death":
+        keys.add("contrast:death_order")
+    if "family:REORDER_JOKERS" in keys and any(row[1] in ("j_blueprint", "j_brainstorm") and not row[2][1] for row in context["jokers"]):
+        keys.add("contrast:copy_joker_order")
+    return keys
+
+
+def mechanic_audit(obs, own, every, others, context):
+    """Legal catalogue and screened candidate facts, compacted to a per-root key set."""
+    incumbent = mechanic_move(obs, own, context)
+    selected = {arm: mechanic_move(obs, arm, context) for arm in others}
+    catalogue = set()
+    for arm in every:
+        if arm != own:
+            evidence = selected.get(arm)
+            if evidence is None:
+                evidence = mechanic_move(obs, arm, context)
+            catalogue.update(mechanic_keys(incumbent, evidence, context))
+    return dict(context=context, incumbent=incumbent, catalogue_available=bool(every), catalogue=sorted(catalogue),
+                screened=[], screened_exact=[], rival=None, selected=[]), selected
+
+
+def finish_mechanic_audit(audit, candidates, own, seen, i, rival):
+    """Only race attempts are screened; exact support and fixed confirmation stay separate."""
+    screened, supported = set(), set()
+    for arm, evidence in candidates.items():
+        worlds = seen.get((i, arm), ())
+        if worlds:
+            keys = mechanic_keys(audit["incumbent"], evidence, audit["context"])
+            screened.update(keys)
+            if any(a is not None and b is not None and not a[3] and not b[3] for a, b in zip(seen.get((i, own), ()), worlds)):
+                supported.update(keys)
+    audit.update(screened=sorted(screened), screened_exact=sorted(supported))
+    if rival is not None:
+        audit["rival"] = candidates[rival]
+        audit["selected"] = sorted(mechanic_keys(audit["incumbent"], audit["rival"], audit["context"]))
+
+
 class Labeller(SuccessorNative):
     #: Stop every game at its public milestone: survival is separate from terminal win.
     short = False
@@ -178,6 +271,7 @@ class Labeller(SuccessorNative):
         super().__init__(*args, **kwargs)
         self.world_base, self.stride = world_base, stride
         self.moves, self.root_keys, self.rng = {}, {}, np.random.default_rng(0)
+        self.mechanic_candidates = {}
         self.round_ctx = next(offset for name, offset, _, _ in antezero_sim.balatro_obs_layout()[0] if name == "round_ctx")
 
     def screening_seed(self, i, w):
@@ -205,6 +299,8 @@ class Labeller(SuccessorNative):
             root.setdefault("source_picks", root["picks"])
             root["action"], root["picks"] = own[0], list(own[1])
             root["replayed_packet"] = packet_prints(packet)[0].hex()
+            context = mechanic_context(b[0][0])
+            root["mechanic_audit"], self.mechanic_candidates[i] = mechanic_audit(b[0][0], own, [], [], context)
             try:
                 every = successor_candidate_arms(root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], VMAP, packet, 0)
             except CandidateTargetShortage as e:
@@ -219,6 +315,7 @@ class Labeller(SuccessorNative):
             evidence = {}
             others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]), classes, evidence)
             root["proposal_coverage"] = evidence
+            root["mechanic_audit"], self.mechanic_candidates[i] = mechanic_audit(b[0][0], own, every, others, context)
             if self.redraw([(i, self.screening_seed(i, w)) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
                 out[i] = "hidden cards cannot be redrawn exactly"
                 continue
@@ -532,6 +629,8 @@ def judge(model, dev, roots, args, receipt):
     finally:
         native.close()
     for i, root in enumerate(roots):
+        own = root["action"], tuple(root["picks"])
+        finish_mechanic_audit(root["mechanic_audit"], native.mechanic_candidates[i], own, seen, i, rival.get(i))
         if i not in rival:
             yield dict(root=root, skipped=arms[i] if isinstance(arms[i], str) else "every move ends the same")
             continue
@@ -616,7 +715,7 @@ def main():
     group_index = {lineage: i for i, lineage in enumerate(groups)}
     roots = (dict(q, world_group=group_index[q["lineage"]]) for q in in_turns(args.bank, {k: head[k] for k in ("native", "stake")}, args.kinds, sources))
     head |= dict(short=args.short and SHORT, short_schema=SHORT_VERSION if args.short else None,
-                 confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
+                 confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
                  candidate_model=head["model"], continuation_model=head["model"], horizon=args.horizon,
                  kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), rejoin=REJOIN_WORLDS, confirm=args.confirm,
                  sources=[{k: source[k] for k in ("path", "sha", "header")} for source in sources.values()],

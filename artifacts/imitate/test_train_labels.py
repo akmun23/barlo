@@ -46,3 +46,60 @@ def test_greedy_reports_exact_order_or_neither(monkeypatch):
     got = tl.greedy_macros(None, "cpu", [np.zeros((3, 1))] * 5, [0, 1, 2])
     incumbent, rival = (action, orders[0]), (action, orders[1])
     assert [tl.macro_choice(m, incumbent, rival) for m in got] == ["incumbent", "rival", "neither"]
+
+
+
+def test_mechanic_contrast_receipt_preserves_picks_and_hides_faces():
+    import antezero_sim
+    import label_batch as lb
+    from antezero_agent.env import IDS
+    from successor_mechanic_candidates import group
+
+    _, width = antezero_sim.balatro_obs_layout()
+    obs = np.zeros(width, np.float32)
+    obs[1], obs[10] = 1, 3
+    h = group(obs, "hand")
+    h[0, [0, 1, 2, 3, 4, 5]] = [1, IDS["center"]["m_steel"] + 1, 13, 1, 3, 2]
+    h[1, [0, 1, 2, 3, 7]] = [1, IDS["center"]["m_glass"] + 1, 11, 2, 1]
+    js = group(obs, "jokers")
+    js[0, [0, 1]] = [1, IDS["center"]["j_blueprint"] + 1]
+    js[1, [0, 1, 7]] = [1, IDS["center"]["j_brainstorm"] + 1, 1]
+    context = lb.mechanic_context(obs)
+    assert context["jokers"][0][1] == "j_blueprint"
+    assert context["jokers"][1] == [1, None, []]
+    play = lb.NAMES.index("PLAY")
+    own, rival = (play, (0, 1)), (play, (1, 0))
+    reorder = (lb.exact.JOKER_ACTION, (1, 0))
+    audit, candidates = lb.mechanic_audit(obs, own, [own, rival, reorder], [rival], context)
+    assert audit["incumbent"]["picks"] == [0, 1]
+    assert audit["incumbent"]["targets"][1] == []
+    assert audit["incumbent"]["targets"][0][0] == "m_steel"
+    assert "contrast:played_order" in audit["catalogue"] and "contrast:copy_joker_order" in audit["catalogue"]
+    assert "m_glass" not in str(audit) and "j_brainstorm" not in str(audit)
+    lb.finish_mechanic_audit(audit, candidates, own, {(0, own): [[1, 4, 1, 0]], (0, rival): [[0, 4, 1, 0]]}, 0, rival)
+    root = dict(action=play, picks=[0, 1], mechanic_audit=audit, deck="b_red", ante=3)
+    row = dict(root=root, screened_rival=[play, [1, 0]], status="own")
+    tl.verify_mechanic_audit(row)
+    counts = tl.mechanic_coverage([row], [False])
+    assert counts["contrasts"]["train|b_red|3|contrast:played_order|confirmed_negative"] == 1
+    assert counts["contrasts"]["train|b_red|3|contrast:copy_joker_order|missing_screening"] == 1
+    assert counts["visible_joker_exposure_not_contrasts"]["train|b_red|3|j_blueprint"] == 1
+    assert audit["rival"]["picks"] == [1, 0]
+    import pytest
+    with pytest.raises(ValueError):
+        tl.verify_mechanic_audit(dict(row, screened_rival=[play, [0, 1]]))
+
+
+def test_mechanic_coverage_reports_screened_not_confirmed_and_schema():
+    import pytest
+    from label_batch import MECHANIC_SCHEMA
+    from short_contract import check_header
+
+    audit = dict(catalogue_available=True, catalogue=["family:PLAY", "family:DISCARD"], screened=["family:PLAY", "family:DISCARD"],
+                 screened_exact=["family:PLAY"], selected=["family:PLAY"], context={"jokers": []})
+    row = dict(root=dict(deck="b_blue", ante=4, mechanic_audit=audit), status="abstain")
+    c = tl.mechanic_coverage([row], [True])["contrasts"]
+    assert c["held|b_blue|4|family:PLAY|abstained"] == 1
+    assert c["held|b_blue|4|family:DISCARD|missing_confirmation"] == 1
+    with pytest.raises(ValueError):
+        check_header({}, {"mechanic_schema": MECHANIC_SCHEMA})
