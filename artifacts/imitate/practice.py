@@ -1,9 +1,13 @@
 """Our own model gets better from its own games: it plays, learns from what each move led to, and plays on. RESEARCH ONLY.
 
-Many processes on ordinary processors, one per core, each with its own games; what they learn is averaged at every step,
-so all hold the same model. A move is judged by how the chance of winning, by the model's own estimate, changes over the
+One process with a graphics card, or many on ordinary processors, one per core, each with its own games; what they learn
+is averaged at every step, so all hold the same model. A move is judged by how the chance of winning, by the model's own estimate, changes over the
 decisions after it, up to a real win or loss (generalised advantage estimation, then PPO). Playing is cheap and
 learning is dear, so decisions are learned from in proportion to how much they can teach, and weighted to stay fair.
+
+Moves are drawn from the policy, but it plays for real by taking the likeliest. A policy as undecided as imitation leaves
+it won 39% drawn and 51% likeliest, and practice then improved the drawn play and harmed the real one. So it is first
+made --sharp times as decided, which changes no likeliest move (0.5 heat: 48%, 0.3 heat: 51%).
 
 A share of the games starts from positions of a puzzle bank, those about the rarest items and antes most often, with
 all hidden cards drawn anew. The saved model is the running average of the weights. Goes on where it was stopped.
@@ -35,11 +39,11 @@ STARTS = 1000
 
 
 class HalfPrecision(computed.WithTokens):
-    """The encoder with gradients, in 16 bits on a processor."""
+    """The encoder with gradients, in 16 bits."""
 
     def forward(self, x, src_key_padding_mask):
         x = self.add(x)
-        with torch.autocast("cpu", torch.bfloat16):
+        with torch.autocast(x.device.type, torch.bfloat16):
             return computed.PackedEncoder.forward(self, x, src_key_padding_mask).float()
 
 
@@ -58,7 +62,7 @@ class Table:
 
     def __init__(self, args, receipt, seed, roots):
         self.args, self.seed, self.roots, self.rng = args, seed, roots, np.random.default_rng(seed)
-        self.native = SuccessorNative(roots, args.lanes, receipt=receipt, model_path=args.start, threads=1)
+        self.native = SuccessorNative(roots, args.lanes, receipt=receipt, model_path=args.start, threads=args.threads)
         self.live, self.kind, self.ended = np.zeros(args.lanes, np.uint8), np.zeros(args.lanes, int), []
 
     def deal(self):
@@ -94,12 +98,12 @@ class Table:
                         self.live[lane] = 0
                         if t and not gone[t - 1, lane]:
                             gone[t - 1, lane] = 3
-            result = exact._actor_from_valid_packet(model, "cpu", *inputs, packet, encoder_type=encoder, sample=True)
-            value[t] = model.value(result[4]).clamp(0, 1).numpy()
+            result = exact._actor_from_valid_packet(model, self.args.dev, *inputs, packet, encoder_type=encoder, sample=True)
+            value[t] = model.value(result[4]).clamp(0, 1).cpu().numpy()
             if t == steps:
                 break
-            a, picks = numpy_moves(result)
-            rows.append((*inputs, *packet.arrays(), a, picks, result[2].numpy()))
+            a, picks = map(np.ascontiguousarray, numpy_moves(result))
+            rows.append((*inputs, *packet.arrays(), a, picks, result[2].cpu().numpy()))
             info = native.core.step_active(a, picks, self.live, *native.buf)
             if info["illegal"].any():
                 raise RuntimeError("illegal move")
@@ -146,21 +150,26 @@ def learn(model, mean, opt, table, played, args, only_value):
     for _ in range(5):  # what is cut off at 1 goes to the others
         keep = np.minimum(1, keep * (wanted / keep.sum()))
     chosen = table.rng.permutation(np.flatnonzero(table.rng.random(len(keep)) < keep))
+    dev = args.dev
+
+    def on(z):
+        return torch.from_numpy(z).to(dev)
+
     total, note = together([len(gain)])[0], collections.Counter()
     params = [p for p in model.parameters() if p.requires_grad]
     for ids in np.array_split(chosen, args.batches):
         ids = ids[np.argsort((data[0][ids] != 0).sum(1))]
-        for s in range(0, len(ids), 48):
-            k = ids[s:s + 48]
+        for s in range(0, len(ids), args.micro):
+            k = ids[s:s + args.micro]
             part = [c[k] for c in data]
             _, _, now, entropy, v = exact._actor_from_valid_packet(
-                model, "cpu", *part[:5], exact.Packet(*part[5:-3]), forced=(torch.from_numpy(part[-3]).long(), torch.from_numpy(part[-2]).long()),
+                model, dev, *part[:5], exact.Packet(*part[5:-3]), forced=(on(part[-3]).long(), on(part[-2]).long()),
                 encoder_type=HalfPrecision)
-            w = torch.from_numpy(1 / keep[k]).float() * args.batches / total
-            change = now - torch.from_numpy(part[-1])
-            a, ratio = torch.from_numpy(gain[k] / size), change.exp()
+            w = on(1 / keep[k]).float() * args.batches / total
+            change = now - on(part[-1])
+            a, ratio = on(gain[k] / size).float(), change.exp()
             better = torch.minimum(a * ratio, a * ratio.clamp(1 - args.clip, 1 + args.clip))
-            critic = model.value_loss(v, torch.from_numpy(target[k]))
+            critic = model.value_loss(v, on(target[k]))
             loss = (w * (args.critic * critic - (0 if only_value else 1) * (better + args.entropy * entropy))).sum()
             loss.backward()
             with torch.no_grad():
@@ -168,7 +177,8 @@ def learn(model, mean, opt, table, played, args, only_value):
                 note.update(critic=float((share * critic).sum()), entropy=float((share * entropy).sum()),
                             kl=float((share * (change.expm1() - change)).sum()), clipped=float((share * ((ratio - 1).abs() > args.clip)).sum()))
         grads = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).ravel() for p in params])
-        dist.all_reduce(grads)
+        if dist.get_world_size() > 1:
+            dist.all_reduce(grads)
         norm = float(grads.norm())
         if not np.isfinite(norm):
             raise FloatingPointError("the gradient is not finite")
@@ -187,6 +197,16 @@ def learn(model, mean, opt, table, played, args, only_value):
     return dict(zip(names, together([note[k] for k in names]).tolist(), strict=True)) | dict(size=size)
 
 
+def sharpen(model, times):
+    """Every choice, of the action and of each card, `times` as decided."""
+    order = model.computed.successor_order
+    with torch.no_grad():
+        for layer in (model.verb_head, model.glob_head, model.jmove_gate, order.gate, model.sel_k, model.computed.pick[-1], order.pick):
+            for q in layer.parameters():
+                q *= times
+        model.sel_stop *= times
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--start", type=Path, required=True)
@@ -196,6 +216,9 @@ def main():
     p.add_argument("--seed", type=int, required=True, help="first seed; every process and every start has its own range after it")
     p.add_argument("--iterations", type=int, default=100000)
     p.add_argument("--warm", type=int, default=10, help="first iterations, in which only the critic's own layers learn")
+    p.add_argument("--sharp", type=float, default=1.0, help="how much more decided the policy is made before the first round")
+    p.add_argument("--threads", type=int, default=1)
+    p.add_argument("--micro", type=int, default=48)
     p.add_argument("--lanes", type=int, default=32)
     p.add_argument("--steps", type=int, default=64)
     p.add_argument("--share", type=float, default=0.25, help="of the decisions played that are learned from")
@@ -208,19 +231,22 @@ def main():
     p.add_argument("--average", type=float, default=0.995)
     p.add_argument("--every", type=int, default=25)
     args = p.parse_args()
+    args.dev = "cuda" if torch.cuda.is_available() else "cpu"
     torch.set_num_threads(1)
     dist.init_process_group("gloo")
     rank, world = dist.get_rank(), dist.get_world_size()
     from cpu_encoder import encoder
 
     receipt = exact.native_receipt_fields(exact.native_binary_sha(antezero_sim))
-    model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, "cpu")
+    model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, args.dev)
     model.eval()
+    if args.sharp != 1:
+        sharpen(model, args.sharp)  # a saved state, if there is one, replaces it below
     opt = torch.optim.Adam(model.parameters(), lr=args.lr, fused=True)
     state, done = args.out.with_suffix(".state.pt"), 0
     mean = {k: v.clone() for k, v in model.state_dict().items() if v.is_floating_point()}
     if state.exists():
-        old = torch.load(state, map_location="cpu", weights_only=True)
+        old = torch.load(state, map_location=args.dev, weights_only=True)
         model.load_state_dict(old["model"]), opt.load_state_dict(old["opt"])
         done = old["done"]
         mean = {k: old["mean"][k].clone() for k in mean}
@@ -243,7 +269,7 @@ def main():
             q.requires_grad_(not warm or n.startswith("v."))
         fast = model.__dict__["_research_encoder"] = None
         gc.collect()  # the last round's encoder refers to itself, and holds a copy of all weights
-        fast = encoder(model, "bf16")
+        fast = encoder(model, "bf16") if args.dev == "cpu" else HalfPrecision
         t.append(time.monotonic())
         played = table.play(model, fast)
         t.append(time.monotonic())

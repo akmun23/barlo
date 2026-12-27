@@ -20,12 +20,10 @@ from computed import sha
 from label_batch import numpy_moves
 from own_terminal_teacher import SuccessorNative
 
-#: How flat the policy is made for a move drawn at random.
-HEAT = (2.0, 5.0, 10.0)
 
 
 @torch.no_grad()
-def play(native, model, first, games, explore, encoder, rng):
+def play(native, model, first, games, explore, heat, encoder, rng):
     """Yields (index, won, ante, moves (n, 25), which of them were drawn); one at a time, in the order they end."""
     n, todo = native.n, iter(range(games))
     live, index, record = np.zeros(n, np.uint8), np.zeros(n, int), [None] * n
@@ -50,7 +48,7 @@ def play(native, model, first, games, explore, encoder, rng):
             k = np.flatnonzero(drawn)
             some = exact.Packet(*(a[k] for a in packet.arrays()))
             action[k], picks[k] = numpy_moves(exact._actor_from_valid_packet(
-                model, "cpu", *(a[k] for a in inputs), some, encoder_type=encoder, sample=float(rng.choice(HEAT))))
+                model, "cpu", *(a[k] for a in inputs), some, encoder_type=encoder, sample=float(rng.choice(heat))))
         act, cards = np.full(n, -1, np.int32), np.full((n, exact.WIDTH), -1, np.int32)
         act[on], cards[on] = action, picks
         for j, lane in enumerate(on):
@@ -72,6 +70,7 @@ def main():
     p.add_argument("--first", type=int, required=True, help="seed of the first game")
     p.add_argument("--games", type=int, required=True)
     p.add_argument("--explore", type=float, default=0.0)
+    p.add_argument("--heat", type=float, nargs="+", default=(2.0, 5.0, 10.0), help="how flat the policy is made for a move drawn at random; 1 is the policy itself")
     p.add_argument("--slots", type=int, default=48)
     p.add_argument("--out", type=Path, required=True)
     args = p.parse_args()
@@ -83,10 +82,10 @@ def main():
     torch.manual_seed(args.first)
     t0, rows = time.monotonic(), []
     with closing(SuccessorNative([], args.slots, receipt=receipt, model_path=args.model, threads=1)) as native:
-        for row in play(native, model, args.first, args.games, args.explore, encoder(model, "bf16"), np.random.default_rng(args.first)):
+        for row in play(native, model, args.first, args.games, args.explore, args.heat, encoder(model, "bf16"), np.random.default_rng(args.first)):
             rows.append(row)
     rows.sort(key=lambda r: r[0])
-    head = dict(model=sha(args.model), native=receipt["native"], stake=8, explore=args.explore, first=args.first, games=args.games)
+    head = dict(model=sha(args.model), native=receipt["native"], stake=8, explore=args.explore, heat=args.heat, first=args.first, games=args.games)
     tmp = args.out.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, head=json.dumps(head), index=np.array([r[0] for r in rows]), won=np.array([r[1] for r in rows]),
                         ante=np.array([r[2] for r in rows]), n=np.array([len(r[3]) for r in rows]),

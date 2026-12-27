@@ -3,13 +3,16 @@
 RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
 Every 20th game is held out. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
 sets that the policy takes in its own order. The saved model is the running average of the weights. Goes on where it was stopped.
+Runs on one graphics card, or under torch.distributed.run on many processors, each with its own games and a share of the batch.
 """
 
 import argparse
 import contextlib
 import copy
+import datetime
 import gzip
 import json
+import os
 import queue
 import threading
 import time
@@ -19,8 +22,10 @@ import antezero_sim
 import numpy as np
 import successor_actor as exact
 import torch
+import torch.distributed as dist
 from antezero_agent.env import ACTIONS, DECKS, IDS, BalatroVecEnv, StartPool
 from label_batch import PHASES
+from practice import HalfPrecision
 from selfplay_own import atomic, qualified_receipt
 
 from barlo.eval import research_options
@@ -180,7 +185,7 @@ def likelihood(model, dev, b):
     def on(z):
         return torch.from_numpy(np.ascontiguousarray(z)).to(dev, non_blocking=True)
 
-    out = exact.successor_forward(model, on(np.concatenate([obs, sel], 1)), obs, c, amp=dev == "cuda")
+    out = exact.successor_forward(model, on(np.concatenate([obs, sel], 1)), obs, c, amp=dev == "cuda", encoder_type=HalfPrecision if dev == "cpu" else None)
     act, lp_a = on(a).long(), exact.action_logp(model, out[0].float(), out[3].float(), on(mask).bool())
     vi = model.sel_vmap[act]
     lo, hi, el = on(spec).long().gather(1, vi.clamp(min=0)[:, None, None].expand(-1, 1, 3)).squeeze(1).unbind(1)
@@ -230,7 +235,14 @@ def main():
     p.add_argument("--every", type=int, default=250)
     args = p.parse_args()
     torch.manual_seed(0)
-    torch.set_num_threads(2)
+    many = "RANK" in os.environ
+    torch.set_num_threads(1 if many else 2)
+    if many:
+        dist.init_process_group("gloo", timeout=datetime.timedelta(hours=1))
+    rank, world = (dist.get_rank(), dist.get_world_size()) if many else (0, 1)
+    if args.batch % (world * args.micro):
+        raise ValueError("the batch must be shared equally")
+    own = args.batch // world
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
     receipt, games = qualified_receipt(), Games(args.games)
     model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, dev)
@@ -241,32 +253,38 @@ def main():
         model.load_state_dict(old["model"]), mean.load_state_dict(old["mean"]), opt.load_state_dict(old["opt"])
         step = old["step"]
         del old
-    held = np.flatnonzero(games.held & games.good)
-    held = np.random.default_rng(2).permutation(held)[:300]
-    bank = [np.concatenate(z) for z in zip(*stream(games, held, 150, 4, 1, False, share=0.07), strict=True)]
-    print(json.dumps(dict(games={s: int((games.source == s).sum()) for s in np.unique(games.source)}, decisions=int(games.at[-1]),
-                          held_out=len(bank[-1]), step=step, args={k: str(v) for k, v in vars(args).items()})), flush=True)
-    print(json.dumps(dict(step=step, held_out=judge(mean, dev, games, bank))), flush=True)
-    source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, step + 3, True), 8 * args.batch, step)), [], list(model.parameters())
+    if rank == 0:  # it tests and saves for all
+        held = np.flatnonzero(games.held & games.good)
+        held = np.random.default_rng(2).permutation(held)[:300]
+        bank = [np.concatenate(z) for z in zip(*stream(games, held, 150, 4, 1, False, share=0.07), strict=True)]
+        print(json.dumps(dict(games={s: int((games.source == s).sum()) for s in np.unique(games.source)}, decisions=int(games.at[-1]),
+                              held_out=len(bank[-1]), step=step, args={k: str(v) for k, v in vars(args).items()})), flush=True)
+        print(json.dumps(dict(step=step, held_out=judge(mean, dev, games, bank))), flush=True)
+    source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, (step + 3) * world + rank, True), 8 * own, step * world + rank)), [], list(model.parameters())
     while step < args.steps:
         b = next(source)
-        for s in range(0, len(b[-1]) - args.batch + 1, args.batch):
+        for s in range(0, len(b[-1]) - own + 1, own):
             lr = args.lr * min(1, (step + 1) / 100) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * min(1, step / args.steps))))
             opt.param_groups[0]["lr"] = float(lr)
-            for q in range(s, s + args.batch, args.micro):
+            for q in range(s, s + own, args.micro):
                 part = [z[q:q + args.micro] for z in b]
                 la, lc, _, v = likelihood(model, dev, part)
                 learn = -(la + lc).sum() / args.batch * (not args.only_value)
                 worth = model.value_loss(v, torch.from_numpy(part[-2]).to(dev)).sum() / args.batch
                 (learn + args.value * worth).backward()
                 sums.append(torch.stack([learn.detach(), worth.detach()]) * args.batch / args.micro)
+            if many:
+                grads = torch.cat([(torch.zeros_like(p) if p.grad is None else p.grad).ravel() for p in params])
+                dist.all_reduce(grads)
+                for p, g in zip(params, grads.split([p.numel() for p in params]), strict=True):
+                    p.grad = g.view_as(p)
             torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
             opt.step()
             opt.zero_grad(set_to_none=True)
             step += 1
             with torch.no_grad():
                 torch._foreach_lerp_(list(mean.parameters()), params, 1 - min(args.average, step / (step + 10)))
-            if step % args.every == 0 or step >= args.steps:
+            if rank == 0 and (step % args.every == 0 or step >= args.steps):
                 loss = torch.stack(sums).mean(0).tolist()
                 print(json.dumps(dict(step=step, train=round(loss[0], 4), value=round(loss[1], 4), seconds=round(time.monotonic() - t0),
                                       held_out=judge(mean, dev, games, bank))), flush=True)
@@ -275,8 +293,8 @@ def main():
                     torch.save(dict(model=mean.state_dict(), config=config, successor_contract=receipt), f)
                 with atomic(state) as f:
                     torch.save(dict(model=model.state_dict(), mean=mean.state_dict(), opt=opt.state_dict(), step=step), f)
-                if step >= args.steps:
-                    return
+            if step >= args.steps:
+                return
 
 
 if __name__ == "__main__":
