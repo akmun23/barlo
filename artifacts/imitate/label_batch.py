@@ -33,14 +33,20 @@ from short_contract import (
     CONFIRMATION,
     SCOUT_SCHEMA,
     SOURCE_SCHEMA,
+    capture_survival,
     cash_differences,
     check_source,
+    confirmation_receipt,
+    endpoint_quality,
     estimate,
     milestone,
+    pair_quality,
     scout_keep,
     scout_summary,
     strata,
+    survival_proof,
     target_identity,
+    withheld_short,
     world_seed,
 )
 from short_contract import VERSION as SHORT_VERSION
@@ -244,23 +250,39 @@ def mechanic_audit(obs, own, every, others, context):
                 evidence = mechanic_move(obs, arm, context)
             catalogue.update(mechanic_keys(incumbent, evidence, context))
     return dict(context=context, incumbent=incumbent, catalogue_available=bool(every), catalogue=sorted(catalogue),
-                screened=[], screened_exact=[], rival=None, selected=[]), selected
+                screened=[], screened_exact=[], screened_survival_exact=[], rival=None, selected=[]), selected
 
 
 def finish_mechanic_audit(audit, candidates, own, seen, i, rival):
     """Only race attempts are screened; exact support and fixed confirmation stay separate."""
-    screened, supported = set(), set()
+    screened, supported, survival_supported = set(), set(), set()
     for arm, evidence in candidates.items():
         worlds = seen.get((i, arm), ())
         if worlds:
             keys = mechanic_keys(audit["incumbent"], evidence, audit["context"])
             screened.update(keys)
-            if any(a is not None and b is not None and not a[3] and not b[3] for a, b in zip(seen.get((i, own), ()), worlds)):
+            pairs = list(zip(seen.get((i, own), ()), worlds))
+            if any(pair_quality(a, b) == 0 for a, b in pairs):
                 supported.update(keys)
-    audit.update(screened=sorted(screened), screened_exact=sorted(supported))
+            if any(a is not None and b is not None and len(a) == len(b) == 11 and pair_quality(a, b, "survival") == 0 for a, b in pairs):
+                survival_supported.update(keys)
+    audit.update(screened=sorted(screened), screened_exact=sorted(supported), screened_survival_exact=sorted(survival_supported))
     if rival is not None:
         audit["rival"] = candidates[rival]
         audit["selected"] = sorted(mechanic_keys(audit["incumbent"], audit["rival"], audit["context"]))
+
+
+def protect_source_macro(root, own, inputs, packet):
+    """Historical source actions are legal contenders, never assumed good teachers."""
+    source = int(root["source_action"]), tuple(root["source_picks"])
+    if source == own:
+        return None, "same_incumbent"
+    try:
+        exact.decision_disposition(inputs[2], inputs[3], inputs[4], packet.zone_counts,
+                                   np.array([source[0]], np.int32), exact.pad_macro(*source)[None, :])
+    except ValueError:
+        return None, "actor_illegal"
+    return source, "protected_contender"
 
 
 class Labeller(SuccessorNative):
@@ -310,6 +332,9 @@ class Labeller(SuccessorNative):
             except CandidateTargetShortage as e:
                 out[i] = str(e)
                 continue
+            source, root["source_contender"] = protect_source_macro(root, own, b, packet)
+            if source is not None and source not in every:
+                every.append(source)
             # Existing actor-validated declared candidates are public evidence;
             # ambiguous generic PLAY is not assigned an invented category.
             classes = collections.defaultdict(set)
@@ -318,6 +343,10 @@ class Labeller(SuccessorNative):
                     classes[sum(1 << x for x in picks)].add(NAMES[a])
             evidence = {}
             others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]), classes, evidence)
+            if source is not None and source not in others:
+                others.append(source)
+            evidence["total"] = len(others)
+            evidence["source_contender"] = root["source_contender"]
             root["proposal_coverage"] = evidence
             root["mechanic_audit"], self.mechanic_candidates[i] = mechanic_audit(b[0][0], own, every, others, context)
             if self.redraw([(i, self.screening_seed(i, w)) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
@@ -330,7 +359,7 @@ class Labeller(SuccessorNative):
             if len(others) >= self.n:
                 raise ValueError("more alternatives than lanes")
             same = self.rejoining(model, dev, i, [own, *others]) if others else set()
-            others = [arm for arm in others if arm not in same]
+            others = [arm for arm in others if arm not in same or arm == source]
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
         # Even if the incumbent survives every scout world, another arm can
         # preserve survival while improving the build. Do not remove it.
@@ -423,13 +452,15 @@ class Labeller(SuccessorNative):
     def play_out(self, model, dev, tasks):
         """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
 
-        Short puzzles append [milestone reached, settled cash delta, next capacity, boss capacity, public endpoint].
+        Short puzzles append [milestone reached, settled cash delta, next capacity, boss capacity,
+        public endpoint, survival receipt, full-path valid]. A later failure may withhold
+        diagnostics without erasing a previously observed blind-clear receipt.
         Local survival never replaces true terminal won.
         """
         results, queue, job = {}, iter(tasks), [None] * self.n
         live, blinds, age = np.zeros(self.n, np.uint8), np.zeros(self.n, int), np.zeros(self.n, int)
         root_cash = np.zeros(self.n, np.float64)
-        play_roots = [None] * self.n
+        play_roots, survival = [None] * self.n, [None] * self.n
         act = np.empty(self.n, np.int32)
         picks = np.empty((self.n, exact.WIDTH), np.int32)
         while True:
@@ -461,6 +492,7 @@ class Labeller(SuccessorNative):
                     for lane in lanes:
                         obs = self.buf[0][lane]
                         root_cash[lane] = float(obs[12])
+                        survival[lane] = None
                         play_roots[lane] = (int(obs[10]), int(obs[11]), int(obs[26])) if self.rows[job[lane][0]]["kind"] == "play" else None
             if not live.any():
                 return results
@@ -482,9 +514,9 @@ class Labeller(SuccessorNative):
             while going.any():
                 try:
                     on, *moves = self.decide(model, dev, going)
-                except exact.UnsupportedPublicEvidence as e:
+                except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
                     for lane in {i for i, _ in e.details}:
-                        results[job[lane]] = None
+                        results[job[lane]] = withheld_short(survival[lane]) if self.short else None
                         live[lane] = going[lane] = 0
                     continue
                 act[on], picks[on] = moves
@@ -516,6 +548,10 @@ class Labeller(SuccessorNative):
                         # Never roll into a second blind when the first shop
                         # was not observed. RoundEval must still cash out.
                         bad[lane] |= blinds[lane] != 1 or int(self.buf[0][lane, :10].argmax()) != 2
+                    survival[lane] = capture_survival(survival[lane], kind=root["kind"], clears=int(info["blinds"][lane]),
+                                                      won=bool(info["won"][lane]), terminated=bool(info["terminated"][lane]),
+                                                      reached=bool(reached[lane]), invalid=bool(bad[lane]),
+                                                      approximate=bool(info["approximate_rng_order"][lane]), step=int(age[lane]))
             finished = bad | info["terminated"].astype(bool) | reached
             caps, endpoints = {}, {}
             ready = (reached & ~bad & ~info["terminated"].astype(bool)).astype(np.uint8)
@@ -541,13 +577,13 @@ class Labeller(SuccessorNative):
                 if not self.short and len(results) % 200 == 0:
                     print(f"  {len(results)}/{len(tasks)}", flush=True)
                 if bad[lane]:
-                    results[job[lane]] = None
+                    results[job[lane]] = withheld_short(survival[lane]) if self.short else None
                 else:
                     row = [int(info["won"][lane]), int(info["ante"][lane]), 0 if self.horizon else int(blinds[lane]),
                            int(info["approximate_rng_order"][lane])]
                     if self.short:
                         cash = float(self.buf[0][lane, 12]) - root_cash[lane] if lane in endpoints else None
-                        row += [int(reached[lane]), cash, *caps.get(lane, (None, None)), endpoints.get(lane)]
+                        row += [int(reached[lane]), cash, *caps.get(lane, (None, None)), endpoints.get(lane), survival[lane], True]
                     results[job[lane]] = row
                 live[lane] = 0
 
@@ -559,18 +595,21 @@ def one_sided(better, worse):
 
 
 def compare(x, y, short=False):
-    """y against x over the worlds both have: wins first, blinds beaten as the finer measure."""
-    both = [(a, b) for a, b in zip(x, y, strict=True) if a is not None and b is not None]
+    """Complete-case diagnostics only; never confuse proof and full endpoint."""
+    both = [(a, b) for a, b in zip(x, y, strict=True) if endpoint_quality(a) is not None and endpoint_quality(b) is not None]
     row = dict(worlds=len(both), diagnostic_complete_case=True)
-    for name, at in (("win", 0), ("blinds", 2)) + ((("survival", 4),) if short else ()):
-        d = [b[at] - a[at] for a, b in both]
+    measures = {name: [b[at] - a[at] for a, b in both] for name, at in (("win", 0), ("blinds", 2))}
+    if short:
+        measures["survival"] = [survival_proof(b)[0] - survival_proof(a)[0] for a, b in zip(x, y, strict=True)
+                                if pair_quality(a, b, "survival") is not None]
+    for name, d in measures.items():
         up, down = sum(v > 0 for v in d), sum(v < 0 for v in d)
         row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(one_sided(up, down), 5))
     if short:
         cash = cash_differences(x, y, len(x))
         row["cash_delta_diagnostic"] = dict(worlds=len(cash), mean=round(float(np.mean(cash)), 3) if cash else None)
         for name, at in (("next_capacity", 6), ("boss_capacity", 7)):
-            ds = [b[at] - a[at] for a, b in both if a[4] and b[4] and a[at] is not None and b[at] is not None and a[8] is not None and a[8] == b[8]]
+            ds = [b[at] - a[at] for a, b in both if pair_quality(a, b, "capacity") == 0 and a[at] is not None and b[at] is not None]
             row[name] = dict(worlds=len(ds), mean=round(float(np.mean(ds)), 3) if ds else None)
     return row
 
@@ -593,7 +632,7 @@ def race(arms, rounds, play, short=False):
         for i, v in left.items():
             if i in dull:
                 continue
-            if r == 0 and len({json.dumps([x and (x[:3] if not short else x[4:]) for x in seen[i, arm]]) for arm in v}) == 1:
+            if r == 0 and len({json.dumps([x and (x[:3] if not short else x) for x in seen[i, arm]]) for arm in v}) == 1:
                 dull.add(i)  # every move ends the same: nothing to teach here
                 continue
             keep = 2 if r == len(rounds) - 1 else max(3, math.ceil(len(v) / 3))
@@ -666,7 +705,7 @@ def judge(model, dev, roots, args, receipt):
         objectives = ("survival", "capacity") if args.short else ("terminal",)
         confirmed = {objective: estimate(a, b, objective, args.confirm) for objective in objectives}
         yield dict(root=root, race=[[x, seen[i, x]] for x in ready[i]], screened_rival=arm,
-                   race_nomination=nomination, confirmation=dict(first=REJOIN_WORLDS + first, **strata(a, b, args.confirm)),
+                   race_nomination=nomination, confirmation=confirmation_receipt(a, b, args.confirm, REJOIN_WORLDS + first, args.short),
                    confirmed=confirmed, result=compare(a, b, args.short), outcomes=dict(own=a, rival=b))
 
 
@@ -791,7 +830,7 @@ def prior_attempts(rows, previous, current_sources, group_index, current_scope=N
                 raise ValueError("skip labels lack paired nomination receipt")
             own, rival = row["outcomes"]["own"], row["outcomes"]["rival"]
             n = previous["confirm"]
-            if row["confirmation"] != dict(first=previous["rejoin"] + sum(previous["rounds"]), **strata(own, rival, n)):
+            if row["confirmation"] != confirmation_receipt(own, rival, n, previous["rejoin"] + sum(previous["rounds"]), bool(previous["short"])):
                 raise ValueError("skip paired confirmation receipt differs")
             objectives = ("survival", "capacity") if previous["short"] else ("terminal",)
             qualified = {objective: estimate(own, rival, objective, n) for objective in objectives}

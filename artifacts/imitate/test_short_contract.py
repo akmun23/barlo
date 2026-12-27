@@ -3,9 +3,11 @@ import json
 import numpy as np
 from short_contract import (
     VERSION,
+    capture_survival,
     cash_differences,
     check_header,
     check_source,
+    confirmation_receipt,
     differences,
     estimate,
     held,
@@ -15,8 +17,13 @@ from short_contract import (
     scout_summary,
     strata,
     target_identity,
+    withheld_short,
     world_seed,
 )
+
+
+def short_row(row):
+    return [*row, [int(row[4]), int(row[3]), 1, "blind_clear" if row[4] else "terminal_loss"], True]
 
 
 def test_equal_public_milestone_and_terminal():
@@ -37,9 +44,9 @@ def test_equal_public_milestone_and_terminal():
 
 def test_fixed_bank_and_auxiliary_contract():
     endpoint = [0, 4, 1, 13, 7.0, 8.0]
-    a = [0, 4, 2, 0, 1, 6, 0.2, 0.3, endpoint]
-    b = [0, 4, 2, 0, 1, 4, 0.7, 0.4, endpoint]
-    c = [0, 3, 1, 0, 0, 20, None, None, None]
+    a = short_row([0, 4, 2, 0, 1, 6, 0.2, 0.3, endpoint])
+    b = short_row([0, 4, 2, 0, 1, 4, 0.7, 0.4, endpoint])
+    c = short_row([0, 3, 1, 0, 0, 20, None, None, None])
     assert differences([a], [b], "terminal", 1) == [0]
     assert differences([a], [b], "survival", 1) == [0]
     assert differences([a], [b], "capacity", 1) == [1]
@@ -54,9 +61,9 @@ def test_fixed_bank_and_auxiliary_contract():
     approximate = [*b[:3], 1, *b[4:]]
     assert strata([a] * 8, [b] * 6 + [approximate, None], 8) == dict(expected=8, observed=8, exact=6, approximate=1, withheld=1)
     assert estimate([a] * 8, [b] * 7 + [approximate], "capacity", 8)["direction"] == "abstain"
-    assert differences([a], [[*b[:8], [0, 4, 1, 14, 7.0, 8.0]]], "capacity", 1) == []
+    assert differences([a], [[*b[:8], [0, 4, 1, 14, 7.0, 8.0], *b[9:]]], "capacity", 1) == []
     assert differences([a], [[*b[:6], 0.22, *b[7:]]], "capacity", 1) == [0]
-    assert differences([a], [[1, *b[1:8], None]], "capacity", 1) == []
+    assert differences([a], [[1, *b[1:8], None, *b[9:]]], "capacity", 1) == []
 
 
 def test_target_identity_uses_public_observation():
@@ -118,9 +125,9 @@ def test_play_cash_endpoint_uses_next_slot_and_same_round():
 
 def test_cash_scout_retains_incumbent_and_economic_arm_under_same_budget():
     endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
-    own = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
-    capacity = [0, 3, 1, 0, 1, 2., .7, .8, endpoint]
-    economic = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    own = short_row([0, 3, 1, 0, 1, 4., .2, .3, endpoint])
+    capacity = short_row([0, 3, 1, 0, 1, 2., .7, .8, endpoint])
+    economic = short_row([0, 3, 1, 0, 1, 7., .19, .29, endpoint])
     assert rank([capacity], True) > rank([own], True) > rank([economic], True)
     arms = [10, 11, 12, 13]
     bank = {10: [own]*8, 11: [capacity]*8, 12: [economic]*8, 13: [own]*8}
@@ -134,28 +141,28 @@ def test_cash_scout_retains_incumbent_and_economic_arm_under_same_budget():
 
 def test_cash_scout_excludes_unmatched_quality_and_real_tradeoffs():
     endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
-    a = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
-    b = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    a = short_row([0, 3, 1, 0, 1, 4., .2, .3, endpoint])
+    b = short_row([0, 3, 1, 0, 1, 7., .19, .29, endpoint])
     for invalid in (None, [*b[:3], 1, *b[4:]], [*b[:4], 0, *b[5:]],
-                    [*b[:8], [0, 4, 1, 13, 7.0, 8.0]], [*b[:6], None, *b[7:]]):
+                    [*b[:8], [0, 4, 1, 13, 7.0, 8.0], *b[9:]], [*b[:6], None, *b[7:]]):
         assert not scout_summary([a]*8, [b]*7 + [invalid])["economic"]
     # Negative aggregate cash, and large mean capacity losses on either axis,
     # lose the economy reservation (not a verdict against the move).
     assert not scout_summary([a]*8, [b]*5 + [[*b[:5], -10., *b[6:]]]*3)["economic"]
-    for adverse in ([*b[:7], .1, endpoint], [*b[:6], .0, *b[7:]]):
+    for adverse in ([*b[:7], .1, endpoint, *b[9:]], [*b[:6], .0, *b[7:]]):
         q = scout_summary([a]*8, [adverse]*8)
         assert q["cash_candidate"] and not q["economic"]
     # A survival win is real progress even if it is less economical.
-    fail = [0, 3, 1, 0, 0, None, None, None, None]
+    fail = short_row([0, 3, 1, 0, 0, None, None, None, None])
     bank = {0: [a]*7 + [fail], 1: [b]*7 + [fail], 2: [a]*8}
     assert scout_keep([0, 1, 2], bank, 2) == [0, 2]
 
 
 def test_cash_scout_keeps_stochastic_tradeoff_and_reports_downside():
     endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
-    a = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
-    b = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
-    adverse = [0, 3, 1, 0, 1, 2., .1, .2, endpoint]
+    a = short_row([0, 3, 1, 0, 1, 4., .2, .3, endpoint])
+    b = short_row([0, 3, 1, 0, 1, 7., .19, .29, endpoint])
+    adverse = short_row([0, 3, 1, 0, 1, 2., .1, .2, endpoint])
     q = scout_summary([a]*8, [b]*7 + [adverse])
     assert q["economic"] and q["cash"] == 19/8
     assert q["cash_better"] == 7 and q["cash_worse"] == 1 and q["cash_worst"] == -2
@@ -166,19 +173,19 @@ def test_cash_scout_keeps_stochastic_tradeoff_and_reports_downside():
 
 def test_cash_requires_complete_exact_same_endpoint_both_survive():
     endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
-    a = [0, 3, 1, 0, 1, 4., None, None, endpoint]
-    b = [0, 3, 1, 0, 1, 7., None, None, endpoint]
+    a = short_row([0, 3, 1, 0, 1, 4., None, None, endpoint])
+    b = short_row([0, 3, 1, 0, 1, 7., None, None, endpoint])
     assert cash_differences([a], [b], 1) == [3.]
     assert differences([a], [b], "survival", 1) == [0]
     assert differences([a], [b], "capacity", 1) == []
     assert cash_differences([a], [None], 1) == []
     assert cash_differences([a], [[*b[:3], 1, *b[4:]]], 1) == []
     assert cash_differences([a], [[*b[:4], 0, *b[5:]]], 1) == []
-    assert cash_differences([a], [[*b[:8], None]], 1) == []
-    assert cash_differences([a], [[*b[:8], [*endpoint[:-1], 10]]], 1) == []
+    assert cash_differences([a], [[*b[:8], None, *b[9:]]], 1) == []
+    assert cash_differences([a], [[*b[:8], [*endpoint[:-1], 10], *b[9:]]], 1) == []
     assert rank([a], True) == rank([b], True)  # cash is record-only
     try:
-        check_header({"short_schema": "public-milestone-v2"}, {"short_schema": VERSION})
+        check_header({"short_schema": "public-milestone-v3"}, {"short_schema": VERSION})
     except ValueError:
         pass
     else:
@@ -186,8 +193,46 @@ def test_cash_requires_complete_exact_same_endpoint_both_survive():
 
 
 def test_native_numpy_cash_scout_roundtrips_json():
-    a = [0, 3, 1, 0, np.int32(1), np.float64(3), np.float32(.2), np.float32(.3), [3, 3, 2, 13, 7.5, 8.0, 9]]
+    a = short_row([0, 3, 1, 0, np.int32(1), np.float64(3), np.float32(.2), np.float32(.3), [3, 3, 2, 13, 7.5, 8.0, 9]])
     b = [*a[:5], np.float64(6), *a[6:]]
     summary = scout_summary([a] * 8, [b] * 8)
     assert summary["economic"] and summary["cash_better"] == 8
     assert json.loads(json.dumps(summary)) == summary
+
+
+
+def test_exact_clear_prefix_survives_later_approximation_but_not_for_economy():
+    loss = short_row([0, 1, 0, 0, 0, None, None, None, None])
+    proof = capture_survival(None, kind="play", clears=1, won=False, terminated=False, reached=False,
+                             invalid=False, approximate=False, step=2)
+    assert proof == [1, 0, 2, "blind_clear"]
+    assert capture_survival(proof, kind="play", clears=0, won=False, terminated=False, reached=True,
+                            invalid=False, approximate=True, step=3) == proof
+    endpoint = [3, 1, 2, 13, 7., 8., 1]
+    clear = [0, 1, 1, 1, 1, 4., .2, .3, endpoint, proof, True]
+    bad_after = withheld_short(proof)
+    assert estimate([loss]*8, [clear]*8, "survival", 8)["direction"] == "rival"
+    assert estimate([loss]*8, [bad_after]*8, "survival", 8)["direction"] == "rival"
+    assert estimate([loss]*8, [bad_after]*8, "terminal", 8)["direction"] == "abstain"
+    assert cash_differences([clear]*8, [clear]*8, 8) == []
+    assert estimate([clear]*8, [clear]*8, "capacity", 8)["direction"] == "abstain"
+    receipt = confirmation_receipt([loss]*8, [bad_after]*8, 8, 10, True)
+    assert receipt["withheld"] == 8 and receipt["objectives"]["survival"]["exact"] == 8
+    assert receipt["objectives"]["capacity"]["withheld"] == 8
+    summary = scout_summary([loss]*8, [bad_after]*8)
+    assert summary["complete"] and summary["survival"] == 1 and not summary["economic"]
+
+
+def test_invalid_clear_and_full_path_milestone_are_not_exact_prefixes():
+    import pytest
+
+    base = dict(kind="play", clears=1, won=False, terminated=False, reached=True, step=1)
+    assert capture_survival(None, **base, invalid=True, approximate=False) is None
+    approximate = capture_survival(None, **base, invalid=False, approximate=True)
+    assert approximate == [1, 1, 1, "blind_clear"]
+    assert estimate([withheld_short(approximate)]*8, [withheld_short(approximate)]*8, "survival", 8)["n"] == 0
+    nonplay = capture_survival(None, **dict(base, kind="shop"), invalid=False, approximate=True)
+    assert nonplay == [1, 1, 1, "milestone"] and withheld_short(nonplay) is None
+    assert capture_survival(None, **dict(base, kind="shop"), invalid=True, approximate=False) is None
+    with pytest.raises(ValueError):
+        strata([[0, 3, 1, 0, 1, None, None, None, None]], [None], 1, "survival")

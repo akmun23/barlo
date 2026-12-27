@@ -96,7 +96,7 @@ def test_mechanic_coverage_reports_screened_not_confirmed_and_schema():
     from short_contract import check_header
 
     audit = dict(catalogue_available=True, catalogue=["family:PLAY", "family:DISCARD"], screened=["family:PLAY", "family:DISCARD"],
-                 screened_exact=["family:PLAY"], selected=["family:PLAY"], context={"jokers": []})
+                 screened_exact=["family:PLAY"], screened_survival_exact=[], selected=["family:PLAY"], context={"jokers": []})
     row = dict(root=dict(deck="b_blue", ante=4, mechanic_audit=audit), status="abstain")
     c = tl.mechanic_coverage([row], [True])["contrasts"]
     assert c["held|b_blue|4|family:PLAY|abstained"] == 1
@@ -112,8 +112,8 @@ def test_nomination_receipt_is_not_confirmation_or_cash_training():
     from short_contract import SCOUT_SCHEMA, check_header, estimate
 
     endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
-    own = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
-    rival = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    own = [0, 3, 1, 0, 1, 4., .2, .3, endpoint, [1, 0, 1, "blind_clear"], True]
+    rival = [0, 3, 1, 0, 1, 7., .19, .29, endpoint, [1, 0, 1, "blind_clear"], True]
     a, b = [own] * 8, [rival] * 8
     nomination = race_nomination(a, b, True)
     assert nomination["reason"] == "economic_scout" and nomination["paired"]["cash"] == 3

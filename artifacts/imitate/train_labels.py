@@ -37,9 +37,9 @@ from short_contract import (
     SOURCE_SCHEMA,
     check_header,
     check_source,
+    confirmation_receipt,
     estimate,
     held,
-    strata,
     world_seed,
 )
 from short_contract import VERSION as SHORT_VERSION
@@ -82,7 +82,7 @@ def verify_mechanic_audit(row):
     audit = root["mechanic_audit"]
     own = audit["incumbent"]
     if (own["action"] != NAMES[root["action"]] or own["picks"] != root["picks"]
-            or not set(audit["screened_exact"]) <= set(audit["screened"]) <= set(audit["catalogue"])):
+            or not (set(audit["screened_exact"]) | set(audit["screened_survival_exact"])) <= set(audit["screened"]) <= set(audit["catalogue"])):
         raise ValueError("mechanic audit does not match root or catalogue")
     if "screened_rival" in row:
         rival = audit["rival"]
@@ -110,6 +110,8 @@ def mechanic_coverage(rows, apart):
             counts[(*prefix, key, "screened" if key in screened else "missing_screening")] += 1
             if key in exact:
                 counts[(*prefix, key, "screened_exact")] += 1
+            if key in audit["screened_survival_exact"]:
+                counts[(*prefix, key, "screened_survival_exact")] += 1
             if key in selected:
                 counts[(*prefix, key, "selected")] += 1
                 outcome = {"rival": "confirmed_positive", "own": "confirmed_negative", "abstain": "abstained"}[status]
@@ -189,7 +191,7 @@ def load(paths, objective, receipt, model_sha):
             if "result" in r:
                 verify_nomination(r, short, sum(head["rounds"]))
                 a, b = r["outcomes"]["own"], r["outcomes"]["rival"]
-                if r["confirmation"] != dict(first=first, **strata(a, b, expected)):
+                if r["confirmation"] != confirmation_receipt(a, b, expected, first, short):
                     raise ValueError("paired confirmation receipt differs")
                 validated = estimate(a, b, objective, expected)
                 if validated != r["confirmed"][objective]:

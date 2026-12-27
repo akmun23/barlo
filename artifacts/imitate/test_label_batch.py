@@ -85,7 +85,8 @@ def test_short_puzzles_end_at_public_milestone(setup):
             root, result = roots[t[0]], short[t]
             assert not result[0] or whole[t][0]
             if root["kind"] == "play":
-                assert result[4] == bool(whole[t][2] >= 1 or whole[t][0])
+                if result[9] is not None:
+                    assert result[9][0] == bool(whole[t][2] >= 1 or whole[t][0])
                 if result[8] is not None:
                     assert result[8][0] == 3 and result[4] and result[5] is not None
                 else:
@@ -508,7 +509,7 @@ def test_fresh_quota_filters_skip_and_resume_after_stable_shard():
 
 
 def test_prior_attempts_match_receipt_source_and_world_without_counting_abstain():
-    from short_contract import estimate, strata
+    from short_contract import confirmation_receipt, estimate
 
     header = {k: "same" for k in lb.ATTEMPT_RECEIPT_FIELDS}
     header.update(native="native", short=False, confirm=8, rejoin=2, rounds=[1], sources=[dict(path="p", sha="s", header={})],
@@ -528,7 +529,7 @@ def test_prior_attempts_match_receipt_source_and_world_without_counting_abstain(
     a = [[0, 2, 1, 1]] * 8  # approximate: attempted but never qualified
     b = [[1, 8, 2, 1]] * 8
     row = dict(root=root, native="native", result={}, race_nomination={}, outcomes=dict(own=a, rival=b),
-               confirmation=dict(first=3, **strata(a, b, 8)), confirmed=dict(terminal=estimate(a, b, "terminal", 8)))
+               confirmation=confirmation_receipt(a, b, 8, 3, False), confirmed=dict(terminal=estimate(a, b, "terminal", 8)))
     attempts, counts = lb.prior_attempts([row], header, {"p": source}, groups)
     assert attempts == {("L0", (1, 2)): "abstained"} and counts["abstained"] == 1 and not counts["qualified"]
     assert lb.prior_attempts([dict(row, root=dict(root, source_sha="other"))], header, {"p": source}, groups)[0] == {}
@@ -584,3 +585,22 @@ def test_sampling_scope_resume_and_overlapping_prior_receipts():
     assert attempts == {("L0", (0, 1)): "skipped"} and counts["ignored_outside_scope"] == 1
     with pytest.raises(ValueError):
         lb.prior_attempts(rows, dict(previous, sampling_scope=target), {"p": source}, {"L0": 0, "L1": 1}, default)
+
+
+
+def test_source_macro_is_actor_validated_and_protected_without_preference(monkeypatch):
+    root = dict(source_action=lb.NAMES.index("DISCARD"), source_picks=[2, 1])
+    own = lb.NAMES.index("PLAY"), (0,)
+    inputs = [None] * 5
+    seen = []
+    def disposition(mask, spec, hctx, counts, actions, picks):
+        seen.append((int(actions[0]), tuple(picks[0][picks[0] >= 0])))
+    monkeypatch.setattr(lb.exact, "decision_disposition", disposition)
+    packet = SimpleNamespace(zone_counts=None)
+    assert lb.protect_source_macro(root, own, inputs, packet) == ((root["source_action"], (2, 1)), "protected_contender")
+    assert seen == [(root["source_action"], (2, 1))]
+    assert lb.protect_source_macro(root, seen[0], inputs, packet) == (None, "same_incumbent")
+    def illegal(*_):
+        raise ValueError("masked source")
+    monkeypatch.setattr(lb.exact, "decision_disposition", illegal)
+    assert lb.protect_source_macro(root, own, inputs, packet) == (None, "actor_illegal")

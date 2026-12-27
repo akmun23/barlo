@@ -1,17 +1,19 @@
 """Research-only short outcome schema, independent of the simulator.
 
 Legacy terminal outcomes remain [won, ante, blinds, approximate]. Short
-outcomes append [reached, cash_delta, next_capacity, boss_capacity, public_endpoint].
+outcomes append [reached, cash_delta, next_capacity, boss_capacity, public_endpoint,
+survival_receipt, full_path_valid]. A receipt proves survival at its own step,
+not the subsequent cash-out/shop trajectory. A withheld full path has null full fields.
 Cash delta is actual settled balance minus root balance, never an unpaid RoundEval
 reward. A final terminal win has no settled shop endpoint. Cash is diagnostic only.
 """
 from hashlib import blake2b
 from math import comb, isfinite, log
 
-VERSION = "public-milestone-v3"
-CONFIRMATION = "complete-exact-bank-v2"
+VERSION = "public-milestone-v4"
+CONFIRMATION = "objective-exact-bank-v3"
 SOURCE_SCHEMA = "reserved-puzzle-source-v1"
-SCOUT_SCHEMA = "paired-economic-scout-v1"
+SCOUT_SCHEMA = "paired-economic-scout-v2"
 CAPACITY_EPS = log(1.05)
 
 
@@ -24,6 +26,77 @@ def milestone(kind, root_ante, ante, blinds, won, terminated, state):
     # passed the shop without an observed settled shop; survival is known,
     # but no economy endpoint can be certified in that case.
     return blinds == 1 and state in (0, 3) if kind == "play" else ante == root_ante + 1 and state == 0
+
+
+def capture_survival(previous, *, kind, clears, won, terminated, reached, invalid, approximate, step):
+    """Immutable proof step. Never infer a clear from an invalid combined step."""
+    if previous is not None or invalid:
+        return previous
+    if kind == "play":
+        if clears == 1:
+            return [1, int(approximate), int(step), "blind_clear"]
+        if terminated and not won:
+            return [0, int(approximate), int(step), "terminal_loss"]
+        return None
+    if reached:
+        return [1, int(approximate), int(step), "milestone"]
+    if terminated and not won:
+        return [0, int(approximate), int(step), "terminal_loss"]
+    return None
+
+
+def withheld_short(proof):
+    """Only a prior actual blind clear survives later full-path invalidity."""
+    return [None] * 9 + [proof, False] if proof is not None and proof[3] == "blind_clear" else None
+
+
+def survival_proof(row):
+    if row is None:
+        return None
+    if len(row) != 11 or type(row[10]) is not bool:
+        raise ValueError("unsupported short survival receipt")
+    proof = row[9]
+    if proof is not None:
+        if (len(proof) != 4 or proof[0] not in (0, 1) or proof[1] not in (0, 1) or proof[2] < 1
+                or proof[3] not in ("blind_clear", "terminal_loss", "milestone")
+                or (proof[0] == 0) != (proof[3] == "terminal_loss")):
+            raise ValueError("invalid short survival receipt")
+        if not row[10] and (proof[3] != "blind_clear" or any(x is not None for x in row[:9])):
+            raise ValueError("invalid withheld full-path receipt")
+        if row[10] and proof[3] != "blind_clear" and (proof[0] != row[4] or proof[1] != row[3]):
+            raise ValueError("non-play proof must use full-path quality")
+    return proof
+
+
+def endpoint_quality(row):
+    """Full path approximation flag, or None when diagnostics are withheld."""
+    if row is None:
+        return None
+    if len(row) == 11:
+        survival_proof(row)
+        if not row[10]:
+            return None
+    elif len(row) != 4:
+        raise ValueError("unsupported outcome schema")
+    if row[3] not in (0, 1):
+        raise ValueError("invalid full-path quality")
+    return int(row[3])
+
+
+def pair_quality(a, b, objective="endpoint"):
+    """0 exact, 1 approximate, None withheld for this objective only."""
+    if objective == "survival":
+        ap, bp = survival_proof(a), survival_proof(b)
+        return None if ap is None or bp is None else int(bool(ap[1] or bp[1]))
+    ap, bp = endpoint_quality(a), endpoint_quality(b)
+    if ap is None or bp is None:
+        return None
+    if objective in ("capacity", "cash"):
+        at = 6 if objective == "capacity" else 5
+        if not (len(a) == len(b) == 11 and a[4] and b[4] and a[8] is not None and a[8] == b[8]
+                and a[at] is not None and b[at] is not None and isfinite(a[at]) and isfinite(b[at])):
+            return None
+    return int(bool(ap or bp))
 
 
 def target_identity(obs, ante, round_ctx, *, play_root=None):
@@ -54,38 +127,39 @@ def target_identity(obs, ante, round_ctx, *, play_root=None):
 
 def cash_differences(x, y, expected):
     """Diagnostic paired dollar deltas, no survival or capacity substitution."""
-    if len(x) != expected or len(y) != expected or strata(x, y, expected)["exact"] != expected:
-        return []
-    if not all(a[4] and b[4] and a[8] is not None and a[8] == b[8]
-               and a[5] is not None and b[5] is not None and isfinite(a[5]) and isfinite(b[5])
-               for a, b in zip(x, y, strict=True)):
+    if len(x) != expected or len(y) != expected or strata(x, y, expected, "cash")["exact"] != expected:
         return []
     return [float(b[5]) - float(a[5]) for a, b in zip(x, y, strict=True)]
 
 
-def strata(x, y, expected):
+def strata(x, y, expected, objective="endpoint"):
     counts = dict(expected=expected, observed=0, exact=0, approximate=0, withheld=max(0, expected - min(len(x), len(y))))
     for a, b in zip(x, y):
         counts["observed"] += 1
-        counts["withheld" if a is None or b is None else "approximate" if a[3] or b[3] else "exact"] += 1
+        q = pair_quality(a, b, objective)
+        counts["withheld" if q is None else "approximate" if q else "exact"] += 1
     return counts
 
 
+def confirmation_receipt(x, y, expected, first, short):
+    objectives = ("survival", "capacity") if short else ("terminal",)
+    receipt = dict(first=first, **strata(x, y, expected), objectives={o: strata(x, y, expected, o) for o in objectives})
+    if short:
+        receipt["cash_diagnostic"] = strata(x, y, expected, "cash")
+    return receipt
+
+
 def differences(x, y, objective, expected):
-    if len(x) != expected or len(y) != expected or strata(x, y, expected)["exact"] != expected:
+    if len(x) != expected or len(y) != expected or strata(x, y, expected, objective)["exact"] != expected:
         return []
-    if objective in ("terminal", "survival"):
-        at = 0 if objective == "terminal" else 4
-        if any(a[at] not in (0, 1) or b[at] not in (0, 1) for a, b in zip(x, y, strict=True)):
+    if objective == "survival":
+        return [int(survival_proof(b)[0]) - int(survival_proof(a)[0]) for a, b in zip(x, y, strict=True)]
+    if objective == "terminal":
+        if any(a[0] not in (0, 1) or b[0] not in (0, 1) for a, b in zip(x, y, strict=True)):
             raise ValueError("nonbinary confirmation target")
-        return [b[at] - a[at] for a, b in zip(x, y, strict=True)]
+        return [int(b[0]) - int(a[0]) for a, b in zip(x, y, strict=True)]
     if objective != "capacity":
         raise ValueError(objective)
-    # Both arms survive every predeclared world, with comparable endpoint previews.
-    if not all(a[4] and b[4] and a[8] is not None and a[8] == b[8]
-               and a[6] is not None and b[6] is not None
-               and isfinite(a[6]) and isfinite(b[6]) for a, b in zip(x, y, strict=True)):
-        return []
     return [int(b[6] - a[6] >= CAPACITY_EPS) - int(a[6] - b[6] >= CAPACITY_EPS)
             for a, b in zip(x, y, strict=True)]
 
@@ -107,12 +181,11 @@ def estimate(x, y, objective, expected):
 
 def rank(outcomes, short):
     rows = [o for o in outcomes if o is not None]
-    if not rows:
-        return (-1., -float("inf")) if short else -1.
     if not short:
-        return sum(o[0] + .02 * o[2] for o in rows) / len(rows)
-    cap = [o[6] for o in rows if o[4] and o[6] is not None]
-    return (sum(o[4] for o in rows) / len(rows), sum(cap) / len(cap) if cap else -float("inf"))
+        return sum(o[0] + .02 * o[2] for o in rows) / len(rows) if rows else -1.
+    proofs = [p for o in rows if (p := survival_proof(o)) is not None]
+    cap = [o[6] for o in rows if endpoint_quality(o) == 0 and o[4] and o[6] is not None]
+    return (sum(p[0] for p in proofs) / len(proofs) if proofs else -1., sum(cap) / len(cap) if cap else -float("inf"))
 
 
 def scout_summary(own, rival):
@@ -125,18 +198,18 @@ def scout_summary(own, rival):
     if len(own) != len(rival) or not own:
         raise ValueError("screening requires matched nonempty world banks")
     n = len(own)
-    quality = strata(own, rival, n)
-    available = [(a, b) for a, b in zip(own, rival, strict=True) if a is not None and b is not None]
-    exact = [(a, b) for a, b in available if not a[3] and not b[3]]
+    quality = strata(own, rival, n, "survival")
+    full_quality = strata(own, rival, n)
+    available = [(a, b) for a, b in zip(own, rival, strict=True) if pair_quality(a, b, "survival") is not None]
+    exact = [(a, b) for a, b in available if pair_quality(a, b, "survival") == 0]
     paired = exact or available
-    survival = [int(b[4]) - int(a[4]) for a, b in paired]
+    survival = [int(survival_proof(b)[0]) - int(survival_proof(a)[0]) for a, b in paired]
     complete = quality["exact"] == n
     next_delta, boss_delta = [], []
-    if complete and all(a[4] and b[4] and a[8] is not None and a[8] == b[8]
-                        and all(x is not None and isfinite(x) for x in (a[6], a[7], b[6], b[7]))
-                        for a, b in exact):
-        next_delta = [float(b[6]) - float(a[6]) for a, b in exact]
-        boss_delta = [float(b[7]) - float(a[7]) for a, b in exact]
+    full_exact = [(a, b) for a, b in zip(own, rival, strict=True) if pair_quality(a, b, "capacity") == 0]
+    if len(full_exact) == n and all(a[7] is not None and b[7] is not None and isfinite(a[7]) and isfinite(b[7]) for a, b in full_exact):
+        next_delta = [float(b[6]) - float(a[6]) for a, b in full_exact]
+        boss_delta = [float(b[7]) - float(a[7]) for a, b in full_exact]
     cash = cash_differences(own, rival, n)
     cash_mean = sum(cash) / n if cash else None
     next_mean = sum(next_delta) / n if next_delta else None
@@ -149,7 +222,7 @@ def scout_summary(own, rival):
     cash_candidate = bool(cash and cash_mean > 0 and sum(d >= 1 for d in cash) > n // 2)
     economic = bool(cash_candidate and next_delta and boss_delta
                     and next_mean >= -CAPACITY_EPS and boss_mean >= -CAPACITY_EPS)
-    return dict(complete=complete, exact=quality["exact"], paired=len(available),
+    return dict(complete=complete, exact=quality["exact"], paired=len(available), endpoint_quality=full_quality,
                 survival=sum(survival) / len(survival) if survival else None,
                 survival_losses=sum(d < 0 for d in survival),
                 next_capacity=next_mean, boss_capacity=boss_mean,
