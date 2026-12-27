@@ -64,3 +64,24 @@ def test_corpus_manifest_keeps_one_contiguous_origin_and_per_shard_indices():
         heads["1"]["first"] = 102
         with pytest.raises(ValueError, match="nonoverlapping"):
             source.corpus_manifest([Path("0"), Path("1")], {"native": native}, Path("model"))
+
+
+
+def test_small_cohorts_cover_early_middle_and_late_loss_antes():
+    rows = []
+    for deck in range(15):
+        for ante in range(1, 9):
+            rows.append((0, len(rows), 15, 15*(100+ante)+deck, False, ante))
+        for rep in range(3):
+            rows.append((1, len(rows), 15, 15*(200+rep)+deck, True, 8))
+        rows.append((2, len(rows), 0, 15*300+deck, False, 8))  # inherited hold
+    selected = list(select_corpus_games(rows, 3))
+    assert len(selected) == 90
+    assert selected == list(select_corpus_games(list(reversed(rows)), 3))
+    for deck in range(15):
+        losses = [e[5] for e in selected if e[3] % 15 == deck and not e[4]]
+        wins = [e[5] for e in selected if e[3] % 15 == deck and e[4]]
+        assert losses == [8, 1, 5]
+        assert wins == [8]*3
+    assert all(not original_hold(e[2]) for e in selected)
+    assert all(e[5] == 8 for e in select_corpus_games(rows, 1))

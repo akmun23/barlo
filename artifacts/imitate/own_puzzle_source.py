@@ -92,8 +92,16 @@ def select_corpus_games(entries, per_deck):
             grouped[(seed % len(DECKS), bool(won), ante)].append(entry)
     for d in range(len(DECKS)):
         for w in (False, True):
-            cols = [sorted(v, key=lambda e: priority(str(e[3]), 0), reverse=True)
-                    for (deck, outcome, _), v in sorted(grouped.items()) if deck == d and outcome == w]
+            available = {ante: v for (deck, outcome, ante), v in grouped.items() if deck == d and outcome == w}
+            order = []
+            # Long losing trajectories contain early AND late decisions. Start
+            # with the latest loss, then the earliest, then maximize distance
+            # to represented terminal antes rather than taking the lowest N.
+            while available.keys() - set(order):
+                remaining = available.keys() - set(order)
+                ante = max(remaining, key=lambda a: (min(abs(a - x) for x in order) if order else 0, a))
+                order.append(ante)
+            cols = [sorted(available[a], key=lambda e: priority(str(e[3]), 0), reverse=True) for a in order]
             picked = 0
             while any(cols) and picked < per_deck:
                 for col in cols:
