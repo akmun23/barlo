@@ -56,8 +56,12 @@ def corpus_identity(games):
 
 
 def supervision_receipt(games, actor_receipt, start_sha, only_value, value_weight):
-    return dict(schema=SUPERVISION_SCHEMA, corpus=corpus_identity(games), actor=actor_receipt,
-                start_sha=start_sha, only_value=bool(only_value), value_weight=float(value_weight))
+    clean = getattr(games, "clean_manifest_hashes", ())
+    receipt = dict(schema=SUPERVISION_SCHEMA, corpus=corpus_identity(games), actor=actor_receipt,
+                   start_sha=start_sha, only_value=bool(only_value), value_weight=float(value_weight))
+    if clean:
+        receipt.update(schema=SUPERVISION_SCHEMA + "+canonical-clean-view-v2", clean_manifests=list(clean))
+    return receipt
 
 
 def require_resume_receipt(state, expected):
@@ -74,8 +78,16 @@ def held_out(index):
 class Games:
     """Recorded games of any source: how each starts, its moves and whether it was won."""
 
-    def __init__(self, paths):
+    def __init__(self, paths, clean_manifests=()):
         self.start, won, n, self.source, moves, held, good_ = [], [], [], [], [], [], []
+        clean = None
+        if clean_manifests:
+            from clean_own_replay import CleanViews
+
+            clean = CleanViews(clean_manifests, native=exact.native_binary_sha(antezero_sim))
+        self.clean_manifest_hashes = clean.hashes if clean is not None else []
+        self.clean_labels, self.clean_fingerprints = {}, {}
+        offset = 0
         for path in paths:
             z = np.load(path)
             if "good" in z:  # published games start from their script's first line
@@ -89,18 +101,32 @@ class Games:
                 index, good = z["index"], np.ones(len(z["index"]), bool)
             self.start += heads
             self.source += [source] * len(heads)
-            won.append(z["won"]), n.append(z["n"]), held.append(held_out(index)), good_.append(good)
-            moves.append((z["acts"] if "acts" in z else z["moves"]).astype(np.int16))
+            split = held_out(index)
+            won.append(z["won"]), n.append(z["n"]), held.append(split), good_.append(good)
+            original = (z["acts"] if "acts" in z else z["moves"]).astype(np.int16)
+            if clean is not None:
+                labels, fingerprints = clean.for_source(path, z, split)
+                self.clean_labels.update({offset + t: target for t, target in labels.items()})
+                self.clean_fingerprints.update({offset + t: fp for t, fp in fingerprints.items()})
+            moves.append(original)
+            offset += len(original)
+            z.close()
+        if clean is not None:
+            clean.finish()
         self.won, self.moves, self.held = np.concatenate(won).astype(np.float32), np.concatenate(moves), np.concatenate(held)
         self.at = np.concatenate([[0], np.cumsum(np.concatenate(n))])
         self.source, self.good = np.array(self.source), np.concatenate(good_)  # a game that did not replay to its end is left out
         self.deck = np.array([s.split()[3] if isinstance(s, str) else s[0] for s in self.start])
         teaches = self.good & ~self.held & ((self.won > 0) | (self.source != "own"))
         self.teach = np.where((self.won > 0) | (self.source != "own"), 1.0, 0.0).astype(np.float32)  # weight of its moves
+        counts = np.diff(self.at).copy()
+        for t, target in self.clean_labels.items():
+            if target is None:
+                counts[np.searchsorted(self.at, t, side="right") - 1] -= 1
         for source in np.unique(self.source):
             here = teaches & (self.source == source)
             for deck in np.unique(self.deck[here]):
-                share = np.diff(self.at)[here & (self.deck == deck)].sum() / np.diff(self.at)[here].sum()
+                share = counts[here & (self.deck == deck)].sum() / counts[here].sum()
                 self.teach[(self.source == source) & (self.deck == deck)] /= share * len(np.unique(self.deck[here]))
 
 
@@ -118,6 +144,8 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
                 return
 
     todo, live = order(), np.zeros(lanes, np.uint8)
+    clean_labels = getattr(games, "clean_labels", {})
+    clean_fingerprints = getattr(games, "clean_fingerprints", {})
     at, end, game = (np.zeros(lanes, int) for _ in range(3))
     wait = rng.integers(0, 300, lanes) if forever else np.zeros(lanes, int)  # spreads the lanes over the antes
     t = 0
@@ -149,6 +177,14 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
         if not env._masks[on, a].all():
             raise RuntimeError("a recorded move is not allowed here")
         take = on if share >= 1 else on[rng.random(len(on)) < share]
+        if clean_labels:
+            replaced = [i for i in on if int(at[i]) in clean_fingerprints]
+            if replaced:
+                prints = core.policy_fingerprints(np.asarray(replaced, np.int64), *buf)
+                for i, fp in zip(replaced, prints, strict=True):
+                    if tuple(fp) != clean_fingerprints[int(at[i])] or not buf[2][i, int(clean_labels[int(at[i])][0])]:
+                        raise ValueError("clean label replay root or native legal action differs")
+            take = np.asarray([i for i in take if int(at[i]) not in clean_labels or clean_labels[int(at[i])] is not None], np.int64)
         packet = None
         while packet is None and len(take):
             some = np.zeros(lanes, np.uint8)
@@ -162,9 +198,22 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
             # Preserve the stream's column count for private replay consumers.
             # This flag certifies a native unordered DISCARD bitset of two or
             # three explicit picks, not the former heuristic free-prefix loss.
-            count = (pk[k] >= 0).sum(1)
-            small_discard = (a[k] == DISCARD) & np.isin(count, (2, 3))
-            yield (*(z[take] for z in buf), *packet.arrays(), a[k], pk[k], small_discard, games.won[game[take]], game[take].copy())
+            target_a, target_pk = a[k], pk[k]
+            if clean_labels:
+                changed = []
+                for j, i in enumerate(take):
+                    target = clean_labels.get(int(at[i]))
+                    if target is not None:
+                        target_a[j], target_pk[j] = target[0], target[1:]
+                        changed.append(j)
+                if changed:
+                    j = np.asarray(changed, np.int64)
+                    lanes_changed = take[j]
+                    exact.decision_disposition(buf[2][lanes_changed], buf[3][lanes_changed], buf[4][lanes_changed],
+                                               packet.zone_counts[j], target_a[j], target_pk[j])
+            count = (target_pk >= 0).sum(1)
+            small_discard = (target_a == DISCARD) & np.isin(count, (2, 3))
+            yield (*(z[take] for z in buf), *packet.arrays(), target_a, target_pk, small_discard, games.won[game[take]], game[take].copy())
         act, picks = np.full(lanes, -1, np.int32), np.full((lanes, exact.WIDTH), -1, np.int32)
         act[on], picks[on] = a, pk
         info = core.step_active(act, picks, live, *buf)
@@ -267,6 +316,7 @@ def judge(model, dev, games, bank):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("games", type=Path, nargs="+")
+    p.add_argument("--clean-manifest", type=Path, action="append", default=[], help="exact source label-view manifest; original games are still replayed")
     p.add_argument("--start", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
     p.add_argument("--out", type=Path, required=True)
     p.add_argument("--steps", type=int, default=5000)
@@ -290,7 +340,7 @@ def main():
         raise ValueError("the batch must be shared equally")
     own = args.batch // world
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
-    receipt, games = qualified_receipt(), Games(args.games)
+    receipt, games = qualified_receipt(), Games(args.games, args.clean_manifest)
     supervision = supervision_receipt(games, receipt, exact.sha(args.start), args.only_value, args.value)
     model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, dev)
     mean, opt = copy.deepcopy(model).requires_grad_(False), torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0, fused=dev == "cuda")
