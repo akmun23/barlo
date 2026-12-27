@@ -1,9 +1,10 @@
 """Learn from whole recorded games: the moves of stronger players, and from every game how likely it is to be won.
 
 RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
-Every 20th game is held out. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
+Every 20th round of the 15 decks is held out, so each deck is tested alike. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
 sets that the policy takes in its own order. Of our own games only the won ones teach moves; every game, won or lost,
-teaches the chance of winning. The saved model is the running average of the weights. Goes on where it was stopped.
+teaches the chance of winning. Within each source every deck teaches moves equally much: a deck that is seldom won would
+otherwise teach least, though it has most to learn. The saved model is the running average of the weights. Goes on where it was stopped.
 Runs on one graphics card, or under torch.distributed.run on many processors, each with its own games and a share of the batch.
 """
 
@@ -41,6 +42,11 @@ GLASS, POLYCHROME = IDS["center"]["m_glass"] + 1, 3
 HELD_OUT = 20
 
 
+def held_out(index):
+    """The decks take turns from game to game, so whole rounds of them are held out: every 20th game would always be one of the same three."""
+    return index // len(DECKS) % HELD_OUT == 0
+
+
 class Games:
     """Recorded games of any source: how each starts, its moves and whether it was won."""
 
@@ -59,11 +65,19 @@ class Games:
                 index, good = z["index"], np.ones(len(z["index"]), bool)
             self.start += heads
             self.source += [source] * len(heads)
-            won.append(z["won"]), n.append(z["n"]), held.append(index % HELD_OUT == 0), good_.append(good)
+            won.append(z["won"]), n.append(z["n"]), held.append(held_out(index)), good_.append(good)
             moves.append((z["acts"] if "acts" in z else z["moves"]).astype(np.int16))
         self.won, self.moves, self.held = np.concatenate(won).astype(np.float32), np.concatenate(moves), np.concatenate(held)
         self.at = np.concatenate([[0], np.cumsum(np.concatenate(n))])
         self.source, self.good = np.array(self.source), np.concatenate(good_)  # a game that did not replay to its end is left out
+        self.deck = np.array([s.split()[3] if isinstance(s, str) else s[0] for s in self.start])
+        teaches = self.good & ~self.held & ((self.won > 0) | (self.source != "own"))
+        self.teach = np.where((self.won > 0) | (self.source != "own"), 1.0, 0.0).astype(np.float32)  # weight of its moves
+        for source in np.unique(self.source):
+            here = teaches & (self.source == source)
+            for deck in np.unique(self.deck[here]):
+                share = np.diff(self.at)[here & (self.deck == deck)].sum() / np.diff(self.at)[here].sum()
+                self.teach[(self.source == source) & (self.deck == deck)] /= share * len(np.unique(self.deck[here]))
 
 
 def stream(games, ids, lanes, threads, seed, forever, share=1.0):
@@ -216,7 +230,8 @@ def judge(model, dev, games, bank):
         base = games.won[bank[-1][on]].mean()
         report[name] = dict(zip(("action", "cards", "same", "value_error"), rows[on].mean(0).round(4).tolist(), strict=True), value_base=round(float(base * (1 - base)), 4))
         report[name] |= {kind: round(float(rows[on & np.isin(state, st), :2].sum(1).mean()), 3) for kind, st in PHASES.items()}
-    return report
+    loss, deck = rows[:, :2].sum(1), games.deck[bank[-1]]
+    return report | dict(decks={d[2:]: round(float(loss[deck == d].mean()), 3) for d in DECKS if (deck == d).any()})
 
 
 def main():
@@ -256,7 +271,8 @@ def main():
         del old
     if rank == 0:  # it tests and saves for all
         held = np.flatnonzero(games.held & games.good)
-        held = np.random.default_rng(2).permutation(held)[:300]
+        held = np.random.default_rng(2).permutation(held)
+        held = np.concatenate([held[games.deck[held] == d][:25] for d in DECKS])
         bank = [np.concatenate(z) for z in zip(*stream(games, held, 150, 4, 1, False, share=0.07), strict=True)]
         print(json.dumps(dict(games={s: int((games.source == s).sum()) for s in np.unique(games.source)}, decisions=int(games.at[-1]),
                               held_out=len(bank[-1]), step=step, args={k: str(v) for k, v in vars(args).items()})), flush=True)
@@ -270,8 +286,7 @@ def main():
             for q in range(s, s + own, args.micro):
                 part = [z[q:q + args.micro] for z in b]
                 la, lc, _, v = likelihood(model, dev, part)
-                teaches = torch.from_numpy((part[-2] > 0) | (games.source[part[-1]] != "own")).to(dev)
-                learn = -((la + lc) * teaches).sum() / args.batch * (not args.only_value)
+                learn = -((la + lc) * torch.from_numpy(games.teach[part[-1]]).to(dev)).sum() / args.batch * (not args.only_value)
                 worth = model.value_loss(v, torch.from_numpy(part[-2]).to(dev)).sum() / args.batch
                 (learn + args.value * worth).backward()
                 sums.append(torch.stack([learn.detach(), worth.detach()]) * args.batch / args.micro)
