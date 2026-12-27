@@ -3,7 +3,7 @@
 RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
 Every 20th round of the 15 decks is held out, so each deck is tested alike. Ordered native moves retain their exact
 witness; two/three-card DISCARD selections use the exact marginal of their native unordered bitset.
-Of our own games only the won ones teach moves; every game, won or lost,
+Of our own games only the won ones and independently confirmed local actions teach moves; every game, won or lost,
 teaches the chance of winning. Within each source every deck teaches moves equally much: a deck that is seldom won would
 otherwise teach least, though it has most to learn. The saved model is the running average of the weights. Goes on where it was stopped.
 Runs on one graphics card, or under torch.distributed.run on many processors, each with its own games and a share of the batch.
@@ -28,7 +28,7 @@ import successor_actor as exact
 import torch
 import torch.distributed as dist
 from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv, StartPool
-from label_batch import PHASES
+from label_batch import PHASES, packet_prints
 from practice import HalfPrecision
 from selfplay_own import atomic, qualified_receipt
 
@@ -62,6 +62,8 @@ def supervision_receipt(games, actor_receipt, start_sha, only_value, value_weigh
                    start_sha=start_sha, only_value=bool(only_value), value_weight=float(value_weight))
     if clean:
         receipt.update(schema=SUPERVISION_SCHEMA + ("+canonical-clean-tape-v3" if getattr(games, "shop_tapes", False) else "+canonical-clean-view-v2"), clean_manifests=list(clean))
+    if getattr(games, "policy", {}):
+        receipt["schema"] += "+counterfactual-policy-credit-v1"
     return receipt
 
 
@@ -88,7 +90,7 @@ class Games:
             clean = CleanViews(clean_manifests, native=exact.native_binary_sha(antezero_sim))
         self.clean_manifest_hashes = clean.hashes if clean is not None else []
         self.shop_tapes = bool(clean is not None and clean.shop_records)
-        self.clean_labels, self.clean_fingerprints = {}, {}
+        self.clean_labels, self.clean_fingerprints, self.policy = {}, {}, {}
         offset = 0
         for path in paths:
             z = np.load(path)
@@ -109,7 +111,9 @@ class Games:
             original = (z["acts"] if "acts" in z else z["moves"]).astype(np.int16)
             if clean is not None:
                 labels, fingerprints = clean.for_source(path, z, split)
-                original, lengths, labels, fingerprints = clean.shorten(path, z, split, original, labels, fingerprints)
+                policy = clean.policy_source(path, z, split, original, labels, fingerprints)
+                original, lengths, labels, fingerprints = clean.shorten(path, z, split, original, labels, fingerprints, policy)
+                self.policy.update({offset+t: target for t, target in clean.remap_policy(path, policy).items()})
                 self.clean_labels.update({offset + t: target for t, target in labels.items()})
                 self.clean_fingerprints.update({offset + t: fp for t, fp in fingerprints.items()})
             moves.append(original)
@@ -135,7 +139,7 @@ class Games:
                 self.teach[(self.source == source) & (self.deck == deck)] /= share * len(np.unique(self.deck[here]))
 
 
-def stream(games, ids, lanes, threads, seed, forever, share=1.0):
+def stream(games, ids, lanes, threads, seed, forever, share=1.0, policy_weights=False):
     """Decisions of many games at once, one per lane, or a random `share` of them: (model inputs, move, exact-small-discard flag, won, game)."""
     rng = np.random.default_rng(seed)
     env, pool = BalatroVecEnv(lanes, threads=threads, **exact.exact_options(research_options())), StartPool()
@@ -151,6 +155,7 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
     todo, live = order(), np.zeros(lanes, np.uint8)
     clean_labels = getattr(games, "clean_labels", {})
     clean_fingerprints = getattr(games, "clean_fingerprints", {})
+    policy = getattr(games, "policy", {})
     at, end, game = (np.zeros(lanes, int) for _ in range(3))
     wait = rng.integers(0, 300, lanes) if forever else np.zeros(lanes, int)  # spreads the lanes over the antes
     t = 0
@@ -218,7 +223,22 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
                                                packet.zone_counts[j], target_a[j], target_pk[j])
             count = (target_pk >= 0).sum(1)
             small_discard = (target_a == DISCARD) & np.isin(count, (2, 3))
-            yield (*(z[take] for z in buf), *packet.arrays(), target_a, target_pk, small_discard, games.won[game[take]], game[take].copy())
+            batch = (*(z[take] for z in buf), *packet.arrays(), target_a, target_pk, small_discard, games.won[game[take]], game[take].copy())
+            if policy_weights:
+                weights = games.teach[game[take]].copy()
+                changed = [j for j, i in enumerate(take) if int(at[i]) in policy]
+                if changed:
+                    selected = take[changed]
+                    fps = core.policy_fingerprints(selected, *buf)
+                    packets = packet_prints(packet)
+                    for j, fp in zip(changed, fps, strict=True):
+                        weight, expected_fp, expected_packet = policy[int(at[take[j]])]
+                        if tuple(fp) != expected_fp or packets[j].hex() != expected_packet or games.held[game[take[j]]]:
+                            raise ValueError("counterfactual native public source root differs")
+                        weights[j] = weight
+                yield (weights, *batch)
+            else:
+                yield batch
         act, picks = np.full(lanes, -1, np.int32), np.full((lanes, exact.WIDTH), -1, np.int32)
         act[on], picks[on] = a, pk
         info = core.step_active(act, picks, live, *buf)
@@ -382,16 +402,16 @@ def main():
                               held_out=len(bank[-1]), step=step, supervision=supervision,
                               args={k: str(v) for k, v in vars(args).items()})), flush=True)
         print(json.dumps(dict(step=step, held_out=judge(mean, dev, games, bank))), flush=True)
-    source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, (step + 3) * world + rank, True), 8 * own, step * world + rank)), [], list(model.parameters())
+    source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, (step + 3) * world + rank, True, policy_weights=True), 8 * own, step * world + rank)), [], list(model.parameters())
     while step < args.steps:
         b = next(source)
         for s in range(0, len(b[-1]) - own + 1, own):
             lr = args.lr * min(1, (step + 1) / 100) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * min(1, step / args.steps))))
             opt.param_groups[0]["lr"] = float(lr)
             for q in range(s, s + own, args.micro):
-                part = [z[q:q + args.micro] for z in b]
+                weights, *part = [z[q:q + args.micro] for z in b]
                 la, lc, _, v = likelihood(model, dev, part)
-                learn = -((la + lc) * torch.from_numpy(games.teach[part[-1]]).to(dev)).sum() / args.batch * (not args.only_value)
+                learn = -((la + lc) * torch.from_numpy(weights).to(dev)).sum() / args.batch * (not args.only_value)
                 worth = model.value_loss(v, torch.from_numpy(part[-2]).to(dev)).sum() / args.batch
                 (learn + args.value * worth).backward()
                 sums.append(torch.stack([learn.detach(), worth.detach()]) * args.batch / args.micro)

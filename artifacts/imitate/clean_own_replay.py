@@ -326,6 +326,7 @@ class CleanViews:
         self.hashes, self.records, self.heads, self.consumed = [], {}, {}, set()
         self.ledger = None
         self.shop_records, self.shop_consumed = {}, set()
+        self.policy_records, self.policy_consumed, self.shop_removed = {}, set(), {}
         if not paths:
             return
         self.ledger = json.loads(ledger_path.read_text())
@@ -335,6 +336,16 @@ class CleanViews:
             if stamp in self.hashes:
                 raise ValueError("duplicate clean manifest")
             m = json.loads(raw)
+            if m.get("schema") == "strict-counterfactual-policy-view-v1":
+                from policy_corrections import records
+
+                for row in records(m, native, self.ledger):
+                    key = row["source_sha"], row["source_index"], row["source_step"]
+                    if key in self.policy_records:
+                        raise ValueError("duplicate counterfactual policy root")
+                    self.policy_records[key] = row
+                self.hashes.append(stamp)
+                continue
             if m.get("schema") == "strict-shop-tape-deletion-v1":
                 self._add_shop(m, native)
                 self.hashes.append(stamp)
@@ -439,7 +450,52 @@ class CleanViews:
                 raise ValueError("invalid or duplicate shop tape receipt")
             self.shop_records[key] = row
 
-    def shorten(self, path, z, held, original, labels, fingerprints):
+    def policy_source(self, path, z, held, original, labels, fingerprints):
+        """Keep the original counterfactual root and value; only policy weight changes."""
+        from policy_corrections import row_view
+
+        if not self.policy_records:
+            return {}
+        source = sha(path)
+        wanted = collections.defaultdict(list)
+        for (f, i, step), r in self.policy_records.items():
+            if f == source:
+                wanted[i].append(r)
+        if not wanted:
+            return {}
+        if "good" in z:
+            raise ValueError("policy correction must use own source")
+        offsets = np.r_[0, np.cumsum(z["n"])]
+        values = {}
+        for i, index in enumerate(z["index"]):
+            for row in wanted[int(index)]:
+                key = source, int(index), row["source_step"]
+                if key in self.policy_consumed:
+                    raise ValueError("counterfactual source row loaded twice")
+                t, value = row_view(row, z, i, int(offsets[i]), bool(held[i]), original)
+                if t in labels:
+                    # If exact identity cleanup moved this action to the previous
+                    # gate, keep the actual root for value and suppress the duplicate
+                    # identity instead. Never move a counterfactual across a gate.
+                    if (
+                        labels[t] is not None
+                        or not np.array_equal(labels.get(t - 1), original[t])
+                        or t - 1 not in fingerprints
+                    ):
+                        raise ValueError("counterfactual conflicts with a nonidentity label")
+                    labels[t - 1] = None
+                    del labels[t], fingerprints[t - 1]
+                values[t] = value
+                self.policy_consumed.add(key)
+        return values
+
+    def remap_policy(self, path, policy):
+        removed = self.shop_removed.get(sha(path)) if policy else None
+        if removed is None:
+            return policy
+        return {t - int(np.searchsorted(removed, t)): r for t, r in policy.items()}
+
+    def shorten(self, path, z, held, original, labels, fingerprints, policy_keys=()):
         """Replay edited tapes, recomputing every retained observation. Never alter source arrays.
 
         Identity labels beyond unchanged shop exit are remapped by original
@@ -496,13 +552,14 @@ class CleanViews:
             if len(edited) != row["edited_steps"] or digest(edited) != row["edited_moves_sha"]:
                 raise ValueError("edited shop tape receipt differs")
             self.shop_consumed.add(key)
-            if any(at + a - 1 <= t <= at + c for t in labels):
+            if any(at + a - 1 <= t <= at + c for t in (*labels, *policy_keys)):
                 continue  # no unverified joint proof over a changed identity root
             remove.extend((at + a, at + b))
             lengths[i] -= 2
         if not remove:
             return original, lengths, labels, fingerprints
         removed = np.asarray(remove, np.int64)
+        self.shop_removed[source] = removed
         assert np.all(np.diff(removed) > 0)
 
         def remap(values):
@@ -553,7 +610,11 @@ class CleanViews:
         return labels, fingerprints
 
     def finish(self):
-        if self.shop_consumed != set(self.shop_records) or self.consumed != set(self.records):
+        if (
+            self.policy_consumed != set(self.policy_records)
+            or self.shop_consumed != set(self.shop_records)
+            or self.consumed != set(self.records)
+        ):
             raise ValueError("one or more clean source receipts not in loaded corpus")
 
 
