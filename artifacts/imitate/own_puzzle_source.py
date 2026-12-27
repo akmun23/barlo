@@ -27,8 +27,11 @@ from successor_mechanic_candidates import family
 from barlo.eval import research_options
 
 NAMES = exact.CANONICAL_ACTIONS
-CASH = NAMES.index("CASH_OUT")
 PHASE = {phase: kind for kind, phases in lb.PHASES.items() for phase in phases}
+RARE_ACTIONS = {NAMES.index("PLAY_FLUSH_FIVE"): "c_eris",
+                NAMES.index("PLAY_FLUSH_HOUSE"): "c_ceres",
+                NAMES.index("PLAY_FIVE_OF_A_KIND"): "c_planet_x"}
+RARE_MANDATORY = {"c_eris", "c_planet_x"}
 
 
 def original_hold(index):
@@ -135,7 +138,87 @@ def corpus_manifest(paths, receipt, source_model):
     return head, files, entries
 
 
-def replay(env, seed, deck, lineage, moves, won, terminal_ante):
+def rare_declarations(files, entries):
+    """Read only source action identities; never infer a hidden hand/card."""
+    by_shard = collections.defaultdict(dict)
+    for entry in entries:
+        shard, row, index, seed, _, _ = entry
+        if not original_hold(index):
+            by_shard[shard][row] = seed
+    found = collections.defaultdict(set)
+    for shard, receipt in enumerate(files):
+        path = Path(receipt["path"])
+        if sha(path) != receipt["sha"]:
+            raise ValueError("source shard changed during rare scan")
+        with np.load(path, allow_pickle=False) as z:
+            actions, ends = z["moves"][:, 0], np.cumsum(z["n"])
+            rare = np.flatnonzero(np.isin(actions, tuple(RARE_ACTIONS)))
+            for step, row in zip(rare, np.searchsorted(ends, rare, side="right"), strict=True):
+                seed = by_shard[shard].get(int(row))
+                if seed is not None:
+                    found[seed].add(RARE_ACTIONS[int(actions[step])])
+    return found
+
+
+def rare_source_games(entries, declarations):
+    """All scarce Eris/X trajectories and one Ceres game per available deck/outcome.
+
+    Among Ceres choices favor the least covered terminal ante, then a late ante.
+    This is only an opportunity source, never a successful-action label.
+    """
+    eligible = [e for e in entries if not original_hold(e[2]) and e[3] in declarations]
+    chosen = {e[3]: e for e in eligible if declarations[e[3]] & RARE_MANDATORY}
+    cells = collections.defaultdict(list)
+    for e in eligible:
+        if "c_ceres" in declarations[e[3]]:
+            cells[e[3] % len(DECKS), e[4]].append(e)
+    covered = collections.Counter()
+    for (_, won), options in sorted(cells.items()):
+        best = min(options, key=lambda e: (covered[won, e[5]], -e[5], priority(str(e[3]), 0)))
+        covered[won, best[5]] += 1
+        chosen[best[3]] = best
+    return list(chosen.values())
+
+
+def rare_opportunities(obs, mask, action, planets):
+    """Actual declared hand and visible matching Planet buy/pick/use/sell opportunities.
+
+    Keys distinguish affordable/legal opportunity changes from mere availability.
+    No alternative is selected here, and a face-down card is never inferred.
+    """
+    if not planets and action not in RARE_ACTIONS:
+        return []
+    items = set()
+    if action in RARE_ACTIONS:
+        items.add(("declared", RARE_ACTIONS[action], -1, True))
+    phase = int(obs[:10].argmax())
+    zones = [("consumables", ("USE_CONS", "SELL_CONS"))]
+    if phase == 3:
+        zones.append(("shop", ("BUY", "BUY_USE")))
+    elif PHASE.get(phase) == "pack":
+        zones.append(("pack", ("PICK",)))
+    for zone, verbs in zones:
+        for slot, item, _ in bank.shown(obs, zone):
+            if item in planets:
+                legal = any(mask[NAMES.index(f"{verb}_{slot}")] for verb in verbs)
+                items.add((zone, item, slot, bool(legal)))
+    return sorted(items)
+
+
+def merge_rare(matched, roots):
+    """Distinct lineage/fingerprint only; rare roots need no matched control."""
+    merged = {(r["lineage"], tuple(r["fingerprint"])): dict(r) for r in matched}
+    for r in roots:
+        if not r.get("source_rare"):
+            continue
+        key = r["lineage"], tuple(r["fingerprint"])
+        previous = merged.setdefault(key, dict(r))
+        previous["source_rare"] = sorted(set(previous.get("source_rare", ())) | set(r["source_rare"]))
+        previous["cells"] = sorted(set(previous["cells"]) | set(r["cells"]))
+    return list(merged.values())
+
+
+def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, normal=True):
     """Exact source execution; no prefix is retained if its whole game is unqualified."""
     core, seen = env._core, exact.Buffers(env._core, 1)
     buf = env._obs, env._sel, env._masks, env._specs, env._hctx
@@ -145,7 +228,7 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante):
     name = core.recorded_scripts([0])[0].splitlines()[0].split()
     if name != ["seed", lineage, "deck", deck, "stake", "8"]:
         raise ValueError("native lineage differs from reserved source")
-    nominated = set()
+    nominated, rare_seen = set(), set()
     roots, clear, terminal, script = [], [], None, ""
     for step, move in enumerate(moves):
         a, picks = move[:1].astype(np.int32), move[1:].astype(np.int32)[None, :]
@@ -156,20 +239,32 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante):
         cell = int(buf[0][0, 10]), int(buf[0][0, 11]), verb
         # Do not rely on explicit actor CASH_OUT: native auto-advances some
         # cashouts. The later actual info.blinds proof filters every nominee.
-        if phase in PHASE and cell not in nominated:
+        rare = []
+        if phase in PHASE:
+            for role, item, slot, legal in rare_opportunities(buf[0][0], buf[2][0], int(a[0]), planets):
+                key = (cell[0], cell[1], role, item, slot, legal, verb)
+                if role == "declared" or key not in rare_seen:
+                    rare.append((key, f"rare {role}:{item}@{cell[0]}"))
+        if phase in PHASE and ((normal and cell not in nominated) or rare):
             packet = seen.rows(live, np.array([0], np.int64))
             disposition = exact.decision_disposition(buf[2], buf[3], buf[4], packet.zone_counts, a, picks)[0]
             if disposition in ("action-choice", "pointer-choice"):
                 nominated.add(cell)
+                rare_seen.update(key for key, _ in rare)
+                rare_tags = sorted({tag for _, tag in rare})
                 script = core.recorded_scripts([0])[0]
                 fp = core.policy_fingerprints(np.array([0], np.int64), *buf)[0]
                 row = lb.root_at(buf, a, picks, packet, fp, 0)
                 roots.append(dict(row, deck=deck, seed=seed, lineage=lineage, source_won=bool(won),
                                   source_terminal_ante=int(terminal_ante), source_family=verb, source_step=step,
-                                  cells=sorted(bank.cells(buf[0][0], deck)), length=len(script), script_prefix=script))
+                                  cells=sorted(bank.cells(buf[0][0], deck) | set(rare_tags)), source_rare=rare_tags,
+                                  length=len(script), script_prefix=script))
         info = core.step_active(a, picks, live, *buf)
         if info["dead_end"][0]:
             raise ValueError("source game dead-end")
+        if roots and roots[-1]["source_step"] == step and int(a[0]) in RARE_ACTIONS:
+            actual = int(info["hand_played"][0])
+            roots[-1]["source_rare_actual_hand"] = exact.NATIVE_HAND_NAMES[actual] if actual >= 0 else None
         if info["blinds"][0] > 0:
             clear.append(step)
         terminal = exact.successor_terminal_status(info, live)
@@ -183,10 +278,11 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante):
         if not final.startswith(row.pop("script_prefix")):
             raise ValueError("source replay changed its past")
         later = next((t for t in clear if t >= row["source_step"]), None)
-        if later is None:
+        if later is None and not row["source_rare"]:
             continue
         row["source_clear_step"] = later
-        row["cells"].append(f"trajectory {'won' if won else 'lost'} {row['source_family']}:{deck}@{row['ante']}")
+        if later is not None:
+            row["cells"].append(f"trajectory {'won' if won else 'lost'} {row['source_family']}:{deck}@{row['ante']}")
         kept.append(row)
     return dict(seed=seed, deck=deck, pursued=False, script=final), kept
 
@@ -198,8 +294,12 @@ def convert(paths, out, source_model, per_deck, quota):
     exact.require_actor_contract(receipt)
     head, files, entries = corpus_manifest(paths, receipt, source_model)
     groups = reserved_groups(head, portable_path(out), load())
+    declarations = rare_declarations(files, entries)
+    base = list(select_corpus_games(entries, per_deck))
+    rare_entries = rare_source_games(entries, declarations)
+    base_seeds = {e[3] for e in base}
     chosen = collections.defaultdict(list)
-    for shard, row, _, seed, won, ante in select_corpus_games(entries, per_deck):
+    for shard, row, _, seed, won, ante in {e[3]: e for e in (*base, *rare_entries)}.values():
         chosen[shard].append((row, seed, won, ante))
     all_roots, games, refused = [], {}, collections.Counter()
     env = BalatroVecEnv(1, threads=1, **exact.exact_options({**research_options(), "record": True}))
@@ -217,7 +317,7 @@ def convert(paths, out, source_model, per_deck, quota):
                 for i, seed, won, ante in rows:
                     deck = DECKS[seed % len(DECKS)]
                     try:
-                        record, roots = replay(env, seed, deck, groups[str(seed)], moves[offsets[i]:offsets[i+1]], won, ante)
+                        record, roots = replay(env, seed, deck, groups[str(seed)], moves[offsets[i]:offsets[i+1]], won, ante, declarations.get(seed, ()), normal=seed in base_seeds)
                     except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
                         refused[type(e).__name__] += 1
                         continue
@@ -225,22 +325,26 @@ def convert(paths, out, source_model, per_deck, quota):
                     all_roots.extend(roots)
     finally:
         env.close()
-    roots, coverage = matched_controls(all_roots, quota)
+    matched, coverage = matched_controls([r for r in all_roots if r["seed"] in base_seeds and r["source_clear_step"] is not None], quota)
+    roots = merge_rare(matched, all_roots)
     if not roots:
-        raise ValueError("no matched replay-qualified losing/winning opportunities")
+        raise ValueError("no replay-qualified matched or rare opportunities")
     selected = collections.defaultdict(list)
     for root in roots:
         selected[root["seed"]].append({k: v for k, v in root.items() if k not in ("seed", "deck", "lineage")})
     header = dict(native=receipt["native"], actor_receipt=receipt, source_schema=SOURCE_SCHEMA,
                   model=head["model"], stake=8, seed_base=head["first"], games=head["games"],
-                  origin_manifest=files, selected_lineages=sorted(groups[str(seed)] for seed in selected),
+                  origin_manifest=files, source_selection="matched-plus-rare-v1", selected_lineages=sorted(groups[str(seed)] for seed in selected),
                   origin_split="original-own-training-only; lineage-held metrics are label-stage-only")
     with atomic(out) as raw:
         with gzip.GzipFile(fileobj=raw, mode="wb") as f:
             f.write((json.dumps(header) + "\n").encode())
             for seed, decisions in sorted(selected.items()):
                 f.write((json.dumps(dict(games[seed], decisions=decisions)) + "\n").encode())
-    print(json.dumps(dict(source_games=len(games), matched_roots=len(roots), selected_lineages=len(selected), withheld=refused, coverage=coverage)))
+    rare_coverage = collections.Counter(tag for r in roots for tag in r.get("source_rare", ()))
+    print(json.dumps(dict(source_games=len(games), matched_roots=len(matched), total_roots=len(roots),
+                          rare_roots=sum(bool(r.get("source_rare")) for r in roots), rare_games=len(rare_entries),
+                          rare_coverage=rare_coverage, selected_lineages=len(selected), withheld=refused, coverage=coverage)))
 
 
 def main():

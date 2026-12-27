@@ -85,3 +85,43 @@ def test_small_cohorts_cover_early_middle_and_late_loss_antes():
         assert wins == [8]*3
     assert all(not original_hold(e[2]) for e in selected)
     assert all(e[5] == 8 for e in select_corpus_games(rows, 1))
+
+
+
+def test_rare_games_keep_scarce_eligible_and_balance_ceres():
+    entries = [(0, i, 15, 15*(100+i)+(i%15), bool(i%2), 1+i%8) for i in range(60)]
+    held = (1, 0, 0, 9999, False, 8)
+    entries.append(held)
+    declarations = {e[3]: {"c_eris"} if i < 10 else {"c_planet_x"} if i < 20 else {"c_ceres"}
+                    for i, e in enumerate(entries)}
+    declarations[held[3]] = {"c_eris"}
+    selected = source.rare_source_games(entries, declarations)
+    seeds = {e[3] for e in selected}
+    assert {e[3] for e in entries[:20]} <= seeds
+    assert held[3] not in seeds and len(seeds) == len(selected)
+    ceres = [e for e in selected if declarations[e[3]] == {"c_ceres"}]
+    assert len({(e[3]%15,e[4]) for e in ceres}) == len(ceres)
+    assert len({e[5] for e in ceres}) > 1
+
+
+def test_public_rare_offer_and_declared_root_are_not_preferences():
+    obs = np.zeros(48)
+    obs[3] = 1
+    mask = np.zeros(len(source.NAMES), dtype=bool)
+    action = source.NAMES.index("PLAY_FLUSH_FIVE")
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(source.bank, "shown", lambda _,zone: [(0,"c_eris",None),(1,"c_planet_x",None)] if zone == "shop" else [])
+        assert source.rare_opportunities(obs, mask, action, {"c_eris"}) == [
+            ("declared","c_eris",-1,True),("shop","c_eris",0,False)]
+        mask[source.NAMES.index("BUY_0")] = True
+        assert ("shop","c_eris",0,True) in source.rare_opportunities(obs, mask, action, {"c_eris"})
+
+
+def test_rare_roots_allow_unmatched_no_clear_and_deduplicate():
+    root = dict(lineage="A", fingerprint=[1], cells=["play:black@3"], source_clear_step=10)
+    same = dict(root, source_rare=["rare declared:c_eris@3"], cells=["rare declared:c_eris@3"])
+    new = dict(lineage="B", fingerprint=[2], cells=["rare shop:c_eris@5"], source_clear_step=None, source_rare=["rare shop:c_eris@5"])
+    roots = source.merge_rare([root], [same,new])
+    assert len(roots) == 2 and roots[1]["source_clear_step"] is None
+    assert set(roots[0]["cells"]) == {"play:black@3", "rare declared:c_eris@3"}
+    assert roots[0]["source_rare"] == ["rare declared:c_eris@3"]
