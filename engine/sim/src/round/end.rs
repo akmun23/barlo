@@ -39,6 +39,11 @@ pub(crate) fn end_round(g: &mut Game) {
 		return;
 	}
 	g.run.blinds_cleared += 1;
+	// The blind is now irrevocably cleared (including Mr. Bones). Future
+	// payout/target/deck events may use uncertified creation chronology.
+	// Capture quality now; never erase the sticky trajectory diagnostics.
+	g.last_blind_clear = Some((g.run.blinds_cleared,
+		!g.hypothetical_sort_error() && !g.hypothetical_rng_order_approximate()));
 	if g.run.ante == g.setup.win_ante && is_boss && !g.run.win_notified {
 		g.run.win_notified = true;
 		g.events

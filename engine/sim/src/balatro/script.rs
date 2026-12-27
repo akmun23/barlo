@@ -757,6 +757,29 @@ mod tests {
 	/// The lines an environment records while it looks at both sorts lead to
 	/// its very game, the evidence on the face-down cards included.
 	#[test]
+	fn exact_clear_receipt_is_diagnostic_and_direct_script_matches_after_later_action() {
+		use super::super::{ACT_CASH_OUT, ACT_END_SHOP, ACT_PLAY};
+		let mut start = Game::new_run("PREFIXSCRIPT", Back::Red, Stake::White);
+		play(&mut start, &["select"]);
+		start.blind.chips = 1.0;
+		let mut env = pack_env(start.clone(), false);
+		let clear = env.step_select(num::id(ACT_PLAY), &[0]);
+		assert!(!clear.illegal && clear.blind_clear_prefix_count == 1 && clear.blind_clear_prefix_exact);
+		if env.game().flow.state == State::RoundEval {
+			assert!(!env.step_select(num::id(ACT_CASH_OUT), &[]).illegal);
+		}
+		assert_eq!(env.game().flow.state, State::Shop);
+		let next = env.step_select(num::id(ACT_END_SHOP), &[]);
+		assert!(!next.illegal && next.blind_clear_prefix_count == 0 && !next.blind_clear_prefix_exact);
+		let mut replayed = start;
+		play(&mut replayed, &env.script().lines().collect::<Vec<_>>());
+		assert_eq!(canon::from_sim(&replayed), canon::from_sim(env.game()));
+		assert_eq!(replayed.areas, env.game().areas);
+		assert_eq!(replayed.flow, env.game().flow);
+		assert_eq!(replayed.last_blind_clear, env.game().last_blind_clear);
+	}
+
+	#[test]
 	fn acquired_sort_evidence_replays_from_its_recorded_lines() {
 		let mut start = Game::new_run("SORTS", Back::Red, Stake::White);
 		play(&mut start, &["select"]);

@@ -617,6 +617,7 @@ impl BalEnv {
 
 	/// Counts a step and takes its move.
 	fn finish_step(&mut self, mv: Move<'_>) -> BalStepInfo {
+		let clears_before = self.g.run.blinds_cleared;
 		let mut info = BalStepInfo::default();
 		let before = self.rewards.tally();
 		self.steps += 1;
@@ -648,6 +649,15 @@ impl BalEnv {
 		}
 		self.show_forced_cards();
 		self.finalize_step_info(before, &mut info);
+		let clears_after = self.g.run.blinds_cleared;
+		let delta = clears_after.saturating_sub(clears_before);
+		// `Run::blinds_cleared` also counts skipped blinds. A marker from
+		// `end_round` after the step's initial progress identifies a physical
+		// clear; auto-advance can only take non-selection actions.
+		info.blind_clear_prefix_count = i32::from(self.g.last_blind_clear
+			.is_some_and(|(count, _)| clears_before < count && count <= clears_after));
+		info.blind_clear_prefix_exact = delta == 1 && !info.illegal
+			&& self.g.last_blind_clear == Some((clears_after, true));
 		info
 	}
 
@@ -794,6 +804,77 @@ impl BalEnv {
 #[cfg(test)]
 mod public_evidence_gate_tests {
     use super::*;
+
+    #[test]
+    fn exact_blind_clear_prefix_does_not_certify_later_approximation() {
+        use crate::data::{Rank, Suit};
+        let mut env = BalEnv::try_new(BalConfig::default()).expect("config");
+        env.reset("PREFIX").expect("actual root");
+        let first = env.step_select(2, &[]);
+        assert!(!first.illegal && env.g.flow.state == State::SelectingHand);
+        env.g.areas.public_origins.invalidate((Suit::Spades, Rank::Two));
+        env.g.resample_hidden("PREFIXWORLD").expect("public world");
+        assert!(!env.g.hypothetical_rng_order_approximate());
+        env.g.blind.chips = 1.0;
+        env.refresh_core();
+        let mut contaminated = env.g.clone();
+        contaminated.areas.hypothetical_approx_ui_sort_used = true;
+        let clear = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
+        assert!(!clear.illegal && clear.blind_clear_prefix_count == 1);
+        assert!(clear.blind_clear_prefix_exact);
+        assert!(clear.approximate_rng_order && clear.approximate_uniform_rng_order);
+        let stale = env.step_select(-1, &[]);
+        assert!(stale.illegal && stale.blind_clear_prefix_count == 0 && !stale.blind_clear_prefix_exact);
+        env.g = contaminated;
+        env.refresh_core();
+        env.legal = env.legality().mask();
+        let uncertain = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
+        assert!(!uncertain.illegal && uncertain.blind_clear_prefix_count == 1);
+        assert!(uncertain.approximate_rng_order && uncertain.approximate_ui_sort_order);
+        assert!(!uncertain.blind_clear_prefix_exact);
+    }
+
+    #[test]
+    fn skipped_blind_is_not_a_physical_clear_prefix() {
+        let mut env = BalEnv::try_new(BalConfig::default()).expect("config");
+        env.reset("PREFIXSKIP").expect("actual root");
+        let skip = env.step_select(i32::try_from(crate::balatro::ACT_SKIP_BLIND).unwrap(), &[]);
+        assert!(!skip.illegal && env.g.run.skips == 1.0);
+        assert_eq!(skip.blind_clear_prefix_count, 0);
+        assert!(!skip.blind_clear_prefix_exact);
+    }
+
+    #[test]
+    fn clear_prefix_records_mr_bones_not_an_ordinary_nonclear_or_loss() {
+        use crate::data::Joker;
+        use crate::inject::Inject;
+        let mut env = BalEnv::try_new(BalConfig::default()).expect("config");
+        env.reset("PREFIXSAVE").expect("actual root");
+        assert!(!env.step_select(2, &[]).illegal);
+        env.g.blind.chips = 1000.0;
+        env.g.round.chips = 250.0;
+        env.g.round.hands_left = 2.0;
+        env.refresh_core();
+        let mut last_hand = env.g.clone();
+        let play = i32::try_from(ACT_PLAY).expect("play action index");
+        let nonclear = env.step_select(play, &[0]);
+        assert!(!nonclear.illegal && !nonclear.terminated);
+        assert!(nonclear.blind_clear_prefix_count == 0 && !nonclear.blind_clear_prefix_exact);
+        last_hand.round.hands_left = 1.0;
+        env.g = last_hand.clone();
+        env.refresh_core();
+        env.legal = env.legality().mask();
+        let loss = env.step_select(play, &[0]);
+        assert!(!loss.illegal && loss.terminated && !loss.won);
+        assert!(loss.blind_clear_prefix_count == 0 && !loss.blind_clear_prefix_exact);
+        env.g = last_hand;
+        env.g.inject(Inject::joker(Joker::MrBones));
+        env.refresh_core();
+        env.legal = env.legality().mask();
+        let saved = env.step_select(play, &[0]);
+        assert!(!saved.illegal && !saved.terminated);
+        assert!(saved.blind_clear_prefix_count == 1 && saved.blind_clear_prefix_exact);
+    }
 
     #[test]
     fn unsupported_hypothetical_sort_cannot_be_a_terminal_label() {

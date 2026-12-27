@@ -160,6 +160,8 @@ pub struct Game {
 	/// What the player's actions showed of the face-down jokers: no part of
 	/// the game's own state, nor of its dump.
 	pub(crate) joker_belief: JokerBelief,
+	/// Diagnostic-only last physical blind-clear count and public prefix quality.
+	pub(crate) last_blind_clear: Option<(u32, bool)>,
 }
 
 impl Game {
@@ -445,12 +447,14 @@ impl Game {
 			hands,
 			tags,
 			joker_belief,
+			last_blind_clear,
 		} = self;
 		own_rng.clone_from(rng);
 		events.clone_from(&source.events);
 		areas.copy_from(&source.areas, records);
 		tags.clone_from(&source.tags);
 		joker_belief.clone_from(&source.joker_belief);
+		*last_blind_clear = source.last_blind_clear;
 		*setup = source.setup;
 		*run = source.run;
 		*flow = source.flow;

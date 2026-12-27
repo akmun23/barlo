@@ -26,6 +26,11 @@ pub struct BalStepInfo {
 	pub approximate_uniform_rng_order: bool,
 	/// A nominal UI sort used an uncertified birth tie.
 	pub approximate_ui_sort_order: bool,
+	/// Witnessed physical blind-clear count (0 or 1) before later step effects.
+	pub blind_clear_prefix_count: i32,
+	/// Exactly one physical clear, with no unsupported/approximate evidence at its boundary.
+	/// Does not certify cash-out, later state, the sampled world's full trajectory or terminal win.
+	pub blind_clear_prefix_exact: bool,
 	/// Exact public counts (not clamped observation rows).
 	pub actor_hand_count: i32,
 	pub actor_joker_count: i32,

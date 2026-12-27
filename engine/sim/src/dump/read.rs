@@ -64,6 +64,7 @@ pub(crate) fn read(j: &Value) -> Result<Game, DumpError> {
 		hands: read_hands(object(j, "hands")?)?,
 		tags: read_tags(j)?,
 		joker_belief: JokerBelief::default(),
+		last_blind_clear: None,
 	};
 	g.reset_public_target_history();
 	g.update_derived();

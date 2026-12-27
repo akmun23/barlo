@@ -395,6 +395,7 @@ fn blank(seed: &str, back: Back, stake: Stake) -> Game {
 		hands: starting_hands(),
 		tags: Tags::default(),
 		joker_belief: JokerBelief::default(),
+		last_blind_clear: None,
 	}
 }
 
