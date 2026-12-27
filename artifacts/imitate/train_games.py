@@ -60,7 +60,7 @@ def supervision_receipt(games, actor_receipt, start_sha, only_value, value_weigh
     receipt = dict(schema=SUPERVISION_SCHEMA, corpus=corpus_identity(games), actor=actor_receipt,
                    start_sha=start_sha, only_value=bool(only_value), value_weight=float(value_weight))
     if clean:
-        receipt.update(schema=SUPERVISION_SCHEMA + "+canonical-clean-view-v2", clean_manifests=list(clean))
+        receipt.update(schema=SUPERVISION_SCHEMA + ("+canonical-clean-tape-v3" if getattr(games, "shop_tapes", False) else "+canonical-clean-view-v2"), clean_manifests=list(clean))
     return receipt
 
 
@@ -86,6 +86,7 @@ class Games:
 
             clean = CleanViews(clean_manifests, native=exact.native_binary_sha(antezero_sim))
         self.clean_manifest_hashes = clean.hashes if clean is not None else []
+        self.shop_tapes = bool(clean is not None and clean.shop_records)
         self.clean_labels, self.clean_fingerprints = {}, {}
         offset = 0
         for path in paths:
@@ -102,13 +103,16 @@ class Games:
             self.start += heads
             self.source += [source] * len(heads)
             split = held_out(index)
-            won.append(z["won"]), n.append(z["n"]), held.append(split), good_.append(good)
+            won.append(z["won"]), held.append(split), good_.append(good)
+            lengths = z["n"]
             original = (z["acts"] if "acts" in z else z["moves"]).astype(np.int16)
             if clean is not None:
                 labels, fingerprints = clean.for_source(path, z, split)
+                original, lengths, labels, fingerprints = clean.shorten(path, z, split, original, labels, fingerprints)
                 self.clean_labels.update({offset + t: target for t, target in labels.items()})
                 self.clean_fingerprints.update({offset + t: fp for t, fp in fingerprints.items()})
             moves.append(original)
+            n.append(lengths)
             offset += len(original)
             z.close()
         if clean is not None:

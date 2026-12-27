@@ -201,3 +201,86 @@ def test_supervision_hash_distinguishes_explicit_clean_view(monkeypatch):
     assert clean["schema"] != baseline["schema"] and clean["clean_manifests"] == ["manifest"]
     with pytest.raises(ValueError):
         train_games.require_resume_receipt({"supervision": baseline}, clean)
+
+
+def test_shop_tape_shortens_actual_replay_and_remaps_only_unchanged_identities(tmp_path):
+    import json
+
+    from antezero_agent.env import DECKS
+    from clean_own_replay import CleanViews, sha
+
+    native, model = "a" * 64, "b" * 64
+    head = dict(native=native, model=model, stake=8, first=1000, games=30)
+    actions = exact.CANONICAL_ACTIONS
+    seq = np.stack(
+        [row(actions.index(a)) for a in ("SELECT_BLIND", "BUY_0", "OPEN_0", "SELL_JOKER_0", "END_SHOP", "SELECT_BLIND")]
+    )
+    source = tmp_path / "source.npz"
+    np.savez(
+        source,
+        head=json.dumps(head),
+        index=np.array([15, 0]),
+        won=np.array([1, 0]),
+        ante=np.array([9, 2]),
+        n=np.array([len(seq), len(seq)]),
+        moves=np.concatenate([seq, seq]),
+        drawn=np.zeros(2 * len(seq), bool),
+    )
+    source_sha = sha(source)
+    seed = 1015
+    ledger = tmp_path / "ledger.json"
+    ledger.write_text(json.dumps(dict(banks={"own": dict(groups={str(seed): "source_lineage"})})))
+    witness = dict(
+        source_sha=source_sha,
+        source_row=0,
+        index=15,
+        seed=seed,
+        deck=DECKS[seed % len(DECKS)],
+        lineage="source_lineage",
+        won=True,
+        terminal_ante=9,
+        scope="exact_shop_exit_and_full_suffix_replay",
+        original_steps=len(seq),
+        edited_steps=len(seq) - 2,
+        original_moves_sha=digest(seq),
+        edited_moves_sha=digest(np.delete(seq, [1, 3], axis=0)),
+        deleted_ordinals=[1, 3],
+        shop_exit_ordinal=4,
+        edited_shop_exit_sha="1" * 64,
+        preterminal_sha="2" * 64,
+        original_script_sha="3" * 64,
+        edited_script_sha="4" * 64,
+        suffix_trace_sha="5" * 64,
+    )
+    manifest = dict(
+        schema="strict-shop-tape-deletion-v1",
+        native=native,
+        model=model,
+        selected_games=1,
+        counts=dict(complete_source_games=1, fully_verified_deletion=1),
+        source_files={source_sha: dict(head=head)},
+        games=[witness],
+    )
+    proof = tmp_path / "proof.json"
+    proof.write_text(json.dumps(manifest))
+    held = np.array([False, True])
+    with np.load(source) as z:
+        v = CleanViews([proof], native=native, ledger_path=ledger)
+        original = z["moves"]
+        edited, lengths, labels, fps = v.shorten(source, z, held, original, {5: seq[5]}, {5: (7, 8)})
+        v.finish()
+        assert lengths.tolist() == [4, 6] and np.array_equal(edited[:4], np.delete(seq, [1, 3], axis=0))
+        assert np.array_equal(edited[4:], seq) and list(labels) == [3] and fps == {3: (7, 8)}
+        assert np.array_equal(original, np.concatenate([seq, seq]))
+        v = CleanViews([proof], native=native, ledger_path=ledger)
+        untouched, _, _, _ = v.shorten(source, z, held, original, {0: seq[1], 1: None}, {0: (7, 8)})
+        v.finish()
+        assert np.array_equal(untouched, original)
+        v = CleanViews([proof], native=native, ledger_path=ledger)
+        with pytest.raises(ValueError):
+            v.shorten(source, z, np.array([True, True]), original, {}, {})
+        witness["edited_moves_sha"] = "6" * 64
+        proof.write_text(json.dumps(manifest))
+        v = CleanViews([proof], native=native, ledger_path=ledger)
+        with pytest.raises(ValueError):
+            v.shorten(source, z, held, original, {}, {})

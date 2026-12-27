@@ -319,12 +319,13 @@ def training_view(receipt, original, drawn, source_sha, lineage, held):
 class CleanViews:
     """Explicit, fail-closed view of authenticated source tapes and label ordinals.
 
-    Original NPZs always drive native replay. Manifests never change held rows.
+    Original NPZs remain immutable. A qualified shop tape can shorten actual replay; held rows never change.
     """
 
     def __init__(self, paths, *, native, ledger_path=LEDGER):
         self.hashes, self.records, self.heads, self.consumed = [], {}, {}, set()
         self.ledger = None
+        self.shop_records, self.shop_consumed = {}, set()
         if not paths:
             return
         self.ledger = json.loads(ledger_path.read_text())
@@ -334,6 +335,10 @@ class CleanViews:
             if stamp in self.hashes:
                 raise ValueError("duplicate clean manifest")
             m = json.loads(raw)
+            if m.get("schema") == "strict-shop-tape-deletion-v1":
+                self._add_shop(m, native)
+                self.hashes.append(stamp)
+                continue
             if (
                 m.get("schema") != SCHEMA
                 or m.get("scope") != "original_source_label_view_only"
@@ -384,6 +389,127 @@ class CleanViews:
                 self.records[key] = row
         self.hashes.sort()
 
+    def _add_shop(self, manifest, native):
+        """Use only completed, immutable, actual paired shop replay receipts."""
+        counts = manifest["counts"]
+        if (
+            manifest["native"] != native
+            or not valid_sha(manifest["model"])
+            or counts["complete_source_games"] + counts.get("withheld", 0) != manifest["selected_games"]
+            or counts["fully_verified_deletion"] != len(manifest["games"])
+        ):
+            raise ValueError("unqualified or partial shop tape manifest")
+        for source, value in manifest["source_files"].items():
+            head = value["head"]
+            if (
+                not valid_sha(source)
+                or head.get("native") != native
+                or head.get("stake") != 8
+                or head.get("model") != manifest["model"]
+            ):
+                raise ValueError("invalid shop source header")
+            if source in self.heads and self.heads[source] != head:
+                raise ValueError("conflicting shop source header")
+            self.heads[source] = head
+        for row in manifest["games"]:
+            source, index = row["source_sha"], row["index"]
+            head = self.heads[source]
+            key = source, index
+            if (
+                source not in manifest["source_files"]
+                or key in self.shop_records
+                or row["scope"] != "exact_shop_exit_and_full_suffix_replay"
+                or row["seed"] != head["first"] + index
+                or not 0 <= index < head["games"]
+                or row["deck"] != DECKS[row["seed"] % len(DECKS)]
+                or row["lineage"] != canonical_lineage(self.ledger, row["seed"])
+                or not all(
+                    valid_sha(row.get(k))
+                    for k in (
+                        "original_moves_sha",
+                        "edited_moves_sha",
+                        "edited_shop_exit_sha",
+                        "preterminal_sha",
+                        "original_script_sha",
+                        "edited_script_sha",
+                        "suffix_trace_sha",
+                    )
+                )
+            ):
+                raise ValueError("invalid or duplicate shop tape receipt")
+            self.shop_records[key] = row
+
+    def shorten(self, path, z, held, original, labels, fingerprints):
+        """Replay edited tapes, recomputing every retained observation. Never alter source arrays.
+
+        Identity labels beyond unchanged shop exit are remapped by original
+        ordinal; a touching interval conservatively retains that shop's tape.
+        The existing stream fingerprint/legality checks still run after remap.
+        """
+        from successor_mechanic_candidates import family
+
+        lengths = z["n"].copy()
+        if not self.shop_records:
+            return original, lengths, labels, fingerprints
+        source = sha(path)
+        selected = {i: row for (s, i), row in self.shop_records.items() if s == source}
+        if not selected:
+            return original, lengths, labels, fingerprints
+        if "good" in z or json.loads(str(z["head"])) != self.heads[source]:
+            raise ValueError("shop source header/type changed")
+        offsets = np.r_[0, np.cumsum(lengths)]
+        remove = []
+        for i, index in enumerate(z["index"]):
+            index = int(index)
+            if index not in selected:
+                continue
+            key, row = (source, index), selected[index]
+            at, end = map(int, offsets[i : i + 2])
+            tape = original[at:end]
+            if (
+                key in self.shop_consumed
+                or held[i]
+                or row["source_row"] != i
+                or bool(z["won"][i]) != row["won"]
+                or int(z["ante"][i]) != row["terminal_ante"]
+                or row["original_steps"] != len(tape)
+                or digest(tape) != row["original_moves_sha"]
+            ):
+                raise ValueError("shop tape source row/split differs")
+            a, b = row["deleted_ordinals"]
+            c = row["shop_exit_ordinal"]
+            if not 0 <= a < b - 1 < c - 1 < len(tape) - 1:
+                raise ValueError("bad shop interval")
+            verbs = [family(exact.CANONICAL_ACTIONS[int(r[0])]) for r in tape[a : c + 1]]
+            if (
+                verbs[0] != "BUY"
+                or verbs[b - a] not in ("SELL_JOKER", "SELL_CONS")
+                or verbs[-1] != "END_SHOP"
+                or any(
+                    v not in ("BUY", "OPEN", "PICK", "REDEEM", "SELL_JOKER", "SELL_CONS", "REROLL", "SKIP_PACK")
+                    for v in verbs[:-1]
+                )
+                or np.any(tape[a:c, 1:] >= 0)
+            ):
+                raise ValueError("shop tape physical macro witness differs")
+            edited = np.delete(tape, [a, b], axis=0)
+            if len(edited) != row["edited_steps"] or digest(edited) != row["edited_moves_sha"]:
+                raise ValueError("edited shop tape receipt differs")
+            self.shop_consumed.add(key)
+            if any(at + a - 1 <= t <= at + c for t in labels):
+                continue  # no unverified joint proof over a changed identity root
+            remove.extend((at + a, at + b))
+            lengths[i] -= 2
+        if not remove:
+            return original, lengths, labels, fingerprints
+        removed = np.asarray(remove, np.int64)
+        assert np.all(np.diff(removed) > 0)
+
+        def remap(values):
+            return {t - int(np.searchsorted(removed, t)): v for t, v in values.items()}
+
+        return np.delete(original, removed, axis=0), lengths, remap(labels), remap(fingerprints)
+
     def for_source(self, path, z, held):
         if not self.records:
             return {}, {}
@@ -427,7 +553,7 @@ class CleanViews:
         return labels, fingerprints
 
     def finish(self):
-        if self.consumed != set(self.records):
+        if self.shop_consumed != set(self.shop_records) or self.consumed != set(self.records):
             raise ValueError("one or more clean source receipts not in loaded corpus")
 
 
