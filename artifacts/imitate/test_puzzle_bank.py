@@ -169,3 +169,25 @@ def test_missing_or_overlapping_reservation_is_rejected():
         m.setattr(ledger, "load", lambda: dict(history=[100], lineages=[], banks={"bank.gz": dict(seeds=[100], groups={"100": "XYZ"})}))
         with pytest.raises(ValueError, match="overlaps"):
             pb.qualified_sources([Path("bank.gz")], EXPECTED)
+
+
+def test_selected_subset_preserves_full_origin_proof():
+    head = dict(native="a"*64, model="b"*64, stake=8, seed_base=300, games=2, selected_lineages=["A"])
+    source = {"native": head["native"], "stake": 8, "actor_receipt": {}}
+    raw = {"seed": 301, "deck": "b_red", "script": "seed B deck b_red stake 8\n"}
+    state = dict(history=[], lineages=[], banks={"bank.gz": dict(seeds=[300,301], groups={"300":"A","301":"B"})})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pb, "read", lambda _: (head.copy(), iter([raw])))
+        m.setattr(pb, "sha", lambda _: "digest")
+        m.setattr(ledger, "load", lambda: state)
+        m.setattr(ledger, "portable_path", str)
+        proofs, groups = pb.qualified_sources([Path("bank.gz")], source)
+        assert groups == ["A"] and set(proofs["bank.gz"]["groups"].values()) == {"A", "B"}
+        with pytest.raises(ValueError, match="outside declared"):
+            next(pb.decisions([Path("bank.gz")], dict(native=head["native"], stake=8), proofs))
+        raw.update(seed=300, script="seed A deck b_red stake 8\n")
+        root = next(pb.decisions([Path("bank.gz")], dict(native=head["native"], stake=8), proofs))
+        assert root["lineage"] == "A"
+        head["selected_lineages"] = ["C"]
+        with pytest.raises(ValueError, match="selected lineage subset"):
+            pb.qualified_sources([Path("bank.gz")], source)

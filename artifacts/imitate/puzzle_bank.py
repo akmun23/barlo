@@ -306,7 +306,7 @@ def qualified_sources(paths, expected):
     from seed_ledger import load, portable_path
 
     ledger = load()
-    out, all_groups = {}, set()
+    out, all_groups, selected_all = {}, set(), set()
     forbidden = set(ledger["history"])
     forbidden_groups = set(ledger["lineages"])
     for path in paths:
@@ -330,8 +330,12 @@ def qualified_sources(paths, expected):
         if set(map(int, groups)) != set(registered["seeds"]) or len(set(groups.values())) != len(groups) or all_groups.intersection(groups.values()):
             raise ValueError(f"{path}: duplicated source lineage")
         all_groups.update(groups.values())
-        out[name] = dict(path=name, sha=sha(path), header=head, groups=groups)
-    return out, sorted(all_groups)
+        selected = head.get("selected_lineages", sorted(groups.values()))
+        if not selected or len(selected) != len(set(selected)) or not set(selected).issubset(groups.values()):
+            raise ValueError(f"{path}: selected lineage subset differs from reservation")
+        selected_all.update(selected)
+        out[name] = dict(path=name, sha=sha(path), header=head, groups=groups, selected=frozenset(selected))
+    return out, sorted(selected_all)
 
 
 def decisions(paths, expected, sources=None):
@@ -340,7 +344,10 @@ def decisions(paths, expected, sources=None):
 
     def proven(rows, source):
         for root in rows:
-            yield dict(root, **check_source(root, source, source["groups"]))
+            proof = check_source(root, source, source["groups"])
+            if proof["lineage"] not in source["selected"]:
+                raise ValueError("source root outside declared selected lineage subset")
+            yield dict(root, **proof)
 
     streams = []
     for path in paths:

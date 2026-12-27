@@ -1,0 +1,253 @@
+"""Convert reserved own-game trajectories to matched, replayed puzzle positions.
+
+A cleared blind is a sampling opportunity, NOT an action target. label_batch
+must still independently test alternatives with the selected current policy.
+This converter never reserves seeds, invents labels, or uses held/dev runs.
+"""
+import argparse
+import collections
+import gzip
+import json
+from hashlib import blake2b
+from pathlib import Path
+
+import antezero_sim
+import label_batch as lb
+import numpy as np
+import puzzle_bank as bank
+import successor_actor as exact
+import torch
+from antezero_agent.env import DECKS, BalatroVecEnv
+from computed import sha
+from seed_ledger import load, portable_path
+from selfplay_own import atomic
+from short_contract import SOURCE_SCHEMA, check_header
+from successor_mechanic_candidates import family
+
+from barlo.eval import research_options
+
+NAMES = exact.CANONICAL_ACTIONS
+CASH = NAMES.index("CASH_OUT")
+PHASE = {phase: kind for kind, phases in lb.PHASES.items() for phase in phases}
+
+
+def original_hold(index):
+    """Preserve own-game experiment's deck-balanced holdout, never a new training root."""
+    return index // len(DECKS) % 20 == 0
+
+
+def reserved_groups(head, name, ledger):
+    """Only output banks with the complete original seed range pre-reserved."""
+    entry = ledger["banks"].get(name)
+    if entry is None or type(head["first"]) is not int or type(head["games"]) is not int or head["first"] < 0 or head["games"] <= 0 or len(entry["seeds"]) != head["games"]:
+        raise ValueError("unregistered own source range: require explicit canonical-lineage audit/reservation")
+    seeds = set(range(head["first"], head["first"] + head["games"]))
+    if set(entry["seeds"]) != seeds:
+        raise ValueError("unregistered own source range: require explicit canonical-lineage audit/reservation")
+    groups = entry["groups"]
+    if set(map(int, groups)) != seeds or len(set(groups.values())) != len(seeds):
+        raise ValueError("incomplete or duplicate canonical seed lineage")
+    if seeds.intersection(ledger["history"]) or set(groups.values()).intersection(ledger["lineages"]):
+        raise ValueError("source overlaps historical training/held lineage")
+    for run in ledger["runs"].values():
+        lo, hi = run["seed_range"]
+        if (head["first"] < hi and lo < head["first"] + head["games"]
+                or seeds.intersection(run["bank_seeds"]) or set(groups.values()).intersection(run["groups"].values())):
+            raise ValueError("source overlaps reserved training/evaluation run")
+    for other, value in ledger["banks"].items():
+        if other != name and (seeds.intersection(value["seeds"]) or set(groups.values()).intersection(value["groups"].values())):
+            raise ValueError("source overlaps another reserved bank")
+    return groups
+
+
+def priority(lineage, step):
+    return int.from_bytes(blake2b(f"{lineage}:{step}".encode(), digest_size=8).digest(), "big")
+
+
+def matched_controls(roots, quota):
+    """Same deck × native ante × action family, equal lost/won, one per lineage/cell."""
+    buckets = collections.defaultdict(dict)
+    for root in roots:
+        cell = root["deck"], root["ante"], root["source_family"], root["source_won"]
+        key = root["lineage"]
+        old = buckets[cell].get(key)
+        if old is None or priority(key, root["source_step"]) < priority(key, old["source_step"]):
+            buckets[cell][key] = root
+    result, report = [], {}
+    for deck, ante, action in sorted({c[:3] for c in buckets}):
+        arms = [list(buckets.get((deck, ante, action, won), {}).values()) for won in (False, True)]
+        count = min(quota, *(len(a) for a in arms))
+        report[f"{deck}|{ante}|{action}"] = dict(lost=len(arms[0]), won=len(arms[1]), matched=count)
+        for arm in arms:
+            result.extend(sorted(arm, key=lambda r: priority(r["lineage"], r["source_step"]))[:count])
+    return result, report
+
+
+def select_corpus_games(entries, per_deck):
+    """Global deck/outcome balance with terminal-ante mix; inherited held roots excluded."""
+    grouped = collections.defaultdict(list)
+    for entry in entries:
+        shard, row, index, seed, won, ante = entry
+        if not original_hold(index):
+            grouped[(seed % len(DECKS), bool(won), ante)].append(entry)
+    for d in range(len(DECKS)):
+        for w in (False, True):
+            cols = [sorted(v, key=lambda e: priority(str(e[3]), 0), reverse=True)
+                    for (deck, outcome, _), v in sorted(grouped.items()) if deck == d and outcome == w]
+            picked = 0
+            while any(cols) and picked < per_deck:
+                for col in cols:
+                    if col and picked < per_deck:
+                        picked += 1
+                        yield col.pop()
+
+
+def corpus_manifest(paths, receipt, source_model):
+    """Read metadata, immutable digests and complete contiguous requested ranges."""
+    files, entries = [], []
+    expected = dict(native=receipt["native"], stake=8, model=sha(source_model))
+    for path in paths:
+        with np.load(path, allow_pickle=False) as z:
+            head = json.loads(str(z["head"]))
+            check_header(head, expected)
+            if head.get("voters") or head.get("finish"):
+                raise ValueError("source behavior is not a single own policy")
+            index, won, ante, n = (z[k] for k in ("index", "won", "ante", "n"))
+            if (not len(index) or len(set(index)) != len(index) or any(np.asarray(v).shape != index.shape for v in (won, ante, n))
+                    or not np.issubdtype(index.dtype, np.integer) or index.min() < 0 or index.max() >= head["games"]
+                    or np.any(n <= 0) or not np.isin(won, (0, 1)).all()):
+                raise ValueError("malformed own source trajectory archive")
+            files.append(dict(path=portable_path(path), sha=sha(path), head=head, completed=len(index)))
+            entries.extend((len(files)-1, i, int(idx), head["first"]+int(idx), bool(w), int(a))
+                           for i, (idx, w, a) in enumerate(zip(index, won, ante, strict=True)))
+    spans = sorted((f["head"]["first"], f["head"]["games"]) for f in files)
+    if not spans or any(n <= 0 for _, n in spans) or any(a+n != b for (a,n), (b,_) in zip(spans, spans[1:])):
+        raise ValueError("source shards must have contiguous nonoverlapping requested ranges")
+    head = dict(expected, first=spans[0][0], games=sum(n for _, n in spans))
+    return head, files, entries
+
+
+def replay(env, seed, deck, lineage, moves, won, terminal_ante):
+    """Exact source execution; no prefix is retained if its whole game is unqualified."""
+    core, seen = env._core, exact.Buffers(env._core, 1)
+    buf = env._obs, env._sel, env._masks, env._specs, env._hctx
+    live = np.ones(1, np.uint8)
+    env.set_deck(0, deck, 8)
+    core.reset_active(np.array([seed], np.uint64), live, *buf)
+    name = core.recorded_scripts([0])[0].splitlines()[0].split()
+    if name != ["seed", lineage, "deck", deck, "stake", "8"]:
+        raise ValueError("native lineage differs from reserved source")
+    nominated = set()
+    roots, clear, terminal, script = [], [], None, ""
+    for step, move in enumerate(moves):
+        a, picks = move[:1].astype(np.int32), move[1:].astype(np.int32)[None, :]
+        if not buf[2][0, a[0]]:
+            raise ValueError("recorded action no longer legal")
+        phase = int(buf[0][0, :10].argmax())
+        verb = family(NAMES[a[0]])
+        cell = int(buf[0][0, 10]), int(buf[0][0, 11]), verb
+        # Do not rely on explicit actor CASH_OUT: native auto-advances some
+        # cashouts. The later actual info.blinds proof filters every nominee.
+        if phase in PHASE and cell not in nominated:
+            packet = seen.rows(live, np.array([0], np.int64))
+            disposition = exact.decision_disposition(buf[2], buf[3], buf[4], packet.zone_counts, a, picks)[0]
+            if disposition in ("action-choice", "pointer-choice"):
+                nominated.add(cell)
+                script = core.recorded_scripts([0])[0]
+                fp = core.policy_fingerprints(np.array([0], np.int64), *buf)[0]
+                row = lb.root_at(buf, a, picks, packet, fp, 0)
+                roots.append(dict(row, deck=deck, seed=seed, lineage=lineage, source_won=bool(won),
+                                  source_terminal_ante=int(terminal_ante), source_family=verb, source_step=step,
+                                  cells=sorted(bank.cells(buf[0][0], deck)), length=len(script), script_prefix=script))
+        info = core.step_active(a, picks, live, *buf)
+        if info["dead_end"][0]:
+            raise ValueError("source game dead-end")
+        if info["blinds"][0] > 0:
+            clear.append(step)
+        terminal = exact.successor_terminal_status(info, live)
+        if terminal and step != len(moves) - 1:
+            raise ValueError("source replay ended early")
+    if terminal != [(0, [bool(won), int(terminal_ante)])]:
+        raise ValueError("source replay outcome differs")
+    final = core.recorded_scripts([0])[0]
+    kept = []
+    for row in roots:
+        if not final.startswith(row.pop("script_prefix")):
+            raise ValueError("source replay changed its past")
+        later = next((t for t in clear if t >= row["source_step"]), None)
+        if later is None:
+            continue
+        row["source_clear_step"] = later
+        row["cells"].append(f"trajectory {'won' if won else 'lost'} {row['source_family']}:{deck}@{row['ante']}")
+        kept.append(row)
+    return dict(seed=seed, deck=deck, pursued=False, script=final), kept
+
+
+def convert(paths, out, source_model, per_deck, quota):
+    if out.exists():
+        raise FileExistsError(out)
+    receipt = exact.native_receipt_fields(exact.native_binary_sha(antezero_sim))
+    exact.require_actor_contract(receipt)
+    head, files, entries = corpus_manifest(paths, receipt, source_model)
+    groups = reserved_groups(head, portable_path(out), load())
+    chosen = collections.defaultdict(list)
+    for shard, row, _, seed, won, ante in select_corpus_games(entries, per_deck):
+        chosen[shard].append((row, seed, won, ante))
+    all_roots, games, refused = [], {}, collections.Counter()
+    env = BalatroVecEnv(1, threads=1, **exact.exact_options({**research_options(), "record": True}))
+    try:
+        for shard, rows in chosen.items():
+            path, receipt_file = Path(files[shard]["path"]), files[shard]
+            if sha(path) != receipt_file["sha"]:
+                raise ValueError("source shard changed during conversion")
+            with np.load(path, allow_pickle=False) as z:
+                n, moves = z["n"], z["moves"]
+                if (moves.shape != (sum(n), exact.WIDTH + 1) or not np.issubdtype(moves.dtype, np.integer)
+                        or np.any(moves[:, 0] < 0) or np.any(moves[:, 0] >= len(NAMES))):
+                    raise ValueError("malformed own source action archive")
+                offsets = np.r_[0, np.cumsum(n)]
+                for i, seed, won, ante in rows:
+                    deck = DECKS[seed % len(DECKS)]
+                    try:
+                        record, roots = replay(env, seed, deck, groups[str(seed)], moves[offsets[i]:offsets[i+1]], won, ante)
+                    except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
+                        refused[type(e).__name__] += 1
+                        continue
+                    games[seed] = record
+                    all_roots.extend(roots)
+    finally:
+        env.close()
+    roots, coverage = matched_controls(all_roots, quota)
+    if not roots:
+        raise ValueError("no matched replay-qualified losing/winning opportunities")
+    selected = collections.defaultdict(list)
+    for root in roots:
+        selected[root["seed"]].append({k: v for k, v in root.items() if k not in ("seed", "deck", "lineage")})
+    header = dict(native=receipt["native"], actor_receipt=receipt, source_schema=SOURCE_SCHEMA,
+                  model=head["model"], stake=8, seed_base=head["first"], games=head["games"],
+                  origin_manifest=files, selected_lineages=sorted(groups[str(seed)] for seed in selected),
+                  origin_split="original-own-training-only; lineage-held metrics are label-stage-only")
+    with atomic(out) as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb") as f:
+            f.write((json.dumps(header) + "\n").encode())
+            for seed, decisions in sorted(selected.items()):
+                f.write((json.dumps(dict(games[seed], decisions=decisions)) + "\n").encode())
+    print(json.dumps(dict(source_games=len(games), matched_roots=len(roots), selected_lineages=len(selected), withheld=refused, coverage=coverage)))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("npz", type=Path, nargs="+")
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--source-model", type=Path, required=True)
+    p.add_argument("--per-deck", type=int, default=3, help="maximum games per deck and outcome")
+    p.add_argument("--quota", type=int, default=3, help="maximum matched controls per deck/ante/family/outcome")
+    args = p.parse_args()
+    if args.per_deck < 1 or args.quota < 1:
+        p.error("positive bounds required")
+    torch.set_num_threads(1)
+    convert(args.npz, args.out, args.source_model, args.per_deck, args.quota)
+
+
+if __name__ == "__main__":
+    main()
