@@ -287,7 +287,7 @@ fn buy_run(g: &mut Game, id: u32, use_on: Option<CardMask>) {
 		g.events.push(Event::EaseDollars(-cost));
 	}
 	if let Some((c, targets)) = to_use {
-		use_card(g, c.into(), Some(Area::ShopJokers), targets);
+		use_card(g, c.into(), Some(Area::ShopJokers), targets, None);
 	}
 }
 
@@ -317,7 +317,9 @@ pub(crate) fn do_end_shop(g: &mut Game) {
 
 /// `G.FUNCS.use_card` for a card already removed from `area`, with the
 /// hand cards `highlighted`.
-pub(crate) fn use_card(g: &mut Game, card: AnyCard, area: Option<Area>, highlighted: CardMask) {
+pub(crate) fn use_card(g: &mut Game, card: AnyCard, area: Option<Area>, highlighted: CardMask,
+	standard_birth: Option<crate::belief::origin::Birth>,
+) {
 	let prev = g.flow.state;
 	if !g.flow.state.is_pack() {
 		g.flow.state = State::PlayTarot;
@@ -326,7 +328,7 @@ pub(crate) fn use_card(g: &mut Game, card: AnyCard, area: Option<Area>, highligh
 	let mut used = UsedCard::Consumed;
 	match card {
 		AnyCard::Playing(mut c) => {
-			crate::belief::transition::forget_new_origin(&mut g.areas, &c);
+			crate::belief::transition::acquire_standard_origin(&mut g.areas, &c, standard_birth);
 			c.core.face_down = true;
 			joker::calc_jokers(g, LifecycleCtx::PlayingCardAdded { n: 1 });
 			flow::add_to_deck(g, &mut c);
@@ -423,7 +425,7 @@ fn use_consumable(
 pub(crate) fn open_tag_pack(g: &mut Game, b: Booster) {
 	let mut c = flow::make_card(g, Kind::Booster(b));
 	c.core.cost = 0.0;
-	use_card(g, c.into(), None, CardMask::EMPTY);
+	use_card(g, c.into(), None, CardMask::EMPTY, None);
 	g.events.materialize(1.0);
 }
 
