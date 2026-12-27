@@ -457,6 +457,78 @@ pub fn top_plays(g: &Game, k: usize) -> Vec<Candidate> {
 	top_plays_limited(g, k, CardMask::CAPACITY)
 }
 
+/// Public scoring of one exact ordered PLAY, independent of proposal-table coverage.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum OrderedPlayPreview {
+    Unavailable,
+    Hidden,
+    Estimated { score: Candidate, deterministic: bool, samples: usize },
+}
+
+/// Scores only through the original scored-event boundary, not the next draw,
+/// shop or terminal continuation. Hidden scoring and latent Stone pips are
+/// explicitly withheld; a sampled clear fraction of one is not certainty.
+#[must_use]
+pub fn ordered_play_preview(g: &Game, order: &[usize]) -> OrderedPlayPreview {
+    use OrderedPlayPreview::{Unavailable, Hidden, Estimated};
+    if g.flow.phase != Phase::Round || g.hypothetical_sort_error() {
+        return Unavailable;
+    }
+    let Some((moves, n, mask)) = crate::balatro::ordered_play_plan(g.areas.hand.cards.len(), order) else {
+        return Unavailable;
+    };
+    if hidden_scoring_state(&g.areas) {
+        return Hidden;
+    }
+    let original: CardMask = order.iter().copied().collect();
+    if g.check(Action::Play(original)).is_err() {
+        return Unavailable;
+    }
+    if reveals_stone_pips(&g.areas, original) {
+        return Hidden;
+    }
+    let Ok(scenarios) = Scenarios::new(g, PREVIEW_SAMPLES) else {
+        return Unavailable;
+    };
+    let need = (g.blind.chips - g.round.chips).max(0.0);
+    if !need.is_finite() {
+        return Unavailable;
+    }
+    let mut scratch = Scratch::default();
+    let mut scores = [0.0; PREVIEW_SAMPLES];
+    let mut sampled = 0;
+    let mut chance = false;
+    for (i, score) in scores.iter_mut().enumerate() {
+        let copy = scratch.trial(scenarios.view(i), scenarios.alt(i));
+        let before = copy.rng.draws();
+        for &(from, to) in &moves[..n] {
+            if crate::actions::try_out(copy, Action::MoveHand {from, to}).is_err() {
+                return Unavailable;
+            }
+        }
+        let reorder_chance = copy.rng.draws() != before;
+        // The helper shared with preview_score checks the exact native score
+        // and stops before future-hand/end-of-round RNG.
+        let Some(p) = preview_in(copy, mask) else { return Unavailable; };
+        if !p.score.is_finite() || p.score < 0.0 || copy.hypothetical_sort_error() {
+            return Unavailable;
+        }
+        *score = p.score;
+        sampled += 1;
+        chance |= reorder_chance || p.chance;
+        // No RNG draw at all on a completely visible scored path means this
+        // exact immediate score does not depend on the scenario seed.
+        if i == 0 && !chance {
+            break;
+        }
+    }
+    let score = Candidate::of(original, &scores[..sampled], need);
+    if !score.mean.is_finite() {
+        return Unavailable;
+    }
+    Estimated { score, deterministic: !chance, samples: sampled }
+}
+
 /// Same scoring physics, but only candidates whose picks the caller can address.
 #[must_use]
 pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate> {
@@ -521,4 +593,96 @@ pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate
 	});
 	out.truncate(k);
 	out
+}
+
+#[cfg(test)]
+mod ordered_play_preview_tests {
+    use super::*;
+    use crate::data::{Back, BlindKind, Edition, Enhancement, Rank, Suit};
+    use crate::inject::Inject;
+    use crate::Stake;
+
+    fn game() -> Game {
+        let mut g = Game::new_run("ORDPREV", Back::Red, Stake::White);
+        g.step(Action::SelectBlind).unwrap();
+        g
+    }
+
+    fn result(g: &Game, order: &[usize]) -> (f64, f64, bool, usize) {
+        match ordered_play_preview(g, order) {
+            OrderedPlayPreview::Estimated {score, deterministic, samples} =>
+                (score.mean, score.p_clear, deterministic, samples),
+            other => panic!("unexpected preview {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ordered_play_absent_table_can_clear_without_mutating_root() {
+        let mut g = game();
+        g.round.chips = g.blind.chips - 1.0;
+        let table = top_plays_limited(&g, 64, crate::balatro::MAX_HAND);
+        let mut unseen = None;
+        CardMask::for_each_subset(g.areas.hand.cards.len(), 5, |mask| {
+            if unseen.is_none() && !table.iter().any(|c| c.mask == mask) &&
+                g.check(Action::Play(mask)).is_ok() {
+                unseen = Some(mask);
+            }
+        });
+        let mask = unseen.expect("eight cards have more legal subsets than the table");
+        let order: Vec<_> = mask.indices().collect();
+        let before = g.to_dump();
+        let (score, clear, deterministic, samples) = result(&g, &order);
+        assert!(score >= 1.0 && clear == 1.0 && deterministic && samples == 1);
+        assert_eq!(before, g.to_dump());
+        assert_eq!(ordered_play_preview(&g, &[0, 0]), OrderedPlayPreview::Unavailable);
+    }
+
+    #[test]
+    fn ordered_play_same_set_different_score_and_no_rng_certificate() {
+        let mut g = game();
+        g.areas.hand.cards[0].rank = Rank::Two;
+        g.areas.hand.cards[1].rank = Rank::Two;
+        g.areas.hand.cards[0].core.edition = Some(Edition::Polychrome);
+        g.areas.hand.cards[1].enhancement = Enhancement::Mult;
+        let flat = result(&g, &[0, 1]);
+        let reverse = result(&g, &[1, 0]);
+        assert!(flat.2 && reverse.2 && flat.3 == 1 && reverse.3 == 1);
+        assert_ne!(flat.0, reverse.0, "Polychrome/flat Mult score depends on physical selected order");
+        g.areas.hand.cards[0].enhancement = Enhancement::Lucky;
+        let lucky = result(&g, &[0, 1]);
+        assert!(!lucky.2 && lucky.3 == PREVIEW_SAMPLES);
+        let mut other = g.clone();
+        other.rng = PseudoRandom::new_untraced("PRIVATE");
+        other.areas.deck.reverse();
+        assert_eq!(ordered_play_preview(&g, &[1, 0]), ordered_play_preview(&other, &[1, 0]));
+    }
+
+    #[test]
+    fn ordered_play_hidden_stone_and_hook_are_not_false_certificates() {
+        let mut g = game();
+        g.areas.hand.cards[0].core.face_down = true;
+        let mut other = g.clone();
+        other.areas.hand.cards[0].rank = Rank::Ace;
+        assert_eq!(ordered_play_preview(&g, &[0]), OrderedPlayPreview::Hidden);
+        assert_eq!(ordered_play_preview(&other, &[0]), OrderedPlayPreview::Hidden);
+        g.areas.hand.cards[0].core.face_down = false;
+        g.areas.hand.cards[0].enhancement = Enhancement::Stone;
+        g.inject(Inject::joker(Joker::Vampire));
+        assert_eq!(ordered_play_preview(&g, &[0]), OrderedPlayPreview::Hidden);
+
+        let mut hook = game();
+        hook.blind.kind = Some(BlindKind::Hook);
+        let mut private = hook.clone();
+        private.rng = PseudoRandom::new_untraced("OTHER");
+        // Preserve the actual public order; private chronology is irrelevant
+        // in the Scenarios Hook view and must not affect its scoring law.
+        let n = private.areas.hand.cards.len();
+        for (i, card) in private.areas.hand.cards.iter_mut().enumerate() {
+            card.core.id = 10_000 + u32::try_from(n-i).unwrap();
+            card.orig_suit = Suit::Clubs;
+        }
+        let p = result(&hook, &[0]);
+        assert!(!p.2 && p.3 == PREVIEW_SAMPLES);
+        assert_eq!(ordered_play_preview(&hook, &[0]), ordered_play_preview(&private, &[0]));
+    }
 }

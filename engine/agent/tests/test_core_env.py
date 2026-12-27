@@ -311,3 +311,29 @@ def test_exact_contract_rejects_heuristic_order_pruning():
         az.BalatroCoreEnv(reorder_mask=True)
     with pytest.raises(ValueError, match="reorder_mask is incompatible"):
         az.BalatroCoreVecEnv(1, reorder_mask=True)
+
+def test_public_ordered_play_is_a_nonmutating_exact_macro_score():
+    env = az.BalatroCoreVecEnv(1, threads=1)
+    arrays = vec_env_arrays(1)
+    seeds = np.array([731], dtype=np.uint64)
+    env.reset_all(seeds, *arrays)
+    actions = np.array([SELECT_BLIND], dtype=np.int32)
+    picks = np.full((1, max(az.balatro_selection_limits())), -1, dtype=np.int32)
+    env.step_all(actions, picks, seeds, *arrays)
+    before = tuple(x.copy() for x in arrays)
+    # A single starting card is a legal visible high card (generic PLAY).
+    status, summary = env.public_ordered_play(0, PLAY, [0])
+    assert status == "deterministic"
+    mean, minimum, maximum, clear_fraction, samples = summary
+    assert mean == minimum == maximum and samples == 1
+    assert clear_fraction in (0.0, 1.0)
+    assert env.public_ordered_play(0, PLAY, [0, 0]) == ("unavailable", None)
+    assert env.public_ordered_play(0, SELECT_BLIND, [0]) == ("unavailable", None)
+    assert env.public_ordered_play(0, PLAY, [24]) == ("unavailable", None)
+    with pytest.raises(ValueError):
+        env.public_ordered_play(1, PLAY, [0])
+    assert all(np.array_equal(a,b) for a,b in zip(arrays,before))
+    actions[0] = PLAY
+    picks[0,0] = 0
+    actual = env.step_all(actions, picks, seeds, *arrays)
+    assert not actual["illegal"][0] and actual["hand_score"][0] == mean

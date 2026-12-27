@@ -35,6 +35,7 @@ pub use build_preview::{
 pub use candidates::{
 	Candidate, PREVIEW_BUDGET, PREVIEW_PLAYS, PREVIEW_REFINE, PREVIEW_SAMPLES, PlayPreview,
 	Scenarios, hidden_scoring_state, preview_score, reveals_stone_pips, top_plays, top_plays_limited,
+	OrderedPlayPreview, ordered_play_preview,
 };
 pub use encode::{
 	CAPACITY_FLOATS, GLOB_HAS_PREVIEW, GLOB_PREVIEW, encode, encode_opts, encode_with,

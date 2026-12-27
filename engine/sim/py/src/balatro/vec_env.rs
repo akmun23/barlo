@@ -382,6 +382,25 @@ impl PyBalatroVecEnv {
 		}).collect())
 	}
 
+    /// Score exactly one proposed ordered native play, not a top-play lookup.
+    /// Returns (status, optional (mean, min, max, clear_fraction, samples)).
+    /// Status is deterministic, sampled, hidden or unavailable; only the
+    /// deterministic immediate score has a zero-RNG guarantee.
+    fn public_ordered_play(&self, lane: usize, action: i32, order: Vec<usize>)
+        -> PyResult<(&'static str, Option<(f64, f64, f64, f64, usize)>)>
+    {
+        use sim::obs::OrderedPlayPreview::{Estimated, Hidden, Unavailable};
+        let env = self.envs.get(lane).ok_or_else(|| PyValueError::new_err("invalid ordered play lane"))?;
+        Ok(match env.public_ordered_play(action, &order) {
+            Unavailable => ("unavailable", None),
+            Hidden => ("hidden", None),
+            Estimated { score, deterministic, samples } => (
+                if deterministic { "deterministic" } else { "sampled" },
+                Some((score.mean, score.min, score.max, score.p_clear, samples)),
+            ),
+        })
+    }
+
 	/// Sampled trajectories that encountered a public sorting law not yet supported.
 	fn hypothetical_sort_errors(&self, lanes: Vec<usize>) -> PyResult<Vec<bool>> {
 		if lanes.iter().any(|&i| i >= self.envs.len()) {

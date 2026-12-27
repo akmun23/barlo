@@ -260,6 +260,37 @@ impl BalEnv {
 		&self.g
 	}
 
+    /// Optional public diagnostic, never a step or actor-observation feature.
+    /// The exact ordered selection, including any mandatory card, must pass
+    /// the same native prefix and stop checks as the real actor action.
+    #[must_use]
+    pub fn public_ordered_play(&self, action: i32, order: &[usize]) -> crate::obs::OrderedPlayPreview {
+        use crate::obs::OrderedPlayPreview::{Hidden, Unavailable};
+        let Ok(a) = usize::try_from(action) else { return Unavailable; };
+        let Some(v) = sel_verb_index(a) else { return Unavailable; };
+        if a >= N_ACTIONS || hand_verb_target(v).is_none() {
+            return Unavailable;
+        }
+        if crate::obs::hidden_scoring_state(&self.g.areas) {
+            return Hidden;
+        }
+        if self.legal[a] == 0 || order.len() > MAX_HAND_PICKS {
+            return Unavailable;
+        }
+        let Some(spec) = self.legality().select_spec(v, &self.legal) else { return Unavailable; };
+        let mut prefix = 0u32;
+        for (k, &slot) in order.iter().enumerate() {
+            if slot >= MAX_HAND || (self.pick_rule(v, &spec, prefix, k).cards >> slot) & 1 == 0 {
+                return Unavailable;
+            }
+            prefix |= 1u32 << slot;
+        }
+        if !self.pick_rule(v, &spec, prefix, order.len()).can_stop {
+            return Unavailable;
+        }
+        crate::obs::ordered_play_preview(&self.g, order)
+    }
+
 	/// The rule that [`step_select`](Self::step_select) checks every pick
 	/// of selection verb `v` with.
 	///
