@@ -502,7 +502,7 @@ fn create_spectral_cards(g: &mut Game, which: SpectralCreate) {
 			}
 		};
 		let e = POOL[g.rng.element_str("spe_card", POOL.len())];
-		let mut c = flow::make_playing_card(
+		let c = flow::make_playing_card(
 			&mut g.areas,
 			g.run.hands_played,
 			g.shop.discount_percent,
@@ -510,7 +510,9 @@ fn create_spectral_cards(g: &mut Game, which: SpectralCreate) {
 			rank,
 			e,
 		);
-		flow::add_to_deck(g, &mut c);
+		// Vanilla create_playing_card inserts and emplaces the card directly;
+		// unlike a purchased playing card or Cryptid copy it never calls
+		// Card:add_to_deck. Keep the actual flag false without changing ownership.
 		g.events.materialize(1.0);
 		crate::belief::transition::forget_new_origin(&mut g.areas, &c);
 		g.areas.hand.cards.push(c);

@@ -166,3 +166,55 @@ fn manual_discard_highlight_updates_only_blind_check_flag() {
         assert_eq!(g.blind.only_hand, mouth);
     }
 }
+
+#[test]
+fn spectral_created_card_metadata_and_downstream_parity() {
+    use serde_json::Value;
+    use sim::data::{Spectral, Tarot};
+    use sim::inject::Consumable;
+    fn normalise(v: &mut Value, ids: &[u32]) {
+        match v {
+            Value::Object(m) => {
+                if m.get("sort_id").and_then(Value::as_f64).is_some_and(|id| ids.iter().any(|&i| id == f64::from(i))) && m.contains_key("added_to_deck") {
+                    m.insert("added_to_deck".into(), Value::Bool(false));
+                }
+                for x in m.values_mut() { normalise(x, ids); }
+            }
+            Value::Array(a) => for x in a { normalise(x, ids); },
+            _ => {}
+        }
+    }
+    for (spectral, n) in [(Spectral::Familiar, 3), (Spectral::Grim, 2), (Spectral::Incantation, 4)] {
+        let mut g = hand(Back::Red, &[Joker::Hologram]);
+        g.blind.kind = Some(BlindKind::Plant);
+        let before = g.areas.playing_card_count();
+        let xmult = g.areas.jokers[0].ability.x_mult;
+        g.inject(Inject::Consumable { card: Consumable::Spectral(spectral), edition: None });
+        let prior_id = g.areas.last_id;
+        g.step(Action::UseConsumable { index: 0, targets: CardMask::EMPTY }).expect("spectral creates cards");
+        let created: Vec<_> = g.areas.hand.cards.iter().filter(|c| c.core.id > prior_id).collect();
+        assert_eq!(created.len(), n, "{spectral:?}");
+        assert!(created.iter().all(|c| !c.core.added_to_deck));
+        assert_eq!(g.areas.playing_card_count(), before + n - 1);
+        assert_eq!(g.areas.jokers[0].ability.x_mult, xmult + (n as u32 as f64) * 0.25);
+        let ids: Vec<_> = created.iter().map(|c| c.core.id).collect();
+        let slot = g.areas.hand.cards.iter().position(|c| c.core.id == ids[0]).expect("created card in hand");
+        for consumable in [Some(Consumable::Spectral(Spectral::Aura)), Some(Consumable::Tarot(Tarot::HangedMan)), None] {
+            let mut fixed = g.clone();
+            let mut historical = g.clone();
+            for c in &mut historical.areas.hand.cards { if ids.contains(&c.core.id) { c.core.added_to_deck = true; } }
+            if let Some(card) = consumable {
+                for b in [&mut fixed,&mut historical] {
+                    b.inject(Inject::Consumable { card, edition: None });
+                    let targets = [slot].into_iter().collect();
+                    b.step(Action::UseConsumable { index: 0, targets }).expect("created card edition or destruction");
+                }
+            } else {
+                for b in [&mut fixed,&mut historical] { b.step(Action::Play([slot].into_iter().collect())).expect("score under Plant"); }
+            }
+            let mut old = historical.to_dump(); normalise(&mut old, &ids);
+            let mut new = fixed.to_dump(); normalise(&mut new, &ids);
+            assert_eq!(new, old, "{spectral:?} downstream metadata-only difference");
+        }
+    }
+}
