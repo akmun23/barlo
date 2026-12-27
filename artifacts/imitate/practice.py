@@ -113,9 +113,9 @@ class Table:
             for lane, (won, ante) in exact.successor_terminal_status(info, self.live):
                 gone[t, lane], self.live[lane] = 1 if won else 2, 0
                 self.ended.append((self.kind[lane], won, ante))
-        gain = advantages(value, gone, self.args.trace)
+        gain, seen = advantages(value, gone, self.args.trace), advantages(value, gone, 0.95)
         data = [np.concatenate(c) for c in zip(*rows, strict=True)]
-        return data, gain.ravel().astype(np.float32), np.clip(value[:-1] + gain, 0, 1).ravel().astype(np.float32), value[:-1].ravel()
+        return data, gain.ravel().astype(np.float32), np.clip(value[:-1] + seen, 0, 1).ravel().astype(np.float32), value[:-1].ravel()
 
 
 def positions(paths, n, seed):
@@ -130,6 +130,12 @@ def positions(paths, n, seed):
     seen = collections.Counter(c for r in rows for c in r[2])
     weight = np.array([sum(1 / seen[c] for c in r[2]) for r in rows])
     return [dict(script=games[rows[k][0]][:rows[k][1]]) for k in np.random.default_rng(seed).choice(len(rows), n, p=weight / weight.sum())]
+
+
+def chance_loss(model, v, chance):
+    """The critic learned from games won or lost, so a chance of 0.6 is six wins in ten to it, not a result of 0.6. Taught
+    the latter it changed its whole output in every game, and the policy, which shares its layers, got worse."""
+    return chance * model.value_loss(v, torch.ones_like(chance)) + (1 - chance) * model.value_loss(v, torch.zeros_like(chance))
 
 
 def together(x):
@@ -169,7 +175,7 @@ def learn(model, mean, opt, table, played, args, only_value):
             change = now - on(part[-1])
             a, ratio = on(gain[k] / size).float(), change.exp()
             better = torch.minimum(a * ratio, a * ratio.clamp(1 - args.clip, 1 + args.clip))
-            critic = model.value_loss(v, on(target[k]))
+            critic = chance_loss(model, v, on(target[k]))
             loss = (w * (args.critic * critic - (0 if only_value else 1) * (better + args.entropy * entropy))).sum()
             loss.backward()
             with torch.no_grad():
@@ -224,7 +230,7 @@ def main():
     p.add_argument("--share", type=float, default=0.25, help="of the decisions played that are learned from")
     p.add_argument("--batches", type=int, default=4)
     p.add_argument("--lr", type=float, default=3e-5)
-    p.add_argument("--trace", type=float, default=0.95)
+    p.add_argument("--trace", type=float, default=0.95, help="how far ahead a move is judged; the critic itself always looks far")
     p.add_argument("--clip", type=float, default=0.2)
     p.add_argument("--critic", type=float, default=0.25)
     p.add_argument("--entropy", type=float, default=0.0)
