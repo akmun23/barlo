@@ -973,3 +973,26 @@ def test_packed_tokens_have_the_stock_outputs_and_gradients():
     torch.testing.assert_close(x.grad, z.grad, atol=2e-6, rtol=2e-5)
     for g, p in zip(grads, ref.parameters(), strict=True):
         torch.testing.assert_close(g, p.grad, atol=2e-6, rtol=2e-5)
+
+
+def test_forced_distribution_trace_includes_stop_and_preserves_witness():
+    n = 2
+    model, out = fixture(n)
+    action = s.CANONICAL_ACTIONS.index("DISCARD")
+    selector = s.CANONICAL_SELECTORS.index("DISCARD")
+    mask, spec, ctx = root_inputs(n, action, selector, [(1, 5, 255)] * n)
+    mask[:, s.CANONICAL_ACTIONS.index("PLAY")] = True
+    c = packet([(8, 0)] * n).device("cpu", ctx)
+    picks = torch.from_numpy(np.stack([s.pad_macro(action, [2]), s.pad_macro(action, [3, 1])])).long()
+    forced = torch.full((n,), action), picks
+    trace = {}
+    result = s.macros(model, out, c, mask, spec, ctx, forced=forced, trace=trace)
+    assert all(torch.equal(a, b) for a, b in zip(result, s.macros(model, out, c, mask, spec, ctx, forced=forced), strict=True))
+    assert trace["pointer_active"].sum(1).tolist() == [2, 3]
+    selected = torch.where(picks[:, :trace["pointer_logp"].shape[1]] < 0, s.WIDTH, picks[:, :trace["pointer_logp"].shape[1]])
+    reconstructed = trace["action_logp"][:, action] + (trace["pointer_logp"].gather(2, selected[..., None])[..., 0] * trace["pointer_active"]).sum(1)
+    assert torch.equal(result[2], reconstructed)
+    with pytest.raises(ValueError):
+        s.macros(model, out, c, mask, spec, ctx, trace={})
+    with pytest.raises(ValueError):
+        s.macros(model, out, c, mask, spec, ctx, forced=forced, trace=trace)

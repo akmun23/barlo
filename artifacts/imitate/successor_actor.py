@@ -853,7 +853,7 @@ def public_hand_type(chosen, prep):
     return hand_lut[selected.any(1).long(), m[:, 0], m[:, 1], straight, flush.long()]
 
 
-def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH):
+def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH, trace=None):
     """One recurrence for greedy, sampled, forced ordered macros and their LP.
 
     The rules and the looked-up facts of each pick come from the engine; the network only weighs them.
@@ -931,6 +931,8 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sa
     if order is not None and not np.array_equal(order, picks):
         raise ValueError("invalid ordered macro or impossible native spec")
     lps, ps, going = (torch.stack(v, 1) for v in zip(*steps, strict=True))
+    if trace is not None:
+        trace["pointer_logp"], trace["pointer_active"] = lps, going
     logp = (lps.gather(2, ps[..., None])[..., 0] * going).sum(1)
     ent = -((lps.exp() * lps.clamp(min=-1e4)).sum(2) * going).sum(1)
     return torch.from_numpy(picks).to(dev).long(), logp, ent
@@ -968,11 +970,15 @@ def pointer_facts(step, *rows):
     return facts
 
 
-def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
+def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False, trace=None):
     """Shared full action+ordered-pick likelihood for actor/learner/candidates. `sample` is True or a temperature."""
     if legal.shape != (len(out[0]), N_ACTIONS) or spec.shape != (len(out[0]), N_SELECTORS, 3):
         raise ValueError("successor actor action/spec width mismatch")
     lp_a = action_logp(model, out[0], out[3].float(), legal)
+    if trace is not None:
+        if forced is None or sample or trace:
+            raise ValueError("trace requires fresh forced prefix")
+        trace["action_logp"] = lp_a
     if legal.dtype != torch.bool or spec.dtype != torch.long or not legal.any(1).all():
         raise ValueError("no legal successor action")
     if forced is None:
@@ -988,11 +994,13 @@ def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
     rows = torch.where((vi >= 0) & (hi >= 0))[0]
     picks = torch.full((len(act), WIDTH), -1, dtype=torch.long, device=act.device)
     lp, ent = lp_a.gather(1, act[:, None])[:, 0], -(lp_a.exp() * lp_a.clamp(min=-1e4)).sum(1)
+    if trace is not None:
+        trace["pointer_rows"] = rows
     if len(rows):
         steps = max(LIMITS[0], int(hi[rows].max()))
         selected, pick_lp, pick_ent = choose(model, out, c, rows, act[rows], vi[rows], lo[rows], hi[rows],
                                              el[rows], hctx, forced_order=None if pk is None else pk[rows],
-                                             sample=sample, max_steps=steps)
+                                             sample=sample, max_steps=steps, trace=trace)
         picks[rows] = selected
         lp = lp.index_add(0, rows, pick_lp)
         ent = ent.index_add(0, rows, pick_ent)
@@ -1001,7 +1009,7 @@ def macros(model, out, c, legal, spec, hctx, *, forced=None, sample=False):
     return act, picks, lp, ent
 
 
-def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False):
+def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False, trace=None):
     """Actual shared actor and exact likelihood (including candidate/PPO updates).
 
     Fresh data stores Packet.arrays(), the 24-wide ordered picks, and the same
@@ -1009,10 +1017,10 @@ def actor(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample
     from historical width-five trajectories is accepted.
     """
     return _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet.validate(),
-                                    forced=forced, sample=sample)
+                                    forced=forced, sample=sample, trace=trace)
 
 
-def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False, encoder_type=None):
+def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, forced=None, sample=False, encoder_type=None, trace=None):
     counts = packet.zone_counts
     _validate_specs(mask, spec, counts)
     if (obs.shape != (len(counts), 8282) or sel.shape != (len(counts), 44) or hctx.shape != (len(counts), 32)
@@ -1037,7 +1045,7 @@ def _actor_from_valid_packet(model, dev, obs, sel, mask, spec, hctx, packet, *, 
 
     with torch.autocast(torch.device(dev).type, enabled=False):
         out = successor_forward(model, tensor(np.concatenate([obs, sel], 1)), obs, c, encoder_type=encoder_type)
-        result = macros(model, out, c, tensor(mask).bool(), tensor(spec).long(), hctx, forced=forced, sample=sample)
+        result = macros(model, out, c, tensor(mask).bool(), tensor(spec).long(), hctx, forced=forced, sample=sample, trace=trace)
     return (*result, out[1])
 
 

@@ -229,13 +229,13 @@ def inputs_of(rows, receipt, model_path, slots=64):
     return [np.concatenate(c) for c in zip(*parts, strict=True)]
 
 
-def likelihood(model, dev, data, rows, moves):
+def likelihood(model, dev, data, rows, moves, *, trace=None):
     """Log-probability of each of `moves`, one of them for every entry of `rows`."""
     rows = np.asarray(rows)
     pick = [c[rows] for c in data]
     forced = (torch.tensor([m[0] for m in moves], device=dev),
               torch.tensor(np.array([exact.pad_macro(*m) for m in moves]), device=dev, dtype=torch.long))
-    return exact.actor(model, dev, *pick[:5], exact.Packet(*pick[5:]), forced=forced)[2]
+    return exact.actor(model, dev, *pick[:5], exact.Packet(*pick[5:]), forced=forced, trace=trace)[2]
 
 
 def collapsed_kl(before, now, gain):
@@ -263,6 +263,44 @@ def collapsed_kl(before, now, gain):
     q = torch.cat((target, old_other), dim=1)
     r = torch.cat((current + new_mass, new_other), dim=1)
     return (q.exp() * (q - r)).sum(dim=1).mean()
+
+
+def paired_preference(logp, confidence, execution_weight=0.25):
+    """Separately normalized preference and positive ordered execution for proven pairs."""
+    if logp.ndim != 2 or logp.shape[1] != 2 or confidence.shape != logp.shape[:1]:
+        raise ValueError("invalid paired objective shape")
+    if (not torch.isfinite(logp).all() or not torch.isfinite(confidence).all()
+            or not ((confidence > 0) & (confidence <= 1)).all() or execution_weight < 0):
+        raise ValueError("invalid paired proof confidence")
+    losing, winning = logp.unbind(1)
+    return ((torch.nn.functional.softplus(losing - winning) - execution_weight * winning) * confidence).sum() / confidence.sum()
+
+
+def _distribution_kl(teacher, student):
+    if teacher.shape != student.shape or not torch.equal(teacher <= -1e8, student <= -1e8):
+        raise ValueError("different legal distribution support")
+    teacher = teacher.detach()
+    return (teacher.exp() * (teacher - student)).sum(-1)
+
+
+def distribution_retention(teacher, student, *, start=0):
+    """Retain legal action and pointer distributions at the same forced prefixes including STOP.
+
+    Average selected pointer prefixes per root, independently of permutation length.
+    `start` excludes the earlier preference rows in a shared actor batch.
+    """
+    if (teacher.keys() != student.keys() or not torch.equal(teacher["pointer_rows"], student["pointer_rows"])
+            or not 0 <= start < len(teacher["action_logp"])):
+        raise ValueError("different trace paths or no retention roots")
+    actions = _distribution_kl(teacher["action_logp"][start:], student["action_logp"][start:]).mean()
+    selected = teacher["pointer_rows"] >= start
+    if not selected.any():
+        return actions
+    active = teacher["pointer_active"][selected]
+    if not torch.equal(active, student["pointer_active"][selected]):
+        raise ValueError("different teacher prefix lengths")
+    pointers = _distribution_kl(teacher["pointer_logp"][selected], student["pointer_logp"][selected])
+    return actions + ((pointers * active).sum(1) / active.sum(1).clamp(min=1)).mean()
 
 
 @torch.no_grad()
@@ -367,14 +405,15 @@ def main():
             still = rng.choice(hold, min(len(hold), 2 * args.batch), replace=False)
             ids += [*still]
             moves += [rows[i]["own"] for i in still]
+            old_trace, new_trace = {}, {}
             with torch.no_grad():
-                before = likelihood(old, dev, data, ids, moves)
-            now = likelihood(model, dev, data, ids, moves)
+                before = likelihood(old, dev, data, ids, moves, trace=old_trace)
+            now = likelihood(model, dev, data, ids, moves, trace=new_trace)
             n = len(target)
             gain = torch.tensor(target, device=dev, dtype=before.dtype).view(-1, 2)
             learn = collapsed_kl(before[:n].view(-1, 2), now[:n].view(-1, 2), gain)
-            # Own moves stay as likely as they were: exact for the move, so card choices are held too.
-            keep = torch.nn.functional.huber_loss(now[n:], before[n:]) if len(still) else now.sum() * 0
+            # Retain entire legal distributions along the old policy prefixes, not just joint macro mass.
+            keep = distribution_retention(old_trace, new_trace, start=n) if len(still) else now.sum() * 0
             loss = learn + args.hold * keep
             if not torch.isfinite(loss):
                 raise FloatingPointError("the loss is not finite")
@@ -387,7 +426,8 @@ def main():
         print(json.dumps(dict(epoch=epoch, learn=round(total["learn"] / total["steps"], 4), keep=round(total["keep"] / total["steps"], 4),
                               held_selected_diagnostic=measure(model, dev, data, rows, test), seconds=round(time.monotonic() - t0))), flush=True)
     with atomic(args.out) as f:
-        torch.save(dict(model=model.state_dict(), config=config, successor_contract=receipt), f)
+        torch.save(dict(model=model.state_dict(), config=config, successor_contract=receipt,
+                        training_objective="confirmed-pair-kl-forced-prefix-retention-v2"), f)
 
 
 if __name__ == "__main__":

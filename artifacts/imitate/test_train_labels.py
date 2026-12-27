@@ -129,3 +129,26 @@ def test_nomination_receipt_is_not_confirmation_or_cash_training():
     with pytest.raises(ValueError):
         check_header({}, {"scout_schema": SCOUT_SCHEMA})
     assert race_nomination([None]*8, b, True)["reason"] == "incomplete_screening"
+
+
+def test_direct_preference_gradient_at_vanishing_prior_pair_mass():
+    for mass in (1., 1e-4, 1e-8, 1e-10):
+        lp = torch.tensor([[mass * .9, mass * .1]]).log().requires_grad_()
+        tl.paired_preference(lp, torch.tensor([.8])).backward()
+        assert torch.allclose(lp.grad, torch.tensor([[.9, -1.15]]), atol=1e-5)
+    action = torch.tensor(-2., requires_grad=True)
+    pointer = torch.tensor([-1., -15.], requires_grad=True)
+    tl.paired_preference((action + pointer)[None, :], torch.tensor([.5])).backward()
+    assert torch.isclose(action.grad, torch.tensor(-.25)) and pointer.grad[0] > .99 and pointer.grad[1] < -1.24
+
+
+def test_full_retention_detects_compensating_joint_drift_and_selects_anchors():
+    teacher = {"action_logp": torch.log(torch.tensor([[.7, .3], [.8, .2]])), "pointer_rows": torch.tensor([1]),
+               "pointer_active": torch.ones((1, 1), dtype=torch.bool), "pointer_logp": torch.log(torch.tensor([[[.25, .75]]]))}
+    student = {**teacher, "action_logp": torch.log(torch.tensor([[.3, .7], [.4, .6]])),
+               "pointer_logp": torch.log(torch.tensor([[[.5, .5]]]))}
+    assert torch.isclose(teacher["action_logp"][1, 0] + teacher["pointer_logp"][0, 0, 0],
+                         student["action_logp"][1, 0] + student["pointer_logp"][0, 0, 0])
+    assert tl.distribution_retention(teacher, student, start=1) > .4
+    assert tl.distribution_retention(teacher, teacher) == 0
+    assert tl.distribution_retention(teacher, {**teacher, "action_logp": student["action_logp"]}, start=1) > 0
