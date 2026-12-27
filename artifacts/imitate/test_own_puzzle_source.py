@@ -125,3 +125,29 @@ def test_rare_roots_allow_unmatched_no_clear_and_deduplicate():
     assert len(roots) == 2 and roots[1]["source_clear_step"] is None
     assert set(roots[0]["cells"]) == {"play:black@3", "rare declared:c_eris@3"}
     assert roots[0]["source_rare"] == ["rare declared:c_eris@3"]
+
+
+
+def test_failure_raw_suffix_is_only_a_conservative_boundary():
+    play = source.NAMES.index("PLAY")
+    select = source.NAMES.index("SELECT_BLIND")
+    cash = source.NAMES.index("CASH_OUT")
+    discard = source.NAMES.index("DISCARD")
+    assert source.failure_suffix_start([select, play, cash, play, discard]) == 3
+    assert source.failure_suffix_start([play, discard]) == 0
+
+
+def test_failure_augmentation_preserves_existing_roots_and_deduplicates():
+    normal = dict(fingerprint=[1], source_step=5, cells=["normal"], source_won=False, action=1)
+    rare = dict(fingerprint=[2], source_step=7, cells=["rare"], source_won=False, source_rare=["rare"], action=2)
+    game = {"decisions": [normal, rare]}
+    def failed(fp, step):
+        return dict(fingerprint=[fp], source_step=step, cells=["failed"], source_failure_adjacent=True,
+                    source_failure_step=10, source_clear_step=None, seed=3, deck="b_black", lineage="A")
+    report = source.merge_failure(game, [failed(1, 6), failed(2, 7), failed(3, 9)])
+    assert report == {"duplicate_other_step": 1, "tagged_existing": 1, "added": 1}
+    assert game["decisions"][0] == normal and "source_failure_adjacent" not in normal
+    assert rare["source_rare"] == ["rare"] and rare["action"] == 2 and rare["source_failure_adjacent"]
+    assert game["decisions"][-1]["source_clear_step"] is None
+    assert "seed" not in game["decisions"][-1]
+    assert not source.merge_failure(game, [failed(2,7), failed(3,9)])

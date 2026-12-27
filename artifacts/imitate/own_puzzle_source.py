@@ -21,7 +21,7 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import sha
 from seed_ledger import load, portable_path
 from selfplay_own import atomic
-from short_contract import SOURCE_SCHEMA, check_header
+from short_contract import SOURCE_SCHEMA, check_header, check_source
 from successor_mechanic_candidates import family
 
 from barlo.eval import research_options
@@ -218,7 +218,43 @@ def merge_rare(matched, roots):
     return list(merged.values())
 
 
-def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, normal=True):
+def failure_suffix_start(actions):
+    """Cheap conservative lower bound: last explicit blind boundary only.
+
+    Automatic select/cashout can make the true failed round start later;
+    native clear/round proof below, not this raw action heuristic, defines it.
+    """
+    boundaries = {NAMES.index("SELECT_BLIND"), NAMES.index("CASH_OUT")}
+    return max((i for i, action in enumerate(actions) if action in boundaries), default=-1) + 1
+
+
+def merge_failure(game, roots):
+    """Add latest failed-blind roots without changing existing source choices."""
+    known = {tuple(r["fingerprint"]): r for r in game["decisions"]}
+    counts = collections.Counter()
+    for root in roots:
+        key = tuple(root["fingerprint"])
+        previous = known.get(key)
+        if previous is None:
+            clean = {k: v for k, v in root.items() if k not in ("seed", "deck", "lineage")}
+            game["decisions"].append(clean)
+            known[key] = clean
+            counts["added"] += 1
+        elif previous["source_step"] == root["source_step"]:
+            # The same archived root (e.g. rare final play) gains an occurrence
+            # tag, but its original action and provenance remain unchanged.
+            if not previous.get("source_failure_adjacent"):
+                previous.update({k: v for k, v in root.items() if k.startswith("source_failure")})
+                previous["cells"] = sorted(set(previous["cells"]) | set(root["cells"]))
+                counts["tagged_existing"] += 1
+        else:
+            # Observable no-op repeats must not turn a different archived
+            # source step into a falsely attributed failure witness.
+            counts["duplicate_other_step"] += 1
+    return counts
+
+
+def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, normal=True, failure=False):
     """Exact source execution; no prefix is retained if its whole game is unqualified."""
     core, seen = env._core, exact.Buffers(env._core, 1)
     buf = env._obs, env._sel, env._masks, env._specs, env._hctx
@@ -229,7 +265,11 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, n
     if name != ["seed", lineage, "deck", deck, "stake", "8"]:
         raise ValueError("native lineage differs from reserved source")
     nominated, rare_seen = set(), set()
+    if failure and (won or normal or planets):
+        raise ValueError("failure replay is an exclusive losing-source mode")
+    suffix = failure_suffix_start(moves[:, 0]) if failure else 0
     roots, clear, terminal, script = [], [], None, ""
+    failure_withheld = 0
     for step, move in enumerate(moves):
         a, picks = move[:1].astype(np.int32), move[1:].astype(np.int32)[None, :]
         if not buf[2][0, a[0]]:
@@ -240,25 +280,36 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, n
         # Do not rely on explicit actor CASH_OUT: native auto-advances some
         # cashouts. The later actual info.blinds proof filters every nominee.
         rare = []
-        if phase in PHASE:
+        if not failure and phase in PHASE:
             for role, item, slot, legal in rare_opportunities(buf[0][0], buf[2][0], int(a[0]), planets):
                 key = (cell[0], cell[1], role, item, slot, legal, verb)
                 if role == "declared" or key not in rare_seen:
                     rare.append((key, f"rare {role}:{item}@{cell[0]}"))
-        if phase in PHASE and ((normal and cell not in nominated) or rare):
-            packet = seen.rows(live, np.array([0], np.int64))
-            disposition = exact.decision_disposition(buf[2], buf[3], buf[4], packet.zone_counts, a, picks)[0]
-            if disposition in ("action-choice", "pointer-choice"):
-                nominated.add(cell)
-                rare_seen.update(key for key, _ in rare)
-                rare_tags = sorted({tag for _, tag in rare})
-                script = core.recorded_scripts([0])[0]
-                fp = core.policy_fingerprints(np.array([0], np.int64), *buf)[0]
-                row = lb.root_at(buf, a, picks, packet, fp, 0)
-                roots.append(dict(row, deck=deck, seed=seed, lineage=lineage, source_won=bool(won),
-                                  source_terminal_ante=int(terminal_ante), source_family=verb, source_step=step,
-                                  cells=sorted(bank.cells(buf[0][0], deck) | set(rare_tags)), source_rare=rare_tags,
-                                  length=len(script), script_prefix=script))
+        failing_choice = failure and step >= suffix and phase == 1 and verb in ("PLAY", "DISCARD")
+        if phase in PHASE and ((normal and cell not in nominated) or rare or failing_choice):
+            try:
+                packet = seen.rows(live, np.array([0], np.int64))
+            except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow):
+                if not failure:
+                    raise
+                failure_withheld += 1
+                packet = None
+            if packet is not None:
+                disposition = exact.decision_disposition(buf[2], buf[3], buf[4], packet.zone_counts, a, picks)[0]
+                if disposition in ("action-choice", "pointer-choice"):
+                    nominated.add(cell)
+                    rare_seen.update(key for key, _ in rare)
+                    rare_tags = sorted({tag for _, tag in rare})
+                    script = core.recorded_scripts([0])[0]
+                    fp = core.policy_fingerprints(np.array([0], np.int64), *buf)[0]
+                    row = lb.root_at(buf, a, picks, packet, fp, 0)
+                    roots.append(dict(row, deck=deck, seed=seed, lineage=lineage, source_won=bool(won),
+                                      source_terminal_ante=int(terminal_ante), source_family=verb, source_step=step,
+                                      cells=sorted(bank.cells(buf[0][0], deck) | set(rare_tags)), source_rare=rare_tags,
+                                      length=len(script), script_prefix=script))
+                    if failure:
+                        roots[-1]["source_failure_round"] = cell[1]
+                        del roots[:-3]  # most recent branching choices, not arbitrary terminal actions
         info = core.step_active(a, picks, live, *buf)
         if info["dead_end"][0]:
             raise ValueError("source game dead-end")
@@ -267,24 +318,39 @@ def replay(env, seed, deck, lineage, moves, won, terminal_ante, planets=(), *, n
             roots[-1]["source_rare_actual_hand"] = exact.NATIVE_HAND_NAMES[actual] if actual >= 0 else None
         if info["blinds"][0] > 0:
             clear.append(step)
+            if failure:
+                roots.clear()  # a genuine clear disproves a failed-blind witness
         terminal = exact.successor_terminal_status(info, live)
         if terminal and step != len(moves) - 1:
             raise ValueError("source replay ended early")
     if terminal != [(0, [bool(won), int(terminal_ante)])]:
         raise ValueError("source replay outcome differs")
     final = core.recorded_scripts([0])[0]
+    if failure and (phase != 1 or info["blinds"][0] > 0):
+        return dict(seed=seed, deck=deck, pursued=False, script=final, failure_withheld=failure_withheld), []
     kept = []
     for row in roots:
         if not final.startswith(row.pop("script_prefix")):
             raise ValueError("source replay changed its past")
         later = next((t for t in clear if t >= row["source_step"]), None)
+        if failure:
+            if later is not None or row["source_failure_round"] != int(info["round"][0]):
+                raise ValueError("failure-adjacent root is not in the actual final failed blind")
+            row.update(source_clear_step=None, source_failure_adjacent=True, source_failure_step=len(moves)-1,
+                       source_failure_distance=len(moves)-1-row["source_step"])
+            row["cells"].append(f"failure-adjacent {row['source_family']}:{deck}@{row['ante']}")
+            kept.append(row)
+            continue
         if later is None and not row["source_rare"]:
             continue
         row["source_clear_step"] = later
         if later is not None:
             row["cells"].append(f"trajectory {'won' if won else 'lost'} {row['source_family']}:{deck}@{row['ante']}")
         kept.append(row)
-    return dict(seed=seed, deck=deck, pursued=False, script=final), kept
+    record = dict(seed=seed, deck=deck, pursued=False, script=final)
+    if failure:
+        record["failure_withheld"] = failure_withheld
+    return record, kept
 
 
 def convert(paths, out, source_model, per_deck, quota):
@@ -345,6 +411,91 @@ def convert(paths, out, source_model, per_deck, quota):
     print(json.dumps(dict(source_games=len(games), matched_roots=len(matched), total_roots=len(roots),
                           rare_roots=sum(bool(r.get("source_rare")) for r in roots), rare_games=len(rare_entries),
                           rare_coverage=rare_coverage, selected_lineages=len(selected), withheld=refused, coverage=coverage)))
+
+
+def augment_failed_roots(out):
+    """Replay only archived losing games and atomically append failed-blind opportunities.
+
+    Uses the existing origin manifest and reservation. Do not call after any
+    labels were generated against the old archive digest.
+    """
+    torch.set_num_threads(1)
+    receipt = exact.native_receipt_fields(exact.native_binary_sha(antezero_sim))
+    exact.require_actor_contract(receipt)
+    old_sha = sha(out)
+    with gzip.open(out, "rt") as f:
+        head = json.loads(next(f))
+        games = list(map(json.loads, f))
+    if head.get("failure_augmentation"):
+        raise ValueError("archive already has a failure augmentation")
+    proofs, selected = bank.qualified_sources([out], dict(native=receipt["native"], stake=8, actor_receipt=receipt))
+    proof = proofs[portable_path(out)]
+    if proof["sha"] != old_sha or proof["header"] != head:
+        raise ValueError("source archive changed before qualification")
+    losing, observed = {}, set()
+    for game in games:
+        proof_root = check_source(game, proof, proof["groups"])
+        lineage = proof_root["lineage"]
+        if lineage in observed or lineage not in selected:
+            raise ValueError("archive selected lineage mismatch")
+        observed.add(lineage)
+        decisions = game["decisions"]
+        outcomes = {(r["source_won"], r["source_terminal_ante"]) for r in decisions}
+        if len(outcomes) != 1:
+            raise ValueError("inconsistent source trajectory outcomes")
+        won, ante = outcomes.pop()
+        if not won:
+            losing[game["seed"]] = game, ante
+    if observed != set(selected):
+        raise ValueError("archive selected lineage mismatch")
+
+    count, processed = collections.Counter(), set()
+    env = BalatroVecEnv(1, threads=1, **exact.exact_options({**research_options(), "record": True}))
+    try:
+        for origin in head["origin_manifest"]:
+            source = origin["head"]
+            seeds = [s for s in losing if source["first"] <= s < source["first"] + source["games"]]
+            if not seeds:
+                continue
+            path = Path(origin["path"])
+            if sha(path) != origin["sha"]:
+                raise ValueError("source shard digest changed")
+            with np.load(path, allow_pickle=False) as z:
+                if json.loads(str(z["head"])) != source:
+                    raise ValueError("source shard header changed")
+                check_header(source, dict(native=receipt["native"], stake=8, model=head["model"]))
+                index, won, ante, n, moves = (z[k] for k in ("index", "won", "ante", "n", "moves"))
+                offsets = np.r_[0, np.cumsum(n)]
+                by_seed = {source["first"]+int(ix): i for i, ix in enumerate(index)}
+                for seed in seeds:
+                    if seed in processed:
+                        raise ValueError("duplicate archived source seed")
+                    i = by_seed[seed]
+                    game, expected_ante = losing[seed]
+                    if original_hold(int(index[i])) or won[i] or int(ante[i]) != expected_ante:
+                        raise ValueError("source split or terminal outcome differs")
+                    record, roots = replay(env, seed, game["deck"], proof["groups"][str(seed)], moves[offsets[i]:offsets[i+1]],
+                                           False, expected_ante, normal=False, failure=True)
+                    if record["script"] != game["script"]:
+                        raise ValueError("archived full source script differs")
+                    count.update(merge_failure(game, roots))
+                    count["replayed_games"] += 1
+                    count["qualified_roots"] += len(roots)
+                    count["withheld_candidates"] += record["failure_withheld"]
+                    processed.add(seed)
+    finally:
+        env.close()
+    if processed != set(losing) or sha(out) != old_sha:
+        raise ValueError("incomplete or changed source during failure augmentation")
+    # Same reservation/selected lineages; only the archive contents/digest change.
+    head["failure_augmentation"] = dict(schema="actual-final-failed-blind-v1", parent_sha=old_sha, **count)
+    with atomic(out) as raw:
+        with gzip.GzipFile(fileobj=raw, mode="wb") as f:
+            f.write((json.dumps(head) + "\n").encode())
+            for game in games:
+                f.write((json.dumps(game) + "\n").encode())
+    print(json.dumps(dict(count, selected_lineages=len(selected), total_roots=sum(len(g["decisions"]) for g in games))))
+    return count
 
 
 def main():
