@@ -2,7 +2,8 @@
 
 RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
 Every 20th game is held out. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
-sets that the policy takes in its own order. The saved model is the running average of the weights. Goes on where it was stopped.
+sets that the policy takes in its own order. Of our own games only the won ones teach moves; every game, won or lost,
+teaches the chance of winning. The saved model is the running average of the weights. Goes on where it was stopped.
 Runs on one graphics card, or under torch.distributed.run on many processors, each with its own games and a share of the batch.
 """
 
@@ -269,7 +270,8 @@ def main():
             for q in range(s, s + own, args.micro):
                 part = [z[q:q + args.micro] for z in b]
                 la, lc, _, v = likelihood(model, dev, part)
-                learn = -(la + lc).sum() / args.batch * (not args.only_value)
+                teaches = torch.from_numpy((part[-2] > 0) | (games.source[part[-1]] != "own")).to(dev)
+                learn = -((la + lc) * teaches).sum() / args.batch * (not args.only_value)
                 worth = model.value_loss(v, torch.from_numpy(part[-2]).to(dev)).sum() / args.batch
                 (learn + args.value * worth).backward()
                 sums.append(torch.stack([learn.detach(), worth.detach()]) * args.batch / args.micro)
