@@ -538,3 +538,49 @@ def test_prior_attempts_match_receipt_source_and_world_without_counting_abstain(
         lb.prior_attempts([row, row], header, {"p": source}, groups)
     with pytest.raises(ValueError):
         lb.prior_attempts([row], dict(header, sources=[dict(path="p", sha="s", header={"wrong": 1})]), {"p": source}, groups)
+
+
+
+def test_sampling_scope_includes_ante_zero_before_shard_and_quota(monkeypatch):
+    import puzzle_bank as pb
+
+    scope = lb.sampling_scope(["b_black", "b_plasma"], [0, 3])
+    roots = [dict(deck=d, ante=a, kind="play", script=f"seed L{i} deck {d} stake 8\n", lineage=f"L{i}", fingerprint=[i, 1])
+             for i, (d, a) in enumerate([("b_red", 1), ("b_black", 0), ("b_black", 7), ("b_plasma", 1), ("b_plasma", 3)])]
+    seen = []
+    def ordered(rows):
+        seen.extend(rows)
+        return iter(seen)
+    monkeypatch.setattr(pb, "decisions", lambda *_: iter(roots))
+    monkeypatch.setattr(pb, "ordered", ordered)
+    scoped = pb.in_turns([], {}, ["play"], predicate=lambda q: lb.scope_matches(q, scope))
+    assert [r["lineage"] for r in lb.fresh_quota(scoped, set(), (0, 2), 2, 0)] == ["L1", "L4"]
+    assert [r["lineage"] for r in seen] == ["L1", "L3", "L4"]
+    assert lb.scope_matches(roots[1], lb.sampling_scope())
+    with pytest.raises(ValueError):
+        lb.sampling_scope(["b_black", "b_black"], [1, 3])
+    with pytest.raises(ValueError):
+        lb.sampling_scope(["b_black"], [3, 0])
+
+
+def test_sampling_scope_resume_and_overlapping_prior_receipts():
+    default = lb.sampling_scope()
+    target = lb.sampling_scope(["b_black"], [0, 3])
+    # Missing scope in an already running legacy file means default only.
+    lb.check_resume_header({"model": "m"}, {"model": "m", "sampling_scope": default})
+    with pytest.raises(ValueError):
+        lb.check_resume_header({"model": "m"}, {"model": "m", "sampling_scope": target})
+    lb.check_resume_header({"model": "m", "sampling_scope": target}, {"model": "m", "sampling_scope": target})
+    head = {k: "same" for k in lb.ATTEMPT_RECEIPT_FIELDS}
+    lb.check_attempt_header(dict(head, sampling_scope=default), dict(head, sampling_scope=target))
+    source = dict(path="p", sha="s", header={}, groups={"3": "L0", "4": "L1"}, selected={"L0", "L1"})
+    previous = dict(head, native="n", sampling_scope=default, sources=[dict(path="p", sha="s", header={})])
+    def root(seed, deck, ante, i):
+        return dict(script=f"seed L{i} deck {deck} stake 8\n", lineage=f"L{i}", seed=seed, deck=deck, ante=ante,
+                    source_sha="s", world_group=i, fingerprint=[i, 1], replayed_packet="p", mechanic_audit={}, source_action=0, source_picks=[])
+    rows = [dict(root=root(3, "b_black", 0, 0), native="n", skipped="unsupported"),
+            dict(root=root(4, "b_red", 1, 1), native="n", skipped="unsupported")]
+    attempts, counts = lb.prior_attempts(rows, previous, {"p": source}, {"L0": 0, "L1": 1}, target)
+    assert attempts == {("L0", (0, 1)): "skipped"} and counts["ignored_outside_scope"] == 1
+    with pytest.raises(ValueError):
+        lb.prior_attempts(rows, dict(previous, sampling_scope=target), {"p": source}, {"L0": 0, "L1": 1}, default)

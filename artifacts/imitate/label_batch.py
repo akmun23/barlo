@@ -697,6 +697,40 @@ ATTEMPT_RECEIPT_FIELDS = (
 )
 
 
+def sampling_scope(decks=None, antes=None):
+    """Canonical public source scope; absent ante bounds mean all real antes."""
+    decks = list(DECKS) if decks is None else list(decks)
+    if not decks or len(decks) != len(set(decks)) or not set(decks) <= set(DECKS):
+        raise ValueError("sampling decks must be distinct native deck keys")
+    if antes is not None:
+        antes = list(antes)
+        if len(antes) != 2 or not all(type(a) is int for a in antes) or not 0 <= antes[0] <= antes[1] <= 8:
+            raise ValueError("ante bounds must be inclusive and between 0 and 8")
+    return dict(decks=[d for d in DECKS if d in decks], antes=antes)
+
+
+def header_scope(head):
+    # Pre-scope outputs were unfiltered by deck or ante. Keep their default
+    # resume contract, not an implicit authorization to narrow their scope.
+    raw = head.get("sampling_scope", sampling_scope())
+    result = sampling_scope(raw["decks"], raw["antes"])
+    if result != raw:
+        raise ValueError("noncanonical sampling scope receipt")
+    return result
+
+
+def scope_matches(root, scope):
+    bounds = scope["antes"]
+    return root["deck"] in scope["decks"] and (bounds is None or bounds[0] <= root["ante"] <= bounds[1])
+
+
+def check_resume_header(previous, current):
+    """Require the same scope/settings, accepting only legacy default scope."""
+    a, b = dict(previous, sampling_scope=header_scope(previous)), dict(current, sampling_scope=header_scope(current))
+    if a != b:
+        raise ValueError("output source, sampling scope or diagnostic receipt differs")
+
+
 def attempt_key(root):
     """The same public root is identified by its canonical source lineage and fingerprint."""
     lineage = root["script"].split()[1]
@@ -726,16 +760,22 @@ def check_attempt_world(head, ledger, owner):
     return {lineage: i for i, lineage in enumerate(groups)}
 
 
-def prior_attempts(rows, previous, current_sources, group_index):
+def prior_attempts(rows, previous, current_sources, group_index, current_scope=None):
     """Return attempts, not training coverage; ignore roots outside current source receipts."""
     by_sha = {source["sha"]: source for source in current_sources.values()}
     declared = {source["sha"]: source for source in previous["sources"]}
     attempts, stats = {}, collections.Counter()
+    previous_scope = header_scope(previous)
     for row in rows:
         root = row["root"]
         source = by_sha.get(root["source_sha"])
         if source is None:
             stats["ignored_other_source"] += 1
+            continue
+        if not scope_matches(root, previous_scope):
+            raise ValueError("prior attempt outside its declared sampling scope")
+        if current_scope is not None and not scope_matches(root, current_scope):
+            stats["ignored_outside_scope"] += 1
             continue
         expected = {k: source[k] for k in ("path", "sha", "header")}
         if (declared.get(root["source_sha"]) != expected or row.get("native") != previous["native"]
@@ -788,6 +828,8 @@ def main():
     p.add_argument("--short", action="store_true", help="judge same public milestone; record separate terminal win and auxiliary quantities")
     p.add_argument("--horizon", type=int, default=0, help="judge by the model's own value of the position after so many decisions")
     p.add_argument("--kinds", nargs="+", choices=PHASES, default=list(PHASES), help="label only these kinds of decisions")
+    p.add_argument("--decks", nargs="+", choices=DECKS, help="only these native deck keys; default all decks")
+    p.add_argument("--antes", type=int, nargs=2, metavar=("LOW", "HIGH"), help="inclusive native ante bounds (0–8); default all")
     p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
     p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
     p.add_argument("--confirm", type=int, default=96)
@@ -800,6 +842,10 @@ def main():
     p.add_argument("--skip", type=Path, nargs="+", default=[], help="files of lines whose decisions need no labelling again")
     p.add_argument("--out", type=Path, required=True, help="a file of lines; labelling goes on where it ended")
     args = p.parse_args()
+    try:
+        scope = sampling_scope(args.decks, args.antes)
+    except ValueError as e:
+        p.error(str(e))
     if args.roots is not None and args.roots < 0 or not 0 <= args.part[0] < args.part[1]:
         p.error("roots must be nonnegative and part must be a valid K/N shard")
     if any(x <= 0 for x in args.rounds):
@@ -833,11 +879,13 @@ def main():
     owner = "label-diagnostic:" + portable_path(args.out)
     world = dict(base=args.world_base, end=end, stride=args.stride, groups=groups, owner=owner)
     group_index = {lineage: i for i, lineage in enumerate(groups)}
-    roots = (dict(q, world_group=group_index[q["lineage"]]) for q in in_turns(args.bank, {k: head[k] for k in ("native", "stake")}, args.kinds, sources))
+    roots = (dict(q, world_group=group_index[q["lineage"]]) for q in in_turns(
+        args.bank, {k: head[k] for k in ("native", "stake")}, args.kinds, sources,
+        predicate=lambda q: scope_matches(q, scope)))
     head |= dict(short=args.short and SHORT, short_schema=SHORT_VERSION if args.short else None,
                  confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, scout_schema=SCOUT_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
                  candidate_model=head["model"], continuation_model=head["model"], horizon=args.horizon,
-                 kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), rejoin=REJOIN_WORLDS, confirm=args.confirm,
+                 kinds=args.kinds, sampling_scope=scope, versions=args.versions, rounds=list(args.rounds), rejoin=REJOIN_WORLDS, confirm=args.confirm,
                  sources=[{k: source[k] for k in ("path", "sha", "header")} for source in sources.values()],
                  world=world)
     # Reserve all redraws before generating labels, including screening worlds.
@@ -847,8 +895,7 @@ def main():
     if args.out.exists() and args.out.stat().st_size:
         with args.out.open() as f:
             check = json.loads(next(f))
-        if check != head:
-            raise ValueError("output source or diagnostic receipt differs")
+        check_resume_header(check, head)
     # Prior attempts are accepted only from matching contracts and currently
     # qualified source archives; incomplete/unsupported attempts are not lessons.
     done, stats, confirmed = set(), collections.Counter(), collections.Counter()
@@ -859,7 +906,7 @@ def main():
             prior = json.loads(next(f))
         check_attempt_header(prior, head)
         prior_groups = check_attempt_world(prior, ledger, "label-diagnostic:" + portable_path(path))
-        attempts, report = prior_attempts(saved(path), prior, sources, prior_groups)
+        attempts, report = prior_attempts(saved(path), prior, sources, prior_groups, scope)
         stats.update(report)
         done.update(attempts)
     existing_keys = set()
@@ -880,10 +927,9 @@ def main():
     truncate_to = None
     if args.out.exists() and b"\n" in (output_text := args.out.read_bytes()):
         previous = json.loads(output_text[: output_text.index(b"\n")])
-        if previous != head:
-            raise ValueError("the output file was started with another model or settings")
+        check_resume_header(previous, head)
         resume_groups = check_attempt_world(head, ledger, owner)
-        resumed, _ = prior_attempts(saved(args.out), head, sources, resume_groups)
+        resumed, _ = prior_attempts(saved(args.out), previous, sources, resume_groups, scope)
         if sum(1 for _ in saved(args.out)) != len(resumed):
             raise ValueError("output contains roots outside its declared source receipt")
         for row in saved(args.out):

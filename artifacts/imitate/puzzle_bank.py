@@ -392,10 +392,10 @@ def ordered(roots):
             yield at_offset(spool, offset)
 
 
-def in_turns(paths, expected, kinds, sources=None):
-    """The kinds take turns, each with its least covered items first."""
+def in_turns(paths, expected, kinds, sources=None, predicate=None):
+    """The kinds take turns, least covered scoped source items first."""
     def turn(kind):
-        return ordered(q for q in decisions(paths, expected, sources) if q["kind"] == kind)
+        return ordered(q for q in decisions(paths, expected, sources) if q["kind"] == kind and (predicate is None or predicate(q)))
 
     return (q for turns in itertools.zip_longest(*map(turn, kinds)) for q in turns if q is not None)
 
