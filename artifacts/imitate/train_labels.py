@@ -1,7 +1,7 @@
 """Train on independently confirmed own-game alternatives without forgetting the rest of play.
 
 RESEARCH ONLY. For each decision the tested moves get a gain over the model's own move, measured in the same worlds and
-shrunk towards nothing by how uncertain it is. The policy moves towards `old policy * exp(gain / BETA)` over those moves.
+shrunk towards nothing by how uncertain it is. The policy redistributes the old total probability mass of measured moves according to `old policy * exp(gain / BETA)`.
 Decisions with nothing to teach hold it where it was. Games are kept apart: one in ten is only used to measure.
 """
 
@@ -17,7 +17,7 @@ import antezero_sim
 import numpy as np
 import successor_actor as exact
 import torch
-from label_batch import packet_prints, saved
+from label_batch import numpy_moves, packet_prints, saved
 from own_terminal_teacher import SuccessorNative
 from proposal_contract import PROPOSAL_SCHEMA
 from selfplay_own import atomic, qualified_receipt
@@ -145,6 +145,49 @@ def likelihood(model, dev, data, rows, moves):
     return exact.actor(model, dev, *pick[:5], exact.Packet(*pick[5:]), forced=forced)[2]
 
 
+def collapsed_kl(before, now, gain):
+    """Forward KL on (incumbent, rival, every other macro).
+
+    Exact ordered joint log probabilities are mutually exclusive. Retain the
+    old mass of the measured pair; tilt only its conditional probabilities.
+    Other macros form a single bucket, not assumed individually equivalent.
+    Float64 and log(-expm1(log_mass)) avoid cancellation near probability one.
+    """
+    if before.shape != now.shape or before.shape != gain.shape or before.ndim != 2 or before.shape[1] != 2:
+        raise ValueError("expected one incumbent and one rival per root")
+    before, now, gain = before.detach().double(), now.double(), gain.double()
+
+    def split(lp):
+        raw_mass = torch.logsumexp(lp, dim=1, keepdim=True)
+        # The input actor emits FP32 log probabilities. Allow numerical mass
+        # at one (or rounding just above one), with a finite complement log.
+        mass = raw_mass.clamp(max=-torch.finfo(lp.dtype).eps)
+        return lp - raw_mass, mass, torch.log(-torch.expm1(mass))
+
+    _, old_mass, old_other = split(before)
+    current, new_mass, new_other = split(now)
+    target = torch.log_softmax(before + gain / BETA, dim=1) + old_mass
+    q = torch.cat((target, old_other), dim=1)
+    r = torch.cat((current + new_mass, new_other), dim=1)
+    return (q.exp() * (q - r)).sum(dim=1).mean()
+
+
+@torch.no_grad()
+def greedy_macros(model, dev, data, ids):
+    """The actual actor's sequential greedy action and ordered picks, not a joint-LP ranking."""
+    pick = [c[np.asarray(ids)] for c in data]
+    actions, picks = numpy_moves(exact.actor(model, dev, *pick[:5], exact.Packet(*pick[5:]), sample=False))
+    return [(int(a), exact.unpack_macro(int(a), p)) for a, p in zip(actions, picks, strict=True)]
+
+
+def macro_choice(greedy, incumbent, rival):
+    if greedy == incumbent:
+        return "incumbent"
+    if greedy == rival:
+        return "rival"
+    return "neither"
+
+
 def chosen(r, rng):
     """The incumbent and the independently confirmed rival, no adaptive-race labels."""
     return [r["own"], *(g[0] for g in r["gains"])], [0.0, *(g[1] for g in r["gains"])]
@@ -161,15 +204,20 @@ def measure(model, dev, data, rows, ids, size=48):
         batch = ids[at:at + size]
         rival = [next(g for g in rows[i]["gains"] if g[3]) for i in batch]
         lp = likelihood(model, dev, data, [*batch, *batch], [*(rows[i]["own"] for i in batch), *(g[0] for g in rival)]).view(2, -1)
-        for i, g, better in zip(batch, rival, (lp[1] > lp[0]).tolist(), strict=True):
+        greedy = greedy_macros(model, dev, data, batch)
+        for i, g, better, move in zip(batch, rival, (lp[1] > lp[0]).tolist(), greedy, strict=True):
+            choice = macro_choice(move, rows[i]["own"], g[0])
             for key in (rows[i]["root"]["kind"], "all"):
-                out[key].append((better, g[2] if better else 0.0, max(g[2], 0.0)))
+                out[key].append((better, choice, g[2]))
     report = {key: dict(total=n, selected=0, abstained_or_skipped=n) for key, n in total.items()}
     for key, v in sorted(out.items()):
-        v = np.array(v, float)
-        report[key].update(selected=len(v), abstained_or_skipped=total[key] - len(v), selected_switch_fraction=round(v[:, 0].mean(), 3),
-                           selected_observed_signed_mean=round(v[:, 1].mean(), 4),
-                           selected_observed_possible_mean=round(v[:, 2].mean(), 4))
+        known = [gain if choice == "rival" else 0.0 for _, choice, gain in v if choice != "neither"]
+        greedy_counts = collections.Counter(choice for _, choice, _ in v)
+        report[key].update(selected=len(v), abstained_or_skipped=total[key] - len(v),
+                           selected_pairwise_rival_preference_fraction=round(sum(better for better, _, _ in v) / len(v), 3),
+                           selected_greedy={choice: greedy_counts[choice] for choice in ("incumbent", "rival", "neither")},
+                           selected_greedy_known_signed_mean=round(float(np.mean(known)), 4) if known else None,
+                           selected_observed_possible_mean=round(float(np.mean([max(gain, 0.) for _, _, gain in v])), 4))
 
     return report
 
@@ -215,28 +263,23 @@ def main():
         total = collections.Counter()
         order = rng.permutation(teach)
         for at in range(0, len(order) - args.batch + 1, args.batch):
-            ids, moves, target, groups = [], [], [], []
-            for g, i in enumerate(order[at:at + args.batch]):
+            ids, moves, target = [], [], []
+            for i in order[at:at + args.batch]:
                 m, gain = chosen(rows[i], rng)
+                if len(m) != 2:
+                    raise ValueError("expected one independently confirmed rival")
                 ids += [i] * len(m)
                 moves += m
                 target += gain
-                groups += [g] * len(m)
             still = rng.choice(hold, min(len(hold), 2 * args.batch), replace=False)
             ids += [*still]
             moves += [rows[i]["own"] for i in still]
             with torch.no_grad():
                 before = likelihood(old, dev, data, ids, moves)
             now = likelihood(model, dev, data, ids, moves)
-            n, groups = len(groups), torch.tensor(groups, device=dev)
-            goal = before[:n] + torch.tensor(target, device=dev, dtype=before.dtype) / BETA
-
-            def share(x):
-                top = x.new_full((args.batch,), -torch.inf).scatter_reduce(0, groups, x, "amax")
-                return x - top[groups] - x.new_zeros(args.batch).index_add(0, groups, (x - top[groups]).exp()).log()[groups]  # noqa: B023
-
-            q, r = share(goal), share(now[:n])
-            learn = (q.exp() * (q - r)).sum() / args.batch
+            n = len(target)
+            gain = torch.tensor(target, device=dev, dtype=before.dtype).view(-1, 2)
+            learn = collapsed_kl(before[:n].view(-1, 2), now[:n].view(-1, 2), gain)
             # Own moves stay as likely as they were: exact for the move, so card choices are held too.
             keep = torch.nn.functional.huber_loss(now[n:], before[n:]) if len(still) else now.sum() * 0
             loss = learn + args.hold * keep
