@@ -150,8 +150,9 @@ def test_multi_bank_and_lowest_coverage(tmp_path):
             )
     roots = bank.decisions(paths, head)
     assert len(list(bank.ordered(roots))) == 8
-    assert len(list(bank.decisions(paths, dict(head, native="other")))) == 8
-    with pytest.raises(ValueError, match="another model"):
+    with pytest.raises(ValueError, match="different source"):
+        bank.decisions(paths, dict(head, native="other"))
+    with pytest.raises(ValueError, match="different source"):
         bank.decisions(paths, dict(head, model="other"))
     with tempfile.TemporaryFile() as spool:
         starts = rl.Starts(bank.decisions(paths, head), spool)

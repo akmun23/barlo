@@ -3,8 +3,6 @@ import hashlib
 from types import SimpleNamespace
 
 import antezero_sim as native
-
-from barlo.eval import research_options
 import label_batch as lb
 import numpy as np
 import pytest
@@ -14,6 +12,8 @@ from antezero_agent.env import BalatroVecEnv, StartPool
 from antezero_agent.models import _make
 from antezero_agent.models.policy import Policy
 from successor_mechanic_candidates import VMAP, successor_candidate_arms
+
+from barlo.eval import research_options
 
 CONFIG = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
 PLAY = lb.NAMES.index("PLAY")
@@ -69,24 +69,25 @@ def test_last_hand_labels_match_the_known_answer(setup):
         native.close()
 
 
-def test_short_puzzles_end_after_their_blinds(setup, monkeypatch):
+def test_short_puzzles_end_at_public_milestone(setup):
     model, receipt, path = setup
-    # The tiny model rarely gets past an ante, so other decisions are judged by one blind here.
-    monkeypatch.setattr(lb, "SHORT", {"play": 1, "shop": 1, "pack": 1, "blind": 2})
-    roots = lb.harvest(model, "cpu", 60, 93_300_000_000, (1, 2))
-    native = lb.Labeller(roots, 32, receipt=receipt, model_path=path, threads=2)
+    roots = [dict(r, world_group=i) for i, r in enumerate(lb.harvest(model, "cpu", 60, 93_300_000_000, (1, 2)))]
+    native = lb.Labeller(roots, 32, receipt=receipt, model_path=path, threads=2, world_base=93_900_000_000, stride=2)
     try:
         assert not any(v == "the next blinds are already safe" for v in native.arms(model, "cpu", 2).values())
         tasks = [(i, (r["action"], tuple(r["picks"])), 1000 + w) for i, r in enumerate(roots) for w in range(8)]
         whole = native.play_out(model, "cpu", tasks)
         native.short = True
         short = native.play_out(model, "cpu", tasks)
-        # Same worlds: the short game must say exactly whether the whole one got past these blinds.
-        known = [t for t in tasks if whole[t] is not None]
-        assert [short[t][0] for t in known] == [int(whole[t][2] >= lb.SHORT[roots[t[0]]["kind"]]) for t in known]
-        assert {short[t][0] for t in known} == {0, 1} and {roots[t[0]]["kind"] for t in known} > {"play"}
-        safe = {i for i, v in native.arms(model, "cpu", 2).items() if v == "the next blinds are already safe"}
-        assert all(short[t] is None or short[t][0] for t in tasks if t[0] in safe)
+        known = [t for t in tasks if whole[t] is not None and short[t] is not None]
+        assert known
+        for t in known:
+            root, result = roots[t[0]], short[t]
+            assert not result[0] or whole[t][0]
+            if root["kind"] == "play":
+                assert result[4] == bool(whole[t][2] >= 1 or whole[t][0])
+            elif result[8] is not None:
+                assert result[4] and result[8][:3] == [0, root["ante"] + 1, 1]
     finally:
         native.close()
 
@@ -115,8 +116,8 @@ def test_moves_are_reused_only_with_every_card_face_up(setup):
 
 def test_same_plan_in_another_order_is_dropped(setup):
     model, receipt, path = setup
-    roots = lb.harvest(model, "cpu", 24, 93_100_000_000, (1, 1))
-    native = lb.Labeller(roots, 24, receipt=receipt, model_path=path, threads=2)
+    roots = [dict(r, world_group=i) for i, r in enumerate(lb.harvest(model, "cpu", 24, 93_100_000_000, (1, 1)))]
+    native = lb.Labeller(roots, 24, receipt=receipt, model_path=path, threads=2, world_base=93_900_001_000, stride=2)
     try:
         found = 0
         for i, root in enumerate(roots):
@@ -179,11 +180,11 @@ def test_every_legal_action_is_tested():
     packet = SimpleNamespace(plays=np.zeros((1, 4), int), values=np.zeros((1, 4, 2)), order_valid=np.array([[False]]),
                              order_selector=np.array([[-1]]), order_features=np.zeros((1, 1, 6)), order_picks=np.full((1, 1, 24), -1))
     out = lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
-    assert {a for a, _ in out} == {a for a, _ in [*shop, (target, ())]} - {shop[3][0]}
+    assert {a for a, _ in out} == {a for a, _ in [*shop, (target, ())]} - {shop[3][0]} | {exact.JOKER_ACTION}
     assert sum(a == target for a, _ in out) == 3
-    # An order the engine finds better is tested, one that gains nothing is not.
+    # Neutral and unscored order alternatives remain candidates for screening.
     packet.order_valid[:], packet.order_selector[:], packet.order_picks[0, 0, :2] = True, exact.JOKER_SELECTOR, (1, 0)
-    assert (exact.JOKER_ACTION, (1, 0)) not in lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
+    assert (exact.JOKER_ACTION, (1, 0)) in lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
     packet.order_features[0, 0, 0] = .5
     assert (exact.JOKER_ACTION, (1, 0)) in lb.spread(shop[3], every, packet, 3, np.random.default_rng(0))
 

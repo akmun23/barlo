@@ -1,7 +1,7 @@
-"""Train the policy on every move the labels tested, certain or not, without forgetting the rest of its play.
+"""Train on independently confirmed own-game alternatives without forgetting the rest of play.
 
 RESEARCH ONLY. For each decision the tested moves get a gain over the model's own move, measured in the same worlds and
-shrunk towards nothing by how uncertain it is. The policy moves towards `old policy^(1/FLATTEN) * exp(gain / BETA)` over those moves.
+shrunk towards nothing by how uncertain it is. The policy moves towards `old policy * exp(gain / BETA)` over those moves.
 Decisions with nothing to teach hold it where it was. Games are kept apart: one in ten is only used to measure.
 """
 
@@ -17,41 +17,26 @@ import antezero_sim
 import numpy as np
 import successor_actor as exact
 import torch
-from label_batch import saved
+from label_batch import packet_prints, saved
 from own_terminal_teacher import SuccessorNative
+from proposal_contract import PROPOSAL_SCHEMA
 from selfplay_own import atomic, qualified_receipt
+from short_contract import CONFIRMATION, SOURCE_SCHEMA, check_header, check_source, estimate, held, strata, world_seed
+from short_contract import VERSION as SHORT_VERSION
 
-#: Gain in win rate that makes a move e times as likely.
+#: Paired objective improvement that makes a move e times as likely.
 BETA = 0.02
-#: How far the old policy's preference among tested moves is flattened. Its certainty says nothing of who is right: rivals
-#: gained as much where it was 10 and more nats against them as where it nearly chose them.
-FLATTEN = 10.0
-#: What surviving the next blinds is worth in runs won.
-SHORT_WORTH = 0.4
-#: Tested moves per decision that a training step looks at, the model's own and its rival among them.
-MOVES = 8
 HELD_OUT = 10
 
 
-def paired(x, y):
-    """Mean and squared standard error of y - x over the worlds both have: runs won, never less uncertain than one surprise."""
-    d = np.array([b[0] - a[0] for a, b in zip(x, y, strict=False) if a is not None and b is not None], float)
-    n = len(d)
-    return (0.0, 1.0, 0) if not n else (d.mean(), (np.square(d - d.mean()).sum() + 1) / n / n, n)
-
-
-def gains(row):
-    """[(move, gain over the model's own, squared error)]; the rival is judged only by worlds after the race that chose it."""
-    race = [((a, tuple(p)), out) for (a, p), out in row["race"]]
-    own, own_out = race[0]
-    rival = next(m for m in ((x[0], tuple(x[1])) for x in (row["better"], row["worse"])) if m != own)
-    scale = SHORT_WORTH if row["short"] else 1.0
-    out = []
-    for move, seen in race[1:]:
-        mean, var, n = paired(row["outcomes"]["own"], row["outcomes"]["rival"]) if move == rival else paired(own_out, seen)
-        if n:
-            out.append((move, mean * scale, var * scale**2, move == rival))
-    return own, out
+def gains(row, objective="terminal", expected=96):
+    """Only independently confirmed exact alternatives."""
+    own = (row["root"]["action"], tuple(row["root"]["picks"]))
+    rival = (row["screened_rival"][0], tuple(row["screened_rival"][1]))
+    if rival == own:
+        raise ValueError("confirmed rival equals incumbent")
+    result = estimate(row["outcomes"]["own"], row["outcomes"]["rival"], objective, expected)
+    return own, [(rival, result["mean"], result["variance"], True)] if result["direction"] != "abstain" else []
 
 
 def spread(rows):
@@ -70,25 +55,69 @@ def spread(rows):
     return out
 
 
-def load(paths):
-    rows, seen = [], set()
+def load(paths, objective, receipt, model_sha):
+    from puzzle_bank import qualified_sources
+    from seed_ledger import load as ledger_load
+    from seed_ledger import portable_path
+
+    rows, seen, world_used = [], set(), []
+    ledger = ledger_load()
     for path in paths:
         with path.open() as f:
-            short = bool(json.loads(next(f))["short"])
+            head = json.loads(next(f))
+        check_header(head, dict(native=receipt["native"], actor_receipt=receipt, model=model_sha, stake=8,
+                                proposal_schema=PROPOSAL_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1", confirmation_schema=CONFIRMATION,
+                                candidate_model=model_sha, continuation_model=model_sha))
+        short = bool(head["short"])
+        if head.get("horizon") or short != (objective != "terminal"):
+            raise ValueError("different objective; use separate training runs")
+        if short and head.get("short_schema") != SHORT_VERSION:
+            raise ValueError("legacy short label does not separate terminal and milestone outcomes")
+        source_paths = [Path(source["path"]) for source in head["sources"]]
+        sources, groups = qualified_sources(source_paths, {k: head[k] for k in ("native", "model", "actor_receipt", "stake")})
+        if head["sources"] != [{k: source[k] for k in ("path", "sha", "header")} for source in sources.values()]:
+            raise ValueError("source content changed since labelling")
+        world = head["world"]
+        first, expected = head["rejoin"] + sum(head["rounds"]), int(head["confirm"])
+        base, stride = world["base"], world["stride"]
+        end = world_seed(base, stride, len(groups), 0)
+        reserved = ledger["runs"].get(str(base))
+        if (stride != first + expected or expected < 8 or groups != world["groups"] or end != world["end"]
+                or world["owner"] != "label-diagnostic:" + portable_path(path)
+                or reserved is None or reserved["owner"] != world["owner"] or reserved["seed_range"] != [base, end]
+                or reserved["bank_seeds"] or any(base < b and a < end for a, b in world_used)):
+            raise ValueError("missing, changed or reused diagnostic world bank")
+        world_used.append((base, end))
+        group_index = {lineage: i for i, lineage in enumerate(groups)}
+        by_sha = {source["sha"]: source for source in sources.values()}
         for r in saved(path):
-            key = r["root"]["seed"], tuple(r["root"]["fingerprint"])
+            q = r["root"]
+            source = by_sha[q["source_sha"]]
+            if (r.get("native") != receipt["native"] or not q.get("replayed_packet") or "source_action" not in q or "source_picks" not in q or check_source(q, source, source["groups"]) != {k: q[k] for k in ("source_sha", "lineage")}
+                    or q["world_group"] != group_index[q["lineage"]]):
+                raise ValueError(f"{path}: root source or diagnostic group differs")
+            key = q["lineage"], tuple(q["fingerprint"])
             if key in seen:
-                continue
+                raise ValueError("duplicate puzzle root across label files")
             seen.add(key)
             r["short"] = short
-            r["own"], r["gains"] = gains(r) if "result" in r else ((r["root"]["action"], tuple(r["root"]["picks"])), [])
-            rows.append({k: r[k] for k in ("root", "short", "own", "gains")})
-    prior = spread(rows)
+            r["status"] = "skipped"
+            if "result" in r:
+                a, b = r["outcomes"]["own"], r["outcomes"]["rival"]
+                if r["confirmation"] != dict(first=first, **strata(a, b, expected)):
+                    raise ValueError("paired confirmation receipt differs")
+                validated = estimate(a, b, objective, expected)
+                if validated != r["confirmed"][objective]:
+                    raise ValueError("paired confirmation estimate differs")
+                r["status"] = validated["direction"]
+            r["own"], r["gains"] = gains(r, objective, expected) if "result" in r else ((q["action"], tuple(q["picks"])), [])
+            rows.append({k: r[k] for k in ("root", "short", "own", "gains", "status")})
+    prior = spread([r for r in rows if not held(r["root"]["lineage"], HELD_OUT)])
     for r in rows:
         shrunk = []
         for move, mean, var, rival in r["gains"]:
-            centre, true = prior[r["root"]["kind"], r["short"], rival]
-            shrunk.append((move, (mean * true + centre * var) / (true + var), mean, rival))
+            centre, true = prior.get((r["root"]["kind"], r["short"], rival), (0., 1e-5))
+            shrunk.append((move, (mean * true) / (true + var), mean, rival))
         r["gains"] = shrunk
     return rows, prior
 
@@ -100,8 +129,9 @@ def inputs_of(rows, receipt, model_path, slots=64):
         roots = [r["root"] for r in rows[at:at + slots]]
         with closing(SuccessorNative(roots, len(roots), receipt=receipt, model_path=model_path)) as native:
             on, b, packet = native.input_rows(native.reset([(i, 0) for i in range(len(roots))], False))
-            if not all(native.verify(on, list(range(len(roots))))):
-                raise ValueError("replayed decision differs from the recorded one")
+            if (not all(native.verify(on, list(range(len(roots)))))
+                    or [x.hex() for x in packet_prints(packet)] != [r["replayed_packet"] for r in roots]):
+                raise ValueError("replayed decision/current packet differs from the labelled one")
             parts.append([np.array(a) for a in (*b, *packet.arrays())])
     return [np.concatenate(c) for c in zip(*parts, strict=True)]
 
@@ -116,30 +146,31 @@ def likelihood(model, dev, data, rows, moves):
 
 
 def chosen(r, rng):
-    """The moves of a decision one step looks at, with their gains; the own move and the rival are always there."""
-    rival = [g for g in r["gains"] if g[3]]
-    rest = [g for g in r["gains"] if not g[3]]
-    some = [rest[k] for k in rng.permutation(len(rest))[:MOVES - 1 - len(rival)]] if rng is not None else []
-    return [r["own"], *(g[0] for g in rival + some)], [0.0, *(g[1] for g in rival + some)]
+    """The incumbent and the independently confirmed rival, no adaptive-race labels."""
+    return [r["own"], *(g[0] for g in r["gains"])], [0.0, *(g[1] for g in r["gains"])]
 
 
 @torch.no_grad()
 def measure(model, dev, data, rows, ids, size=48):
-    """On decisions never trained on: how often the rival is now preferred, and what that wins in worlds that did not choose it."""
+    """Conditional diagnostic only: selected significant roots, not an unbiased gain estimate."""
     out = collections.defaultdict(list)
+    total = collections.Counter(rows[i]["root"]["kind"] for i in ids)
+    total["all"] = len(ids)
     ids = [i for i in ids if any(g[3] for g in rows[i]["gains"])]
     for at in range(0, len(ids), size):
         batch = ids[at:at + size]
         rival = [next(g for g in rows[i]["gains"] if g[3]) for i in batch]
         lp = likelihood(model, dev, data, [*batch, *batch], [*(rows[i]["own"] for i in batch), *(g[0] for g in rival)]).view(2, -1)
         for i, g, better in zip(batch, rival, (lp[1] > lp[0]).tolist(), strict=True):
-            for key in (f"{'short' if rows[i]['short'] else 'long'} {rows[i]['root']['kind']}", "all short" if rows[i]["short"] else "all long"):
+            for key in (rows[i]["root"]["kind"], "all"):
                 out[key].append((better, g[2] if better else 0.0, max(g[2], 0.0)))
-    report = {}
+    report = {key: dict(total=n, selected=0, abstained_or_skipped=n) for key, n in total.items()}
     for key, v in sorted(out.items()):
         v = np.array(v, float)
-        report[key] = dict(n=len(v), switched=round(v[:, 0].mean(), 3), gain=round(100 * v[:, 1].mean(), 2),
-                           error=round(100 * v[:, 1].std() / len(v) ** .5, 2), possible=round(100 * v[:, 2].mean(), 2))
+        report[key].update(selected=len(v), abstained_or_skipped=total[key] - len(v), selected_switch_fraction=round(v[:, 0].mean(), 3),
+                           selected_observed_signed_mean=round(v[:, 1].mean(), 4),
+                           selected_observed_possible_mean=round(v[:, 2].mean(), 4))
+
     return report
 
 
@@ -152,6 +183,7 @@ def main():
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--batch", type=int, default=8, help="decisions with tested moves per step; as many again hold the policy")
     p.add_argument("--hold", type=float, default=1.0)
+    p.add_argument("--objective", choices=("terminal", "survival", "capacity"), default="terminal")
     args = p.parse_args()
     if args.out.exists():
         raise FileExistsError(args.out)
@@ -159,17 +191,23 @@ def main():
     torch.set_num_threads(2)
     dev, rng, t0 = "cuda" if torch.cuda.is_available() else "cpu", np.random.default_rng(0), time.monotonic()
     receipt = qualified_receipt()
-    rows, prior = load(args.labels)
+    rows, prior = load(args.labels, args.objective, receipt, exact.sha(args.start))
+    apart = np.array([held(r["root"]["lineage"], HELD_OUT) for r in rows], dtype=bool)
+    taught = np.array([bool(r["gains"]) for r in rows], dtype=bool)
+    teach, hold, test = np.flatnonzero(~apart & taught), np.flatnonzero(~apart & ~taught), np.flatnonzero(apart)
+    coverage = collections.Counter(("held" if split else "train", r["root"]["deck"], str(r["root"]["ante"]), r["root"]["kind"], r["status"])
+                                   for split, r in zip(apart, rows, strict=True))
+    print(json.dumps(dict(objective=args.objective, decisions=len(rows), teach=len(teach), hold=len(hold), held_out=len(test),
+                          lineage_groups=len({r["root"]["lineage"] for r in rows}),
+                          coverage={"|".join(k): v for k, v in coverage.items()}, seconds=round(time.monotonic() - t0),
+                          prior={" ".join(map(str, k)): [round(100 * v[0], 2), round(100 * v[1] ** .5, 2)] for k, v in prior.items()})), flush=True)
+    if len(teach) < args.batch:
+        raise ValueError("too few independently confirmed training roots")
     data = inputs_of(rows, receipt, args.start)
     model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, dev)
     model.eval()
     old = copy.deepcopy(model).requires_grad_(False)
-    apart = np.array([r["root"]["seed"] % HELD_OUT == 0 for r in rows])
-    taught = np.array([bool(r["gains"]) for r in rows])
-    teach, hold, test = np.flatnonzero(~apart & taught), np.flatnonzero(~apart & ~taught), np.flatnonzero(apart & taught)
-    print(json.dumps(dict(decisions=len(rows), teach=len(teach), hold=len(hold), held_out=len(test), seconds=round(time.monotonic() - t0),
-                          prior={" ".join(map(str, k)): [round(100 * v[0], 2), round(100 * v[1] ** .5, 2)] for k, v in prior.items()})), flush=True)
-    print(json.dumps(dict(epoch=0, held_out=measure(model, dev, data, rows, test))), flush=True)
+    print(json.dumps(dict(epoch=0, held_selected_diagnostic=measure(model, dev, data, rows, test))), flush=True)
     opt = torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0)
     steps = args.epochs * (len(teach) // args.batch)
     plan = torch.optim.lr_scheduler.LambdaLR(opt, lambda k: min(1, (k + 1) / 50) * max(0.05, 1 - k / steps))
@@ -191,7 +229,7 @@ def main():
                 before = likelihood(old, dev, data, ids, moves)
             now = likelihood(model, dev, data, ids, moves)
             n, groups = len(groups), torch.tensor(groups, device=dev)
-            goal = before[:n] / FLATTEN + torch.tensor(target, device=dev, dtype=before.dtype) / BETA
+            goal = before[:n] + torch.tensor(target, device=dev, dtype=before.dtype) / BETA
 
             def share(x):
                 top = x.new_full((args.batch,), -torch.inf).scatter_reduce(0, groups, x, "amax")
@@ -211,7 +249,7 @@ def main():
             plan.step()
             total.update(learn=learn.item(), keep=keep.item(), steps=1)
         print(json.dumps(dict(epoch=epoch, learn=round(total["learn"] / total["steps"], 4), keep=round(total["keep"] / total["steps"], 4),
-                              held_out=measure(model, dev, data, rows, test), seconds=round(time.monotonic() - t0))), flush=True)
+                              held_selected_diagnostic=measure(model, dev, data, rows, test), seconds=round(time.monotonic() - t0))), flush=True)
     with atomic(args.out) as f:
         torch.save(dict(model=model.state_dict(), config=config, successor_contract=receipt), f)
 

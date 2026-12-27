@@ -26,13 +26,15 @@ import zlib
 from pathlib import Path
 
 import antezero_sim
-from barlo.eval import research_options
 import label_batch as lb
 import numpy as np
 import successor_actor as exact
 import torch
 from antezero_agent.env import DECKS, IDS, BalatroVecEnv
 from computed import sha
+from short_contract import SOURCE_SCHEMA, check_header, check_source
+
+from barlo.eval import research_options
 
 NAME = {k: {v + 1: n for n, v in d.items()} for k, d in IDS.items()}
 VOUCHERS = antezero_sim.balatro_voucher_keys()
@@ -299,13 +301,53 @@ def read(path):
     return head, rows()
 
 
-def decisions(paths, expected):
+def qualified_sources(paths, expected):
+    """Strict label provenance: current actor receipt, registered source and digest."""
+    from seed_ledger import load, portable_path
+
+    ledger = load()
+    out, all_groups = {}, set()
+    forbidden = set(ledger["history"])
+    forbidden_groups = set(ledger["lineages"])
+    for path in paths:
+        head, _ = read(path)
+        check_header(head, {k: expected[k] for k in ("native", "stake")})
+        source_model = head.get("model", "")
+        if len(source_model) != 64 or set(source_model) - set("0123456789abcdef"):
+            raise ValueError(f"{path}: absent source policy identity")
+        # Older position banks lack actor metadata. Their root fingerprint,
+        # phase, hctx and zone counts must pass the current actor replay before
+        # a current incumbent is selected. Their historical action is not a label.
+        if "source_schema" in head or "actor_receipt" in head:
+            check_header(head, dict(source_schema=SOURCE_SCHEMA, actor_receipt=expected["actor_receipt"]))
+        name = portable_path(path)
+        registered = ledger["banks"].get(name)
+        if registered is None or sorted(registered["seeds"]) != list(range(head["seed_base"], head["seed_base"] + head["games"])):
+            raise ValueError(f"{path}: absent source seed reservation")
+        groups = registered["groups"]
+        if forbidden.intersection(registered["seeds"]) or forbidden_groups.intersection(groups.values()):
+            raise ValueError(f"{path}: source overlaps pre-existing training/held lineage")
+        if set(map(int, groups)) != set(registered["seeds"]) or len(set(groups.values())) != len(groups) or all_groups.intersection(groups.values()):
+            raise ValueError(f"{path}: duplicated source lineage")
+        all_groups.update(groups.values())
+        out[name] = dict(path=name, sha=sha(path), header=head, groups=groups)
+    return out, sorted(all_groups)
+
+
+def decisions(paths, expected, sources=None):
     """Validate all banks before opening an output or consuming the first row."""
+    from seed_ledger import portable_path
+
+    def proven(rows, source):
+        for root in rows:
+            yield dict(root, **check_source(root, source, source["groups"]))
+
     streams = []
     for path in paths:
         head, rows = read(path)
-        if any(head[k] != v for k, v in expected.items() if k != "native"):
-            raise ValueError(f"{path}: the bank was made with another model or stake")
+        check_header(head, expected)
+        if sources is not None:
+            rows = proven(rows, sources[portable_path(path)])
         streams.append(rows)
     return itertools.chain.from_iterable(streams)
 
@@ -343,10 +385,10 @@ def ordered(roots):
             yield at_offset(spool, offset)
 
 
-def in_turns(paths, expected, kinds):
+def in_turns(paths, expected, kinds, sources=None):
     """The kinds take turns, each with its least covered items first."""
     def turn(kind):
-        return ordered(q for q in decisions(paths, expected) if q["kind"] == kind)
+        return ordered(q for q in decisions(paths, expected, sources) if q["kind"] == kind)
 
     return (q for turns in itertools.zip_longest(*map(turn, kinds)) for q in turns if q is not None)
 
@@ -373,7 +415,7 @@ def main():
     args = p.parse_args()
     torch.set_num_threads(2)
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
-    native = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+    native = exact.native_binary_sha(antezero_sim)
     probe = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, exact.native_receipt_fields(native), dev)[0].eval()
     probe.close()
@@ -397,7 +439,7 @@ def main():
             kept += len(game["decisions"])
             f.write(json.dumps(game) + "\n")
 
-        f.write(json.dumps(dict(native=native, model=sha(args.model), stake=8, seed_base=args.seed_base, games=args.games)) + "\n")
+        f.write(json.dumps(dict(native=native, model=sha(args.model), stake=8, source_schema=SOURCE_SCHEMA, actor_receipt=exact.native_receipt_fields(native), seed_base=args.seed_base, games=args.games)) + "\n")
         have = collect(model, dev, args.games, args.seed_base, write, roles=roles)
     print(f"{kept} decisions from {args.games} games, {time.monotonic() - t0:.0f}s", *report(have), sep="\n")
 

@@ -28,18 +28,19 @@ import torch
 from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import sha
 from own_terminal_teacher import SuccessorNative
+from proposal_contract import PROPOSAL_SCHEMA, select_orders, select_plays
+from short_contract import CONFIRMATION, SOURCE_SCHEMA, estimate, milestone, strata, target_identity, world_seed
+from short_contract import VERSION as SHORT_VERSION
+from short_contract import rank as outcome_rank
 from successor_mechanic_candidates import VMAP, CandidateTargetShortage, successor_candidate_arms
 
 from barlo.eval import research_options
 
 NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
-WORLD_BASE = 95_000_000_000
 REJOIN_WORLDS = 2
-#: Worlds in which the model's own move must reach the goal every time for a short puzzle to be left out.
-SCOUT_WORLDS = 24
-#: Blinds a short puzzle goes on for: a move during a blind shows its worth in that blind, any other in the next ante.
-SHORT = {"play": 1, "shop": 3, "pack": 3, "blind": 3}
+#: Same public milestone for all alternatives: the current blind or the next ante.
+SHORT = {"play": "current_blind", "shop": "next_ante_blind_select", "pack": "next_ante_blind_select", "blind": "next_ante_blind_select"}
 HARVEST_THREADS = 6
 #: Columns of `public_facts_into`.
 FACTS = 19
@@ -125,51 +126,55 @@ def harvest(model, dev, n, base, antes, wanted=None):
     return [roots[i] for i in sorted(roots)]
 
 
-def spread(own, every, packet, versions, rng):
-    """Alternatives covering every legal action, chosen without asking the model.
-
-    A play keeps the card sets the engine's own scoring rates best; discards and
-    card targets are drawn at random. Pure reordering is tested only where the
-    engine finds an order that scores more.
-    """
+def spread(own, every, packet, versions, rng, hand_classes=None, report=None):
+    """Bounded screening across action families, public hand classes and order contrasts."""
     kinds = collections.defaultdict(list)
     for a, p in every:
         name = NAMES[a]
-        if (a, tuple(p)) != own and a not in (exact.JOKER_ACTION, exact.HAND_ACTION):
-            # Declaring the hand changes nothing: PLAY_FLUSH and PLAY of the same cards are one move.
+        if a not in (exact.JOKER_ACTION, exact.HAND_ACTION):
             kinds["PLAY" if name.startswith("PLAY") else a].append((int(a), tuple(int(x) for x in p)))
-    out = []
+    out, evidence = [], {}
     for kind, arms in kinds.items():
         if kind == "PLAY":
             worth = {int(m): (float(clear), float(share)) for m, (share, clear) in zip(packet.plays[0], packet.values[0], strict=True) if m > 0}
-            best = {}
-            for arm in arms:
-                cards = sum(1 << x for x in arm[1])
-                if cards in worth and (own[0] != arm[0] or set(own[1]) != set(arm[1])):
-                    best.setdefault(cards, arm)
-            out += [best[m] for m in sorted(best, key=worth.get, reverse=True)[:versions]]
+            choices, details = select_plays(own, arms, worth, hand_classes or {}, versions)
+            out += choices
+            evidence["play"] = details
         else:
+            arms = [arm for arm in arms if arm != own]
             out += [arms[k] for k in sorted(rng.permutation(len(arms))[:versions])]
     for action, selector in ((exact.JOKER_ACTION, exact.JOKER_SELECTOR), (exact.HAND_ACTION, exact.HAND_SELECTOR)):
-        gains = [(float(packet.order_features[0, k, 0]), k) for k in np.flatnonzero(packet.order_valid[0]) if packet.order_selector[0, k] == selector]
-        if gains and max(gains)[0] > 0:
-            arm = action, tuple(int(x) for x in packet.order_picks[0, max(gains)[1]] if x >= 0)
-            if arm != own:
-                out.append(arm)
-    return list(dict.fromkeys(out))
+        previews = [(tuple(int(x) for x in packet.order_picks[0, k] if x >= 0), float(packet.order_features[0, k, 0]))
+                    for k in np.flatnonzero(packet.order_valid[0]) if packet.order_selector[0, k] == selector]
+        choices, details = select_orders(own, action, every, previews)
+        out += choices
+        evidence[NAMES[action]] = details
+    out = list(dict.fromkeys(arm for arm in out if arm != own))
+    if report is not None:
+        report.update(evidence, total=len(out),
+                      no_reorder_baseline=own[0] not in (exact.JOKER_ACTION, exact.HAND_ACTION)
+                      or any(a not in (exact.JOKER_ACTION, exact.HAND_ACTION) for a, _ in out))
+    return out
 
 
 class Labeller(SuccessorNative):
-    #: Stop every game after the blinds in SHORT: did the move survive those, not win the run.
+    #: Stop every game at its public milestone: survival is separate from terminal win.
     short = False
     #: Stop every game after so many further decisions and take the model's own judgement of how likely it is to be won.
     horizon = 0
     #: What games are played on with.
     encoder = computed.WithTokens
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, world_base=None, stride=None, **kwargs):
         super().__init__(*args, **kwargs)
+        self.world_base, self.stride = world_base, stride
         self.moves, self.root_keys, self.rng = {}, {}, np.random.default_rng(0)
+        self.round_ctx = next(offset for name, offset, _, _ in antezero_sim.balatro_obs_layout()[0] if name == "round_ctx")
+
+    def screening_seed(self, i, w):
+        if self.world_base is None or self.stride is None:
+            raise ValueError("screening needs an explicit diagnostic bank")
+        return world_seed(self.world_base, self.stride, self.rows[i]["world_group"], w)
 
     @torch.no_grad()
     def arms(self, model, dev, versions):
@@ -179,18 +184,33 @@ class Labeller(SuccessorNative):
             on, b, packet = self.input_rows(self.reset([(i, 0)], False))
             if not all(self.verify(on, [i])):
                 raise ValueError("replayed decision differs from the recorded one")
+            if (root["ante"] != int(b[0][0, 10]) or root["state"] != int(b[0][0, :10].argmax())
+                    or not np.array_equal(root["hctx"], b[4][0]) or not np.array_equal(root["zone_counts"], packet.zone_counts[0])):
+                raise ValueError("source replay context differs from recorded root")
             self.public_computed[i] = tuple(z[0].copy() for z in packet.arrays())
-            own = (root["action"], tuple(root["picks"]))
+            # The source policy generated positions, not targets. Recompute
+            # the incumbent using the current candidate/continuation policy.
             again = numpy_moves(exact.actor(model, dev, *b, packet))
-            if own != (int(again[0][0]), exact.unpack_macro(int(again[0][0]), again[1][0])):
-                raise ValueError("model does not repeat its recorded move")
+            own = int(again[0][0]), exact.unpack_macro(int(again[0][0]), again[1][0])
+            root.setdefault("source_action", root["action"])
+            root.setdefault("source_picks", root["picks"])
+            root["action"], root["picks"] = own[0], list(own[1])
+            root["replayed_packet"] = packet_prints(packet)[0].hex()
             try:
                 every = successor_candidate_arms(root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], VMAP, packet, 0)
             except CandidateTargetShortage as e:
                 out[i] = str(e)
                 continue
-            others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]))
-            if self.redraw([(i, WORLD_BASE - 1 - w) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
+            # Existing actor-validated declared candidates are public evidence;
+            # ambiguous generic PLAY is not assigned an invented category.
+            classes = collections.defaultdict(set)
+            for a, picks in every:
+                if NAMES[a].startswith("PLAY_"):
+                    classes[sum(1 << x for x in picks)].add(NAMES[a])
+            evidence = {}
+            others = spread(own, every, packet, versions, np.random.default_rng(root["seed"]), classes, evidence)
+            root["proposal_coverage"] = evidence
+            if self.redraw([(i, self.screening_seed(i, w)) for w in range(REJOIN_WORLDS)], range(REJOIN_WORLDS)):
                 out[i] = "hidden cards cannot be redrawn exactly"
                 continue
             if self.short:
@@ -202,10 +222,10 @@ class Labeller(SuccessorNative):
             same = self.rejoining(model, dev, i, [own, *others]) if others else set()
             others = [arm for arm in others if arm not in same]
             out[i] = [own, *others] if others else "no alternative leads elsewhere"
-        scouts = self.play_out(model, dev, [(i, v[0], WORLD_BASE - 100 - w) for i, v in spare.items() for w in range(SCOUT_WORLDS)])
-        lost = {i for (i, _, _), x in scouts.items() if x is not None and not x[0]}
+        # Even if the incumbent survives every scout world, another arm can
+        # preserve survival while improving the build. Do not remove it.
         for i, v in spare.items():
-            out[i] = "the next blinds are already safe" if i not in lost else v if len(v) > 1 else "no alternative leads elsewhere"
+            out[i] = v if len(v) > 1 else "no alternative leads elsewhere"
         return out
 
     def rejoining(self, model, dev, i, arms, steps=12):
@@ -213,7 +233,7 @@ class Labeller(SuccessorNative):
         to a decision of the model's own line in every world tried."""
         same = set(arms[1:])
         for w in range(REJOIN_WORLDS):
-            live = self.reset([(i, WORLD_BASE - 1 - w)] * len(arms), True)
+            live = self.reset([(i, self.screening_seed(i, w))] * len(arms), True)
             self.verify_packet(live, [i] * len(arms))
             seen = [set() for _ in arms]
             for step in range(steps):
@@ -293,19 +313,17 @@ class Labeller(SuccessorNative):
     def play_out(self, model, dev, tasks):
         """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
 
-        In short puzzles, beating the blinds in SHORT is what counts as won.
+        Short puzzles append [milestone reached, cash, next capacity, boss capacity, public endpoint].
+        Local survival never replaces true terminal won.
         """
         results, queue, job = {}, iter(tasks), [None] * self.n
         live, blinds, age = np.zeros(self.n, np.uint8), np.zeros(self.n, int), np.zeros(self.n, int)
-        goal = np.full(self.n, np.iinfo(int).max)
         act = np.empty(self.n, np.int32)
         picks = np.empty((self.n, exact.WIDTH), np.int32)
         while True:
             fresh, free = {}, np.flatnonzero(live == 0)
             for lane, task in zip(free, queue):
                 fresh[int(lane)] = job[lane] = task
-                if self.short:
-                    goal[lane] = SHORT[self.rows[task[0]]["kind"]]
             if fresh:
                 refused = self.redraw([(i, w) for i, _, w in fresh.values()], list(fresh))
                 for lane in refused:
@@ -364,16 +382,48 @@ class Labeller(SuccessorNative):
             if info["illegal"][on].any():
                 raise RuntimeError("illegal move while playing out")
             blinds[on] += info["blinds"][on]
-            beaten = blinds >= goal
-            finished = (info["truncated"] | info["terminated"]).astype(bool) | beaten
+            reached = np.zeros(self.n, bool)
+            if self.short:
+                for lane in on:
+                    root = self.rows[job[lane][0]]
+                    reached[lane] = milestone(root["kind"], root["ante"], int(info["ante"][lane]),
+                                              int(blinds[lane]), bool(info["won"][lane]), bool(info["terminated"][lane]),
+                                              int(self.buf[0][lane, :10].argmax()))
+            bad = (info["truncated"] | info["unsupported_public_evidence"] | info["capacity_overflow"] | info["dead_end"]).astype(bool)
+            if self.short:
+                for lane in on:
+                    root = self.rows[job[lane][0]]
+                    if root["kind"] != "play" and int(info["ante"][lane]) > root["ante"] + 1 and not reached[lane]:
+                        bad[lane] = True
+            finished = bad | info["terminated"].astype(bool) | reached
+            caps = {}
+            ready = (reached & ~bad & ~info["terminated"].astype(bool)).astype(np.uint8)
+            if ready.any():
+                # Public native preview at the same endpoint, not sampled future truth.
+                while ready.any():
+                    try:
+                        self.computed.context(np.flatnonzero(ready))
+                        break
+                    except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
+                        ready[[i for i, _ in e.details]] = 0
+                if ready.any():
+                    self.core.computed(ready, *self.computed.base)
+                for lane in np.flatnonzero(ready):
+                    g = self.computed.base[0][lane]
+                    endpoint = target_identity(self.buf[0][lane], int(info["ante"][lane]), self.round_ctx)
+                    if endpoint is not None and g[7] == 1 and np.isfinite(g[[8, 11]]).all():
+                        caps[lane] = (float(g[11]), float(g[8]), endpoint)
             for lane in on[finished[on]]:
                 if not self.short and len(results) % 200 == 0:
                     print(f"  {len(results)}/{len(tasks)}", flush=True)
-                if info["truncated"][lane]:
+                if bad[lane]:
                     results[job[lane]] = None
                 else:
-                    results[job[lane]] = [int(info["won"][lane] or beaten[lane]), int(info["ante"][lane]), 0 if self.horizon else int(blinds[lane]),
-                                          int(info["approximate_rng_order"][lane])]
+                    row = [int(info["won"][lane]), int(info["ante"][lane]), 0 if self.horizon else int(blinds[lane]),
+                           int(info["approximate_rng_order"][lane])]
+                    if self.short:
+                        row += [int(reached[lane]), int(info["dollars"][lane]), *caps.get(lane, (None, None, None))]
+                    results[job[lane]] = row
                 live[lane] = 0
 
 
@@ -383,31 +433,27 @@ def one_sided(better, worse):
     return sum(math.comb(n, k) for k in range(better, n + 1)) / 2**n if n else 1.0
 
 
-def compare(x, y):
+def compare(x, y, short=False):
     """y against x over the worlds both have: wins first, blinds beaten as the finer measure."""
     both = [(a, b) for a, b in zip(x, y, strict=True) if a is not None and b is not None]
-    row = dict(worlds=len(both))
-    for name, at in (("win", 0), ("blinds", 2)):
+    row = dict(worlds=len(both), diagnostic_complete_case=True)
+    for name, at in (("win", 0), ("blinds", 2)) + ((("survival", 4),) if short else ()):
         d = [b[at] - a[at] for a, b in both]
         up, down = sum(v > 0 for v in d), sum(v < 0 for v in d)
         row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(one_sided(up, down), 5))
+    if short:
+        for name, at in (("cash", 5), ("next_capacity", 6), ("boss_capacity", 7)):
+            ds = [b[at] - a[at] for a, b in both if a[4] and b[4] and a[at] is not None and b[at] is not None and (at == 5 or a[8] is not None and a[8] == b[8])]
+            row[name] = dict(worlds=len(ds), mean=round(float(np.mean(ds)), 3) if ds else None)
     return row
 
 
-def settled(x, y):
-    """After a third of the final check: so clear that the rest cannot matter, or no sign of a difference."""
-    win = compare(x, y)["win"]
-    p = min(win["p"], one_sided(win["worse"], win["better"]))
-    return p < 0.0005 or p > 0.3
-
-
-def merit(outcomes):
+def merit(outcomes, short=False):
     """Order in the race: wins, and blinds beaten where wins say nothing yet."""
-    ok = [x for x in outcomes if x is not None]
-    return float(np.mean([x[0] + 0.02 * x[2] for x in ok])) if ok else -1.0
+    return outcome_rank(outcomes, short)
 
 
-def race(arms, rounds, play):
+def race(arms, rounds, play, short=False):
     """{root: (reached, survivors)}; `play(tasks)` returns results, worlds are shared by all."""
     left, seen, dull = {i: list(v) for i, v in arms.items()}, collections.defaultdict(list), set()
     at = 0
@@ -420,40 +466,38 @@ def race(arms, rounds, play):
         for i, v in left.items():
             if i in dull:
                 continue
-            if r == 0 and len({json.dumps([x and x[:3] for x in seen[i, arm]]) for arm in v}) == 1:
+            if r == 0 and len({json.dumps([x and (x[:3] if not short else x[4:]) for x in seen[i, arm]]) for arm in v}) == 1:
                 dull.add(i)  # every move ends the same: nothing to teach here
                 continue
             keep = 2 if r == len(rounds) - 1 else max(3, math.ceil(len(v) / 3))
-            ranked = sorted(v, key=lambda arm: merit(seen[i, arm]), reverse=True)[:keep]
+            ranked = sorted(v, key=lambda arm: merit(seen[i, arm], short), reverse=True)[:keep]
             left[i] = ranked
     return left, seen, dull
 
 
 def judge(model, dev, roots, args, receipt):
     """One line per decision: every tested move with its outcomes, and the winner's result in fresh worlds."""
-    native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=args.threads)
+    native = Labeller(roots, args.slots, receipt=receipt, model_path=args.model, threads=args.threads, world_base=args.world_base, stride=args.stride)
     native.short, native.horizon, native.encoder = args.short, args.horizon, args.encoder
 
     def play(tasks):
         """Worlds are numbered per decision; the same number is the same world for every move."""
-        seed = lambda i, w: WORLD_BASE + roots[i]["seed"] % 10**8 * 1000 + w  # noqa: E731
+        seed = lambda i, w: world_seed(args.world_base, args.stride, roots[i]["world_group"], REJOIN_WORLDS + w)  # noqa: E731
         done = native.play_out(model, dev, [(i, arm, seed(i, w)) for i, arm, w in tasks])
         return {(i, arm, w): done[i, arm, seed(i, w)] for i, arm, w in tasks}
 
     try:
         arms = native.arms(model, dev, args.versions)
         ready = {i: v for i, v in arms.items() if not isinstance(v, str)}
-        left, seen, dull = race(ready, args.rounds, play)
+        left, seen, dull = race(ready, args.rounds, play, args.short)
         # The race's best other than the model's move, against the model's move, in
         # worlds numbered after all the race used.
         rival = {i: next(arm for arm in v if arm != ready[i][0]) for i, v in left.items() if i not in dull}
         first = sum(args.rounds)
-        done, open_, tasks, at = {}, set(rival), [], 0
-        for worlds in (args.confirm // 3, args.confirm - args.confirm // 3):
-            more = [(i, arm, first + w) for i in rival if i in open_ for w in range(at, at + worlds) for arm in (ready[i][0], rival[i])]
-            tasks, at = tasks + more, at + worlds
-            done |= play(more)
-            open_ = {i for i in open_ if not settled(*([done[i, arm, first + w] for w in range(at)] for arm in (ready[i][0], rival[i])))}
+        # Confirmation is a fixed bank disjoint from all adaptive race worlds.
+        tasks = [(i, arm, first + w) for i in rival for w in range(args.confirm)
+                 for arm in (ready[i][0], rival[i])]
+        done = play(tasks)
         check = tasks[:: max(1, len(tasks) // 24)][::-1]
         again = play(check)
         # Rounding differs with the company a position has in its batch, so a rare near tie may fall the other way.
@@ -466,22 +510,27 @@ def judge(model, dev, roots, args, receipt):
             yield dict(root=root, skipped=arms[i] if isinstance(arms[i], str) else "every move ends the same")
             continue
         own, arm = ready[i][0], rival[i]
-        a, b = ([done[i, x, first + w] for w in range(args.confirm) if (i, x, first + w) in done] for x in (own, arm))
-        # The race's own order is the prediction the fresh worlds test.
-        ahead = merit(seen[i, arm]) > merit(seen[i, own][: len(seen[i, arm])])
-        better, worse = (arm, own) if ahead else (own, arm)
-        yield dict(root=root, race=[[x, seen[i, x]] for x in ready[i]], better=better, worse=worse, model_was_right=not ahead,
-                   result=compare(a, b) if ahead else compare(b, a), outcomes=dict(own=a, rival=b))
+        a, b = ([done[i, x, first + w] for w in range(args.confirm)] for x in (own, arm))
+        ahead = merit(seen[i, arm], args.short) > merit(seen[i, own][: len(seen[i, arm])], args.short)
+        objectives = ("survival", "capacity") if args.short else ("terminal",)
+        confirmed = {objective: estimate(a, b, objective, args.confirm) for objective in objectives}
+        yield dict(root=root, race=[[x, seen[i, x]] for x in ready[i]], screened_rival=arm,
+                   race_prefers="rival" if ahead else "own", confirmation=dict(first=REJOIN_WORLDS + first, **strata(a, b, args.confirm)),
+                   confirmed=confirmed, result=compare(a, b, args.short), outcomes=dict(own=a, rival=b))
+
 
 
 def line(r):
     q = r["root"]
     if "skipped" in r:
         return f"{q['deck']} ante {q['ante']} {q['kind']}: {r['skipped']}"
-    w, n = r["result"]["win"], r["result"]["blinds"]
+    metric = "survival" if "survival" in r["confirmed"] else "terminal"
+    verdict = r["confirmed"][metric]
     text = lambda arm: f"{NAMES[arm[0]]}{list(arm[1]) or ''}"  # noqa: E731
-    return (f"{q['deck']} ante {q['ante']} {q['kind']}, {len(r['race'])} tested: {text(r['better'])} over {text(r['worse'])}"
-            f" ({'model right' if r['model_was_right'] else 'model wrong'}): wins {w['mean']:+.3f} p={w['p']:.3f}, blinds {n['mean']:+.2f} p={n['p']:.3f}")
+    return (f"{q['deck']} ante {q['ante']} {q['kind']}, {len(r['race'])} screened: {text(r['screened_rival'])}"
+            f" vs own, {metric} direction={verdict['direction']} gain={verdict['mean']}, "
+            f"confirmation={r['confirmation']}")
+
 
 
 def saved(path):
@@ -493,27 +542,33 @@ def saved(path):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--bank", type=Path, nargs="+", help="label puzzle banks together, least covered items first")
+    p.add_argument("--bank", type=Path, nargs="+", required=True, help="label puzzle banks together, least covered items first")
     p.add_argument("--roots", type=int, help="stop after this many decisions instead of going on to the last")
     p.add_argument("--part", type=int, nargs=2, default=(0, 1), metavar=("K", "N"), help="only every N-th decision, from the K-th")
-    p.add_argument("--short", action="store_true", help="judge by whether the next blinds are beaten, not the run")
+    p.add_argument("--short", action="store_true", help="judge same public milestone; record separate terminal win and auxiliary quantities")
     p.add_argument("--horizon", type=int, default=0, help="judge by the model's own value of the position after so many decisions")
     p.add_argument("--kinds", nargs="+", choices=PHASES, default=list(PHASES), help="label only these kinds of decisions")
     p.add_argument("--versions", type=int, default=5, help="versions per action where cards are chosen")
     p.add_argument("--rounds", type=int, nargs="+", default=(4, 8, 16))
     p.add_argument("--confirm", type=int, default=96)
+    p.add_argument("--world-base", type=int, required=True, help="fresh reserved bank of redraw worlds")
     p.add_argument("--slots", type=int, default=192)
     p.add_argument("--cpu", choices=("f32", "bf16", "i8"), help="use no graphics card, and OpenVINO in this precision")
     p.add_argument("--threads", type=int, default=8, help="for the engine; with --cpu 1 is best, with a process per core")
     p.add_argument("--batch", type=int, default=12, help="decisions played at the same time, saved together")
-    p.add_argument("--seed-base", type=int, default=94_000_000_000)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
     p.add_argument("--skip", type=Path, nargs="+", default=[], help="files of lines whose decisions need no labelling again")
     p.add_argument("--out", type=Path, required=True, help="a file of lines; labelling goes on where it ended")
     args = p.parse_args()
+    if any(x <= 0 for x in args.rounds):
+        p.error("confirmed labels require reserved source banks and positive screening rounds")
+    if args.horizon:
+        p.error("approximate model-value horizon is not a confirmed objective")
+    if args.confirm < 8:
+        p.error("confirmation bank must contain at least eight independent worlds")
     torch.set_num_threads(min(2, args.threads))
     dev, t0 = "cuda" if torch.cuda.is_available() and not args.cpu else "cpu", time.monotonic()
-    native_sha = sha(next(Path(antezero_sim.__file__).parent.glob("*.so")))
+    native_sha = exact.native_binary_sha(antezero_sim)
     receipt = exact.native_receipt_fields(native_sha)
     probe = BalatroVecEnv(1, threads=1, **research_options())
     model = exact.load_successor(args.model, probe.groups, antezero_sim, receipt, dev)[0].eval()
@@ -523,16 +578,38 @@ def main():
         from cpu_encoder import encoder
 
         args.encoder = encoder(model, args.cpu, args.threads)
-    head = dict(native=native_sha, model=sha(args.model), stake=8)
-    if args.bank:
-        from puzzle_bank import in_turns
+    from puzzle_bank import in_turns, qualified_sources
+    from seed_ledger import load, portable_path, reserve
 
-        roots = in_turns(args.bank, head, args.kinds)
-    else:
-        roots = (q for q in harvest(model, dev, args.roots or 8, args.seed_base, (1, 8)) if q["kind"] in args.kinds)
-    head |= dict(short=args.short and SHORT, horizon=args.horizon, kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), confirm=args.confirm)
+    head = dict(native=native_sha, model=sha(args.model), stake=8, actor_receipt=receipt)
+    sources, groups = qualified_sources(args.bank, head)
+    args.stride = REJOIN_WORLDS + sum(args.rounds) + args.confirm
+    end = world_seed(args.world_base, args.stride, len(groups), 0)
+    owner = "label-diagnostic:" + portable_path(args.out)
+    world = dict(base=args.world_base, end=end, stride=args.stride, groups=groups, owner=owner)
+    group_index = {lineage: i for i, lineage in enumerate(groups)}
+    roots = (dict(q, world_group=group_index[q["lineage"]]) for q in in_turns(args.bank, {k: head[k] for k in ("native", "stake")}, args.kinds, sources))
+    head |= dict(short=args.short and SHORT, short_schema=SHORT_VERSION if args.short else None,
+                 confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
+                 candidate_model=head["model"], continuation_model=head["model"], horizon=args.horizon,
+                 kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), rejoin=REJOIN_WORLDS, confirm=args.confirm,
+                 sources=[{k: source[k] for k in ("path", "sha", "header")} for source in sources.values()],
+                 world=world)
+    # Reserve all redraws before generating labels, including screening worlds.
+    # This bank cannot later be used as fresh training or evaluation seeds.
+    ledger = load()
+    previous_run = ledger["runs"].get(str(args.world_base))
+    if args.out.exists() and args.out.stat().st_size:
+        with args.out.open() as f:
+            check = json.loads(next(f))
+        if check != head:
+            raise ValueError("output source or diagnostic receipt differs")
+    if previous_run is None:
+        reserve(args.world_base, end, {}, owner)
+    elif previous_run["owner"] != owner or previous_run["seed_range"] != [args.world_base, end] or previous_run["bank_seeds"]:
+        raise ValueError("diagnostic redraw range belongs to another run")
     def known(q):
-        return q["seed"], tuple(q["fingerprint"])
+        return q["script"].split()[1], tuple(q["fingerprint"])
 
     done, confirmed = {known(row["root"]) for path in args.skip for row in saved(path)}, collections.Counter()
     count = judged = 0
@@ -543,11 +620,11 @@ def main():
         done.add(known(r["root"]))
         if "result" in r:
             judged += 1
-            confirmed.update(name for name in ("win", "blinds") if r["result"][name]["p"] < .05)
+            confirmed.update(f"{name}:{v['direction']}" for name, v in r["confirmed"].items())
 
     if args.out.exists() and b"\n" in (text := args.out.read_bytes()):
         previous = json.loads(text[: text.index(b"\n")])
-        if {k: v for k, v in previous.items() if k != "native"} != {k: v for k, v in head.items() if k != "native"}:
+        if previous != head:
             raise ValueError("the output file was started with another model or settings")
         for row in saved(args.out):
             record(row)
@@ -572,9 +649,9 @@ def main():
                 f.write(json.dumps(dict(r, native=native_sha)) + "\n")
                 print(line(r), flush=True)
             f.flush()
-            print(f"-- {count} decisions, {judged} judged, {time.monotonic() - t0:.0f}s; confirmed at p<0.05: "
-                  + ", ".join(f"{name} {confirmed[name]}" for name in ("win", "blinds"))
-                  + f"; luck alone gives at most {.05 * judged:.1f}", flush=True)
+            print(f"-- {count} decisions, {judged} judged, {time.monotonic() - t0:.0f}s; exact confirmations: "
+                  + ", ".join(f"{name} {number}" for name, number in sorted(confirmed.items())), flush=True)
+
 
 
 if __name__ == "__main__":

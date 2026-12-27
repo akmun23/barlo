@@ -50,23 +50,29 @@ optional reduced-precision modes, not guaranteed decision-identical.
 2. `puzzle_bank.py` records replayable Gold games. Half the games pursue
    particular items so the bank includes less common situations. The bank
    orders decisions by how often each item, role and ante has appeared.
-3. `label_batch.py` replays each decision and verifies the public inputs and
-   the model's move. It tests each legal action type with bounded alternatives
-   for card choices and ordering. The alternatives share resampled hidden
-   worlds. The winner faces the model's move again in fresh worlds.
-   Unsupported or truncated continuations are withheld from the comparison.
+3. `label_batch.py` verifies each source root against the current native
+   actor and recomputes the incumbent using the selected own checkpoint.
+   The source policy need not be the same model. Each alternative shares
+   resampled worlds with the incumbent; screening does not supply labels.
+   Independent fixed confirmation banks abstain on any withheld or approximate
+   pair. `--short` measures the current blind or first selection in the next
+   ante, separately from terminal wins and comparable build-capacity targets.
 
 ```bash
 lab=artifacts/imitate
 python "$lab/puzzle_bank.py" --seed-base 94400000000 --out "$lab/bank-a.jsonl.gz"
 python "$lab/puzzle_bank.py" --seed-base 94500000000 --out "$lab/bank-b.jsonl.gz"
-python "$lab/label_batch.py" --bank "$lab/bank-a.jsonl.gz" "$lab/bank-b.jsonl.gz" --out "$lab/labels.jsonl"
+python "$lab/label_batch.py" --bank "$lab/bank-a.jsonl.gz" "$lab/bank-b.jsonl.gz" --world-base 94600000000 --out "$lab/labels.jsonl"
 ```
 
 Keep `artifacts/imitate/seed_ledger.json` with the project. New banks reserve
-their complete seed range before collection; existing banks can be reused
-after replay validation. Labelling resumes only when the model and run settings
-match. A rebuilt simulator does not invalidate compatible checkpoints.
+their complete seed range before collection; source banks must match the
+current native hash, retain their source model digest, and pass current root
+replay. Label screening and confirmation reserve their own diagnostic bank,
+which cannot become training/evaluation run seeds. Resume requires exact
+source, candidate, continuation and diagnostic receipts. A rebuilt simulator
+may retain a compatible checkpoint, but native-mismatched positions/labels
+must be independently requalified before reuse.
 
 Run the research tests after changes. The actor, recorded capture and
 continuation regression tests in `test_label_batch.py` require no historical

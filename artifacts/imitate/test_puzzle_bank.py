@@ -2,18 +2,20 @@
 import collections
 import gzip
 import json
+from pathlib import Path
 
 import antezero_sim
-from barlo.eval import research_options
 import numpy as np
-import pytest
 import puzzle_bank as pb
+import pytest
+import seed_ledger as ledger
 import successor_actor as exact
 import torch
 from antezero_agent.env import BalatroVecEnv, StartPool
-
 from antezero_agent.models import _make
 from own_terminal_teacher import _count, checkpoint_plan
+
+from barlo.eval import research_options
 
 
 def test_every_item_of_the_game_is_asked_for():
@@ -128,3 +130,42 @@ def test_native_shared_prefix_replay():
             expected, = direct.add(records[i]["script"], [count])
             assert expected >= 0 and ids[count] >= 0
             assert direct.state_json(expected) == shared.state_json(ids[count])
+
+
+NATIVE, MODEL = "a" * 64, "b" * 64
+ACTOR = {"native": NATIVE}
+HEADER = dict(native=NATIVE, model=MODEL, stake=8, seed_base=100, games=1)
+EXPECTED = dict(native=NATIVE, model="c" * 64, stake=8, actor_receipt=ACTOR)
+
+
+def test_same_native_old_source_policy_position_is_qualified():
+    path = Path("bank.gz")
+    row = dict(seed=100, script="seed XYZ deck b_red stake 8\n", deck="b_red", action=1, picks=[1])
+    metadata = dict(history=[], lineages=[], banks={"bank.gz": dict(seeds=[100], groups={"100": "XYZ"})})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pb, "read", lambda _: (HEADER.copy(), iter([row])))
+        m.setattr(pb, "sha", lambda _: "digest")
+        m.setattr(ledger, "load", lambda: metadata)
+        m.setattr(ledger, "portable_path", lambda x: str(x))
+        sources, groups = pb.qualified_sources([path], EXPECTED)
+        assert groups == ["XYZ"] and sources["bank.gz"]["header"]["model"] != EXPECTED["model"]
+        source = next(pb.decisions([path], dict(native=NATIVE, stake=8), sources))
+        assert source["source_sha"] == "digest" and source["lineage"] == "XYZ"
+        assert source["action"] == row["action"]
+        row["script"] = "seed WRONG deck b_red stake 8\n"
+        with pytest.raises(ValueError, match="reserved lineage"):
+            next(pb.decisions([path], dict(native=NATIVE, stake=8), sources))
+        with pytest.raises(ValueError, match="different source"):
+            pb.decisions([path], dict(native="wrong", stake=8), sources)
+
+
+def test_missing_or_overlapping_reservation_is_rejected():
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(pb, "read", lambda _: (HEADER.copy(), iter([])))
+        m.setattr(ledger, "portable_path", lambda x: str(x))
+        m.setattr(ledger, "load", lambda: dict(history=[], lineages=[], banks={}))
+        with pytest.raises(ValueError, match="absent source seed reservation"):
+            pb.qualified_sources([Path("bank.gz")], EXPECTED)
+        m.setattr(ledger, "load", lambda: dict(history=[100], lineages=[], banks={"bank.gz": dict(seeds=[100], groups={"100": "XYZ"})}))
+        with pytest.raises(ValueError, match="overlaps"):
+            pb.qualified_sources([Path("bank.gz")], EXPECTED)
