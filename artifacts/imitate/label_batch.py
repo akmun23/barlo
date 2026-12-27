@@ -29,7 +29,16 @@ from antezero_agent.env import DECKS, BalatroVecEnv
 from computed import sha
 from own_terminal_teacher import SuccessorNative
 from proposal_contract import PROPOSAL_SCHEMA, select_orders, select_plays
-from short_contract import CONFIRMATION, SOURCE_SCHEMA, estimate, milestone, strata, target_identity, world_seed
+from short_contract import (
+    CONFIRMATION,
+    SOURCE_SCHEMA,
+    cash_differences,
+    estimate,
+    milestone,
+    strata,
+    target_identity,
+    world_seed,
+)
 from short_contract import VERSION as SHORT_VERSION
 from short_contract import rank as outcome_rank
 from successor_mechanic_candidates import VMAP, CandidateTargetShortage, successor_candidate_arms
@@ -40,7 +49,7 @@ NAMES = exact.CANONICAL_ACTIONS
 PHASES = {"play": (1,), "shop": (3,), "pack": (4, 5, 6, 7, 8), "blind": (0,)}
 REJOIN_WORLDS = 2
 #: Same public milestone for all alternatives: the current blind or the next ante.
-SHORT = {"play": "current_blind", "shop": "next_ante_blind_select", "pack": "next_ante_blind_select", "blind": "next_ante_blind_select"}
+SHORT = {"play": "current_blind_post_cashout_shop", "shop": "next_ante_blind_select", "pack": "next_ante_blind_select", "blind": "next_ante_blind_select"}
 HARVEST_THREADS = 6
 #: Columns of `public_facts_into`.
 FACTS = 19
@@ -313,11 +322,13 @@ class Labeller(SuccessorNative):
     def play_out(self, model, dev, tasks):
         """{(root, arm, world): [won, ante, blinds beaten, approximate order] or None if withheld}.
 
-        Short puzzles append [milestone reached, cash, next capacity, boss capacity, public endpoint].
+        Short puzzles append [milestone reached, settled cash delta, next capacity, boss capacity, public endpoint].
         Local survival never replaces true terminal won.
         """
         results, queue, job = {}, iter(tasks), [None] * self.n
         live, blinds, age = np.zeros(self.n, np.uint8), np.zeros(self.n, int), np.zeros(self.n, int)
+        root_cash = np.zeros(self.n, np.float64)
+        play_roots = [None] * self.n
         act = np.empty(self.n, np.int32)
         picks = np.empty((self.n, exact.WIDTH), np.int32)
         while True:
@@ -345,6 +356,11 @@ class Labeller(SuccessorNative):
                     started[lanes] = 1
                 self.root_keys.update(zip(roots, keys, strict=True))
                 live[started == 1], blinds[started == 1], age[started == 1] = 1, 0, 0
+                if self.short:
+                    for lane in lanes:
+                        obs = self.buf[0][lane]
+                        root_cash[lane] = float(obs[12])
+                        play_roots[lane] = (int(obs[10]), int(obs[11]), int(obs[26])) if self.rows[job[lane][0]]["kind"] == "play" else None
             if not live.any():
                 return results
             act.fill(-1)
@@ -395,10 +411,18 @@ class Labeller(SuccessorNative):
                     root = self.rows[job[lane][0]]
                     if root["kind"] != "play" and int(info["ante"][lane]) > root["ante"] + 1 and not reached[lane]:
                         bad[lane] = True
+                    elif root["kind"] == "play" and blinds[lane] and not reached[lane] and not info["terminated"][lane]:
+                        # Never roll into a second blind when the first shop
+                        # was not observed. RoundEval must still cash out.
+                        bad[lane] |= blinds[lane] != 1 or int(self.buf[0][lane, :10].argmax()) != 2
             finished = bad | info["terminated"].astype(bool) | reached
-            caps = {}
+            caps, endpoints = {}, {}
             ready = (reached & ~bad & ~info["terminated"].astype(bool)).astype(np.uint8)
             if ready.any():
+                for lane in np.flatnonzero(ready):
+                    endpoint = target_identity(self.buf[0][lane], int(info["ante"][lane]), self.round_ctx, play_root=play_roots[lane])
+                    if endpoint is not None:
+                        endpoints[lane] = endpoint
                 # Public native preview at the same endpoint, not sampled future truth.
                 while ready.any():
                     try:
@@ -410,9 +434,8 @@ class Labeller(SuccessorNative):
                     self.core.computed(ready, *self.computed.base)
                 for lane in np.flatnonzero(ready):
                     g = self.computed.base[0][lane]
-                    endpoint = target_identity(self.buf[0][lane], int(info["ante"][lane]), self.round_ctx)
-                    if endpoint is not None and g[7] == 1 and np.isfinite(g[[8, 11]]).all():
-                        caps[lane] = (float(g[11]), float(g[8]), endpoint)
+                    if lane in endpoints and g[7] == 1 and np.isfinite(g[[8, 11]]).all():
+                        caps[lane] = (float(g[11]), float(g[8]))
             for lane in on[finished[on]]:
                 if not self.short and len(results) % 200 == 0:
                     print(f"  {len(results)}/{len(tasks)}", flush=True)
@@ -422,7 +445,8 @@ class Labeller(SuccessorNative):
                     row = [int(info["won"][lane]), int(info["ante"][lane]), 0 if self.horizon else int(blinds[lane]),
                            int(info["approximate_rng_order"][lane])]
                     if self.short:
-                        row += [int(reached[lane]), int(info["dollars"][lane]), *caps.get(lane, (None, None, None))]
+                        cash = float(self.buf[0][lane, 12]) - root_cash[lane] if lane in endpoints else None
+                        row += [int(reached[lane]), cash, *caps.get(lane, (None, None)), endpoints.get(lane)]
                     results[job[lane]] = row
                 live[lane] = 0
 
@@ -442,8 +466,10 @@ def compare(x, y, short=False):
         up, down = sum(v > 0 for v in d), sum(v < 0 for v in d)
         row[name] = dict(mean=round(float(np.mean(d)), 3) if d else None, better=up, worse=down, p=round(one_sided(up, down), 5))
     if short:
-        for name, at in (("cash", 5), ("next_capacity", 6), ("boss_capacity", 7)):
-            ds = [b[at] - a[at] for a, b in both if a[4] and b[4] and a[at] is not None and b[at] is not None and (at == 5 or a[8] is not None and a[8] == b[8])]
+        cash = cash_differences(x, y, len(x))
+        row["cash_delta_diagnostic"] = dict(worlds=len(cash), mean=round(float(np.mean(cash)), 3) if cash else None)
+        for name, at in (("next_capacity", 6), ("boss_capacity", 7)):
+            ds = [b[at] - a[at] for a, b in both if a[4] and b[4] and a[at] is not None and b[at] is not None and a[8] is not None and a[8] == b[8]]
             row[name] = dict(worlds=len(ds), mean=round(float(np.mean(ds)), 3) if ds else None)
     return row
 

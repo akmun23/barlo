@@ -55,8 +55,10 @@ optional reduced-precision modes, not guaranteed decision-identical.
    The source policy need not be the same model. Each alternative shares
    resampled worlds with the incumbent; screening does not supply labels.
    Independent fixed confirmation banks abstain on any withheld or approximate
-   pair. `--short` measures the current blind or first selection in the next
-   ante, separately from terminal wins and comparable build-capacity targets.
+   pair. `--short` measures the current blind through its settled post-cashout
+   shop, or first selection in the next ante. Terminal wins, comparable
+   build-capacity targets and actual paired cash deltas stay separate; cash
+   is diagnostic only.
 
 ```bash
 lab=artifacts/imitate

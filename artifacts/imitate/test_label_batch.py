@@ -86,10 +86,48 @@ def test_short_puzzles_end_at_public_milestone(setup):
             assert not result[0] or whole[t][0]
             if root["kind"] == "play":
                 assert result[4] == bool(whole[t][2] >= 1 or whole[t][0])
+                if result[8] is not None:
+                    assert result[8][0] == 3 and result[4] and result[5] is not None
+                else:
+                    assert result[5] is None
             elif result[8] is not None:
                 assert result[4] and result[8][:3] == [0, root["ante"] + 1, 1]
     finally:
         native.close()
+
+
+def test_native_cashout_shop_identity_small_big_boss():
+    """Six natural checkpoints from native build-preview's NS00003 replay."""
+    from short_contract import target_identity
+
+    codes = ["select", "play 204", "play 173", "cash_out", "buy 0", "buy 0", "end_shop",
+             "select", "use 0 0", "play 192", "play 214", "cash_out", "buy 0", "end_shop",
+             "select", "play 61", "play 229", "cash_out"]
+    codes = ["play " + " ".join(str(i) for i in range(24) if int(c[5:]) & (1 << i)) if c.startswith("play ") else c
+             for c in codes]
+    script = "seed NS00003 deck b_checkered stake 1\n" + "\n".join(codes) + "\n"
+    pool = native.StartPool()
+    ids = pool.add(script, [1, 4, 8, 12, 15, 18])
+    core = native.BalatroCoreVecEnv(1, 1, record=True, **exact.exact_options({}))
+    groups, width = native.balatro_obs_layout()
+    round_ctx = next(at for name, at, _, _ in groups if name == "round_ctx")
+    data = (np.zeros((1, width), np.float32), np.zeros((1, 44), np.float32), np.zeros((1, 153), np.uint8),
+            np.zeros((1, 33, 3), np.int32), np.zeros((1, 32), np.int32))
+    live = np.ones(1, np.uint8)
+    settled = []
+    for j, sid in enumerate(ids):
+        core.set_start(0, pool, sid, False)
+        core.reset_active(np.array([1], np.uint64), live, *data)
+        obs = data[0][0]
+        if j % 2 == 0:
+            assert obs[:10].argmax() == 1
+            root = int(obs[10]), int(obs[11]), int(obs[26])
+            cash = float(obs[12])
+        else:
+            identity = target_identity(obs, int(obs[10]), round_ctx, play_root=root)
+            assert identity is not None
+            settled.append((identity[1], identity[2], float(obs[12]) - cash))
+    assert settled == [(1, 2, 5.), (1, 3, 8.), (2, 1, 8.)]
 
 
 def test_moves_are_reused_only_with_every_card_face_up(setup):
