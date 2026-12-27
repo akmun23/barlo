@@ -1,4 +1,5 @@
 """Successor packet and actor CPU tests. No trained checkpoint required."""
+from itertools import permutations
 from types import SimpleNamespace
 
 import numpy as np
@@ -81,22 +82,82 @@ def test_width_exact_routes_fresh_actor():
         assert all(sorted(row[:5].tolist())==list(range(5)) for row in pk)
         assert torch.equal(s.macros(m,out,c,mask,spec,ctx,forced=(a,pk))[2],lp)
 
-def test_cards_of_a_free_set_are_as_likely_in_any_recorded_order():
+@pytest.mark.parametrize("size", [2, 3])
+def test_ordered_witness_and_small_discard_marginal(size):
     m, out = fixture(2)
     action, selector = s.CANONICAL_ACTIONS.index("DISCARD"), s.CANONICAL_SELECTORS.index("DISCARD")
     mask, spec, ctx = root_inputs(2, action, selector, [(1, 5, 255)] * 2)
     c = packet([(8, 0)] * 2).device("cpu", ctx)
     order = torch.full((2, s.WIDTH), -1)
-    order[0, :3], order[1, :3] = torch.tensor([6, 1, 4]), torch.tensor([4, 6, 1])
+    target = [6, 1, 4][:size]
+    order[0, :size], order[1, :size] = torch.tensor(target), torch.tensor(target[::-1])
     r, act, vi = torch.arange(2), torch.full((2,), action), torch.full((2,), selector)
     for k in range(2):  # both rows show the same cards
         out[2][k], out[3][k] = out[2][0], out[3][0]
 
-    def likelihood(free):
-        return s.choose(m, out, c, r, act, vi, *spec[r, vi].unbind(1), ctx, forced_order=order, free=np.array(free))[1]
+    witness, lp, _ = s.choose(m, out, c, r, act, vi, *spec[r, vi].unbind(1), ctx, forced_order=order)
+    assert torch.equal(witness, order)
+    assert lp[0] != lp[1]
+    marginal = s.discard_set_logp(m, out, c, r, act, vi, *spec[r, vi].unbind(1), ctx, order, size)
+    paths = torch.from_numpy(np.stack([s.pad_macro(action, p) for p in permutations(target)])).long()
+    lane = torch.zeros(len(paths), dtype=torch.long)
+    act_path, vi_path = act[lane], vi[lane]
+    path_lp = s.choose(m, out, c, lane, act_path, vi_path, *spec[lane, vi_path].unbind(1),
+                       ctx, forced_order=paths)[1]
+    assert torch.allclose(marginal, torch.logsumexp(path_lp, dim=0).expand(2))
+    assert torch.all(marginal <= 1e-6)
 
-    exact, free = likelihood([False, False]), likelihood([True, True])
-    assert exact[0] != exact[1] and torch.isclose(free[0], free[1])
+
+def test_native_small_discard_permutations_same_transition():
+    from antezero_agent.env import ACTIONS, BalatroVecEnv
+
+    from barlo.eval import research_options
+
+    cases = [(deck, size) for deck in ("b_black", "b_erratic", "b_painted") for size in (2, 3)]
+    n = sum(2 if size == 2 else 6 for _, size in cases)
+    env = BalatroVecEnv(n, threads=1, record=True, **s.exact_options(research_options()))
+    try:
+        core = env._core
+        buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
+        seeds = np.full(n, 271000041001, np.uint64)
+        groups, start = [], 0
+        for deck, size in cases:
+            count = 2 if size == 2 else 6
+            group = list(range(start, start + count))
+            groups.append((size, group))
+            for i in group:
+                env.set_deck(i, deck, 8)
+            start += count
+        active = np.ones(n, np.uint8)
+        core.reset_active(seeds, active, *buf)
+        action = np.full(n, ACTIONS.index("SELECT_BLIND"), np.int32)
+        picks = np.full((n, s.WIDTH), -1, np.int32)
+        assert not core.step_active(action, picks, active, *buf)["illegal"].any()
+        action.fill(ACTIONS.index("DISCARD"))
+        for size, group in groups:
+            bits = int(env._specs[group[0], s.CANONICAL_SELECTORS.index("DISCARD"), 2])
+            slots = [j for j in range(s.WIDTH) if bits & (1 << j)][:size]
+            assert len(slots) == size
+            for j, order in zip(group, permutations(slots), strict=True):
+                picks[j, :size] = order
+        info = core.step_active(action, picks, active, *buf)
+        assert not info["illegal"].any() and not info["truncated"].any()
+        scripts = core.recorded_scripts(list(range(n)))
+        for _, group in groups:
+            for j in group[1:]:
+                assert all(np.array_equal(x[group[0]], x[j]) for x in buf)
+                assert all(np.array_equal(x[group[0]], x[j]) for x in info.values())
+                assert scripts[group[0]] == scripts[j]
+    finally:
+        env.close()
+
+
+def test_greedy_prefix_subset_mass_is_not_set_probability():
+    first = torch.tensor([0.5, 0.5])
+    continuation = torch.tensor([1.0, 0.0])
+    exact = torch.logsumexp(first.log() + continuation.log(), dim=0).exp()
+    greedy_prefix_proxy = first.sum() * continuation[0]
+    assert exact == 0.5 and greedy_prefix_proxy == 1.0
 
 
 @pytest.mark.parametrize("action,selector,size", [(s.JOKER_ACTION, 20, 7), (s.HAND_ACTION, 32, 24)])
@@ -650,8 +711,9 @@ def test_relation_representatives_are_local_to_each_lane():
 
 
 def test_native_context_rows_follow_lane_order_and_reject_wrong_width():
-    from barlo.eval import research_options
     from antezero_agent.env import DECKS, BalatroVecEnv
+
+    from barlo.eval import research_options
 
     env = BalatroVecEnv(3, threads=2, **s.exact_options(research_options()))
     try:
@@ -767,8 +829,9 @@ def test_decision_does_not_depend_on_the_batch():
     """Bonus-chip cards (Hiker) are tokens of their own; none may be cut off."""
     from antezero_agent.env import DECKS, BalatroVecEnv
     from antezero_agent.models import _make
-    from barlo.eval import research_options
     from computed import host_token_lengths
+
+    from barlo.eval import research_options
 
     env = BalatroVecEnv(len(DECKS), threads=2, **s.exact_options(research_options()))
     config = dict(arch="policy", d_model=48, layers=1, heads=4, deck_emb=True, value_bins=8, value_range=[-2.0, 42.0])
@@ -808,8 +871,9 @@ def test_cpu_encoder_preserves_policy_and_registered_weights():
     import antezero_sim as native
     from antezero_agent.env import BalatroVecEnv
     from antezero_agent.models import _make
-    from barlo.eval import research_options
     from cpu_encoder import encoder
+
+    from barlo.eval import research_options
 
     n = 4
     env = BalatroVecEnv(n, threads=1, **s.exact_options(research_options()))
@@ -845,6 +909,7 @@ def test_cpu_encoder_preserves_policy_and_registered_weights():
 def test_wide_computed(size):
     """Native preview must only expose positions the actor can address."""
     import json
+
     import antezero_sim as sim
     from test_successor_gameplay import setup_root
 

@@ -1,7 +1,10 @@
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 from antezero_agent.env import DECKS
 from practice import advantages
-from train_games import held_out
+from train_games import SUPERVISION_SCHEMA, held_out, require_resume_receipt, supervision_receipt
 
 
 def test_advantages_end_with_the_game_and_ignore_what_was_given_up():
@@ -15,3 +18,31 @@ def test_advantages_end_with_the_game_and_ignore_what_was_given_up():
 def test_every_deck_is_held_out_alike():
     index = np.arange(20 * 300)
     np.testing.assert_array_equal(np.bincount(index[held_out(index)] % len(DECKS)), np.full(len(DECKS), 20))
+
+
+def test_ordered_supervision_resume_receipt_is_objective_and_corpus_bound():
+    games = SimpleNamespace(start=[("b_red", 7)], moves=np.array([[0, 3, 1, -1]], np.int16),
+                            won=np.array([1.], np.float32), held=np.array([False]), at=np.array([0, 1]),
+                            source=np.array(["own"]), good=np.array([True]), deck=np.array(["b_red"]),
+                            teach=np.array([1.], np.float32))
+    make = lambda: supervision_receipt(games, {"native": "receipt-native"}, "start-sha", False, .1)  # noqa: E731
+    receipt = make()
+    assert receipt["schema"] == SUPERVISION_SCHEMA and receipt == make()
+    require_resume_receipt({"supervision": receipt}, receipt)
+    with pytest.raises(ValueError, match="missing ordered-supervision"):
+        require_resume_receipt({"step": 5}, receipt)  # legacy free-prefix optimizer state
+    with pytest.raises(ValueError, match="ordered-supervision"):
+        require_resume_receipt({"supervision": dict(receipt, schema="free-prefix")}, receipt)
+    games.moves[0, 1:3] = [1, 3]  # same set, different ordered witness
+    changed_order = make()
+    assert changed_order["corpus"] != receipt["corpus"]
+    with pytest.raises(ValueError, match="ordered-supervision"):
+        require_resume_receipt({"supervision": changed_order}, receipt)
+    games.moves[0, 1:3] = [3, 1]
+    games.held[0] = True
+    assert make()["corpus"] != receipt["corpus"]
+    games.held[0] = False
+    assert supervision_receipt(games, {"native": "receipt-native"}, "start-sha", True, .1) != receipt
+    assert supervision_receipt(games, {"native": "receipt-native"}, "start-sha", False, .2) != receipt
+    assert supervision_receipt(games, {"native": "other-native"}, "start-sha", False, .1) != receipt
+    assert supervision_receipt(games, {"native": "receipt-native"}, "other-start", False, .1) != receipt

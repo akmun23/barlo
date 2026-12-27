@@ -1,8 +1,9 @@
 """Learn from whole recorded games: the moves of stronger players, and from every game how likely it is to be won.
 
 RESEARCH ONLY. The games are played again by our own engine while training, so the inputs are exactly those of play.
-Every 20th round of the 15 decks is held out, so each deck is tested alike. Death, orders and plays whose order can matter are exact sequences; other chosen cards are
-sets that the policy takes in its own order. Of our own games only the won ones teach moves; every game, won or lost,
+Every 20th round of the 15 decks is held out, so each deck is tested alike. Ordered native moves retain their exact
+witness; two/three-card DISCARD selections use the exact marginal of their native unordered bitset.
+Of our own games only the won ones teach moves; every game, won or lost,
 teaches the chance of winning. Within each source every deck teaches moves equally much: a deck that is seldom won would
 otherwise teach least, though it has most to learn. The saved model is the running average of the weights. Goes on where it was stopped.
 Runs on one graphics card, or under torch.distributed.run on many processors, each with its own games and a share of the batch.
@@ -13,6 +14,7 @@ import contextlib
 import copy
 import datetime
 import gzip
+import hashlib
 import json
 import os
 import queue
@@ -25,7 +27,7 @@ import numpy as np
 import successor_actor as exact
 import torch
 import torch.distributed as dist
-from antezero_agent.env import ACTIONS, DECKS, IDS, BalatroVecEnv, StartPool
+from antezero_agent.env import ACTIONS, DECKS, BalatroVecEnv, StartPool
 from label_batch import PHASES
 from practice import HalfPrecision
 from selfplay_own import atomic, qualified_receipt
@@ -33,13 +35,35 @@ from selfplay_own import atomic, qualified_receipt
 from barlo.eval import research_options
 
 IS_PLAY = np.array([a.startswith("PLAY") for a in ACTIONS])
-DISCARD, USE, PICK = (ACTIONS.index(a) for a in ("DISCARD", "USE_CONS_0", "PICK_0"))
-DEATH = IDS["center"]["c_death"] + 1
-#: Only with one of these does the order of the played cards change what they score: some multiply where others add,
-#: or count the first card alone.
-ORDERED = [IDS["center"][k] + 1 for k in ("j_photograph", "j_hanging_chad", "j_ancient", "j_triboulet", "j_idol", "j_bloodstone")]
-GLASS, POLYCHROME = IDS["center"]["m_glass"] + 1, 3
+DISCARD = ACTIONS.index("DISCARD")
 HELD_OUT = 20
+SUPERVISION_SCHEMA = "ordered-witness-small-discard-v1"
+
+
+def corpus_identity(games):
+    """Digest the actual loaded training/replay corpus and split, in file order.
+
+    Hash contiguous array views without another file pass or a full byte copy.
+    Starting scripts/seed tuples bind the moves to their exact replay roots.
+    """
+    h = hashlib.sha256()
+    h.update(json.dumps(games.start, separators=(",", ":")).encode())
+    for key in ("moves", "won", "held", "at", "source", "good", "deck", "teach"):
+        a = np.ascontiguousarray(getattr(games, key))
+        h.update(json.dumps((key, a.dtype.str, a.shape), separators=(",", ":")).encode())
+        h.update(memoryview(a).cast("B"))
+    return h.hexdigest()
+
+
+def supervision_receipt(games, actor_receipt, start_sha, only_value, value_weight):
+    return dict(schema=SUPERVISION_SCHEMA, corpus=corpus_identity(games), actor=actor_receipt,
+                start_sha=start_sha, only_value=bool(only_value), value_weight=float(value_weight))
+
+
+def require_resume_receipt(state, expected):
+    """Never continue old optimizer/EMA/schedule under a different loss."""
+    if state.get("supervision") != expected:
+        raise ValueError("different or missing ordered-supervision resume receipt; use a fresh --out with the chosen --start checkpoint")
 
 
 def held_out(index):
@@ -81,13 +105,11 @@ class Games:
 
 
 def stream(games, ids, lanes, threads, seed, forever, share=1.0):
-    """Decisions of many games at once, one per lane, or a random `share` of them: (model inputs, move, free, won, game)."""
+    """Decisions of many games at once, one per lane, or a random `share` of them: (model inputs, move, exact-small-discard flag, won, game)."""
     rng = np.random.default_rng(seed)
     env, pool = BalatroVecEnv(lanes, threads=threads, **exact.exact_options(research_options())), StartPool()
     core, seen, point = env._core, exact.Buffers(env._core, lanes), {}
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
-    cons, pack, hand, joker = (next(g[1] for g in env.groups if g[0] == k) + 1 for k in ("consumables", "pack", "hand", "jokers"))
-    width = next(g[3] for g in env.groups if g[0] == "pack")
 
     def order():
         while True:
@@ -137,18 +159,12 @@ def stream(games, ids, lanes, threads, seed, forever, share=1.0):
                 take = np.setdiff1d(take, [row[0] for row in e.details])  # no model may be shown these positions
         if len(take):
             k = np.searchsorted(on, take)
-            free = (pk[k, 1] >= 0) & (a[k] != exact.JOKER_ACTION) & (a[k] != exact.HAND_ACTION)
-            obs, play = env._obs[take], IS_PLAY[a[k]]
-            cards = obs[:, hand - 1:hand - 1 + 24 * width].reshape(len(take), 24, width)
-            ordered = np.isin(obs[:, joker:joker + 20 * width:width], ORDERED).any(1)
-            chosen = (pk[k][..., None] == np.arange(24)).any(1)
-            ordered |= (chosen & ((cards[..., 1] == GLASS) | (cards[..., 4] == POLYCHROME))).any(1)
-            free &= ~(play & ordered)
-            for j in np.flatnonzero(free & ~play & (a[k] != DISCARD)):
-                act = a[k[j]]
-                slot = cons + width * (act - USE) if USE <= act < USE + 10 else pack + width * (act - PICK)
-                free[j] = env._obs[take[j], slot] != DEATH
-            yield (*(z[take] for z in buf), *packet.arrays(), a[k], pk[k], free, games.won[game[take]], game[take].copy())
+            # Preserve the stream's column count for private replay consumers.
+            # This flag certifies a native unordered DISCARD bitset of two or
+            # three explicit picks, not the former heuristic free-prefix loss.
+            count = (pk[k] >= 0).sum(1)
+            small_discard = (a[k] == DISCARD) & np.isin(count, (2, 3))
+            yield (*(z[take] for z in buf), *packet.arrays(), a[k], pk[k], small_discard, games.won[game[take]], game[take].copy())
         act, picks = np.full(lanes, -1, np.int32), np.full((lanes, exact.WIDTH), -1, np.int32)
         act[on], picks[on] = a, pk
         info = core.step_active(act, picks, live, *buf)
@@ -194,7 +210,7 @@ def ahead(it, size=1):
 
 def likelihood(model, dev, b):
     """Log-probability of the recorded action and of its cards, the action probabilities and the value output, per row."""
-    obs, sel, mask, spec, hctx, *packet, a, pk, free, _, _ = b
+    obs, sel, mask, spec, hctx, *packet, a, pk, discard_sets, _, _ = b
     c = exact.Packet(*packet).device(dev, hctx)
 
     def on(z):
@@ -207,9 +223,23 @@ def likelihood(model, dev, b):
     r = torch.where((vi >= 0) & (hi >= 0))[0]
     cards = torch.zeros(len(a), device=dev)
     if len(r):
-        lp = exact.choose(model, out, c, r, act[r], vi[r], lo[r], hi[r], el[r], hctx, forced_order=on(pk).long()[r],
-                          free=free[r.cpu().numpy()], max_steps=max(exact.LIMITS[0], int(hi[r].max())))[1]
-        cards = cards.index_add(0, r, lp)
+        picks = on(pk).long()
+        count = (picks >= 0).sum(1)
+        small_discard = on(discard_sets).bool()
+        if not torch.equal(small_discard, (act == DISCARD) & ((count == 2) | (count == 3))):
+            raise ValueError("discard set certificate differs from native action and explicit pick count")
+        ordered = r[~small_discard[r]]
+        if len(ordered):
+            lp = exact.choose(model, out, c, ordered, act[ordered], vi[ordered], lo[ordered], hi[ordered],
+                              el[ordered], hctx, forced_order=picks[ordered],
+                              max_steps=max(exact.LIMITS[0], int(hi[ordered].max())))[1]
+            cards = cards.index_add(0, ordered, lp)
+        for size in (2, 3):
+            chosen = r[small_discard[r] & (count[r] == size)]
+            if len(chosen):
+                lp = exact.discard_set_logp(model, out, c, chosen, act[chosen], vi[chosen], lo[chosen],
+                                           hi[chosen], el[chosen], hctx, picks[chosen], size)
+                cards = cards.index_add(0, chosen, lp)
     return lp_a.gather(1, act[:, None])[:, 0], cards, lp_a, out[1].float()
 
 
@@ -261,11 +291,13 @@ def main():
     own = args.batch // world
     dev, t0 = "cuda" if torch.cuda.is_available() else "cpu", time.monotonic()
     receipt, games = qualified_receipt(), Games(args.games)
+    supervision = supervision_receipt(games, receipt, exact.sha(args.start), args.only_value, args.value)
     model, config = exact.load_successor(args.start, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, dev)
     mean, opt = copy.deepcopy(model).requires_grad_(False), torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0, fused=dev == "cuda")
     state, step = args.out.with_suffix(".state.pt"), 0
     if state.exists():
         old = torch.load(state, map_location=dev, weights_only=False)  # our own file; it may hold numpy numbers
+        require_resume_receipt(old, supervision)
         model.load_state_dict(old["model"]), mean.load_state_dict(old["mean"]), opt.load_state_dict(old["opt"])
         step = old["step"]
         del old
@@ -275,7 +307,8 @@ def main():
         held = np.concatenate([held[games.deck[held] == d][:25] for d in DECKS])
         bank = [np.concatenate(z) for z in zip(*stream(games, held, 150, 4, 1, False, share=0.07), strict=True)]
         print(json.dumps(dict(games={s: int((games.source == s).sum()) for s in np.unique(games.source)}, decisions=int(games.at[-1]),
-                              held_out=len(bank[-1]), step=step, args={k: str(v) for k, v in vars(args).items()})), flush=True)
+                              held_out=len(bank[-1]), step=step, supervision=supervision,
+                              args={k: str(v) for k, v in vars(args).items()})), flush=True)
         print(json.dumps(dict(step=step, held_out=judge(mean, dev, games, bank))), flush=True)
     source, sums, params = ahead(mixed(stream(games, np.flatnonzero(~games.held & games.good), args.lanes, args.threads, (step + 3) * world + rank, True), 8 * own, step * world + rank)), [], list(model.parameters())
     while step < args.steps:
@@ -309,7 +342,8 @@ def main():
                 with atomic(args.out) as f:
                     torch.save(dict(model=mean.state_dict(), config=config, successor_contract=receipt), f)
                 with atomic(state) as f:
-                    torch.save(dict(model=model.state_dict(), mean=mean.state_dict(), opt=opt.state_dict(), step=step), f)
+                    torch.save(dict(model=model.state_dict(), mean=mean.state_dict(), opt=opt.state_dict(), step=step,
+                                    supervision=supervision), f)
             if step >= args.steps:
                 return
 

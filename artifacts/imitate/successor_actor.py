@@ -1,5 +1,6 @@
 """Current public observation and ordered macro policy."""
 from dataclasses import dataclass
+from itertools import permutations
 from pathlib import Path
 
 import antezero_sim
@@ -852,12 +853,12 @@ def public_hand_type(chosen, prep):
     return hand_lut[selected.any(1).long(), m[:, 0], m[:, 1], straight, flush.long()]
 
 
-def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, free=None, sample=False, max_steps=WIDTH):
+def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, sample=False, max_steps=WIDTH):
     """One recurrence for greedy, sampled, forced ordered macros and their LP.
 
     The rules and the looked-up facts of each pick come from the engine; the network only weighs them.
-    Where `free`, the forced cards are a set: the probability is that of the next card being any that is missing from
-    it, and the model takes them in the order it prefers, so nothing is learnt about an order that does not matter.
+    A forced witness is the exact ordered macro, including STOP. A set's likelihood is a sum
+    over complete legal paths, not a product of target-subset masses along a single greedy prefix.
     """
     dev, n = r.device, len(r)
     if not LIMITS[0] <= max_steps <= WIDTH:
@@ -873,8 +874,6 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, fr
     rows = (verb, spec, np.ascontiguousarray(np.asarray(hctx)[ids[:, 0]], np.int32),
             *(a[r].cpu().numpy() for a in (c["plays"], c["values"], order_picks, order_features, order_valid, order_selector)))
     order = None if forced_order is None else forced_order.cpu().numpy()
-    if free is not None:
-        whole = (order[..., None] == np.arange(WIDTH)).any(1)
 
     play, toss = is_kind(model, act)
     hand, ro, jok = out[2][r].float(), out[3][r].float(), out[5][r].float()
@@ -913,20 +912,9 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, fr
             chosen = p.cpu().numpy()
         else:
             chosen = np.where(order[:, k] >= 0, order[:, k], WIDTH)
-            if (chosen > WIDTH).any() or not (allow[np.arange(n), chosen] | (False if free is None else free)).all():
+            if (chosen > WIDTH).any() or not allow[np.arange(n), chosen].all():
                 raise ValueError("invalid ordered macro or impossible native spec")
             p = torch.from_numpy(chosen).to(dev)
-        if free is not None:
-            left = whole & ~(picks[..., None] == np.arange(WIDTH)).any(1)
-            aim = np.zeros((n, WIDTH + 1), bool)
-            aim[np.arange(n), chosen] = True
-            aim[free] = np.concatenate([left, ~left.any(1, keepdims=True)], 1)[free]
-            if not (aim & allow).any(1).all():
-                raise ValueError("invalid ordered macro or impossible native spec")
-            aimed = lp.masked_fill(~torch.from_numpy(aim & allow).to(dev), -torch.inf)
-            p = aimed.detach().argmax(1)
-            lp = lp.scatter(1, p[:, None], torch.logsumexp(aimed, 1, keepdim=True))
-            chosen = p.cpu().numpy()
         # Nothing is left to weigh for a row that stopped before.
         steps.append((lp, p, torch.from_numpy(~done).to(dev, non_blocking=True)))
         card = ~done & (chosen < WIDTH)
@@ -940,13 +928,35 @@ def choose(model, out, c, r, act, vi, lo, hi, el, hctx, *, forced_order=None, fr
         prefix_state = ordered_prefix.add(prefix_state, token, slot, k)
     if not done.all() and not pointer_facts(max_steps, *rows, picks, done)[0][:, WIDTH].all():
         raise ValueError("invalid ordered macro or impossible native spec")
-    if order is not None and not np.array_equal(order, picks) and (
-            free is None or not np.array_equal(np.sort(order, 1), np.sort(picks, 1)) or not np.array_equal(order[~free], picks[~free])):
+    if order is not None and not np.array_equal(order, picks):
         raise ValueError("invalid ordered macro or impossible native spec")
     lps, ps, going = (torch.stack(v, 1) for v in zip(*steps, strict=True))
     logp = (lps.gather(2, ps[..., None])[..., 0] * going).sum(1)
     ent = -((lps.exp() * lps.clamp(min=-1e4)).sum(2) * going).sum(1)
     return torch.from_numpy(picks).to(dev).long(), logp, ent
+
+
+def discard_set_logp(model, out, c, r, act, vi, lo, hi, el, hctx, forced_order, size):
+    """Exact marginal over all paths of a native unordered DISCARD bitset.
+
+    This is deliberately limited to two/three explicit picks (two/six paths).
+    Other macros and larger sets retain their observed ordered witness. For a
+    certified larger set that single path is a lower bound, not a marginal.
+    Forced native discard cards are implicit and not included in the macro.
+    The encoder output and all public facts are shared by the paths.
+    """
+    if (size not in (2, 3) or not len(r) or forced_order.shape != (len(r), WIDTH)
+            or not torch.all(act == CANONICAL_ACTIONS.index("DISCARD"))
+            or not torch.all(forced_order[:, :size] >= 0)
+            or not torch.all(forced_order[:, size:] == -1)):
+        raise ValueError("only small native DISCARD sets may be marginalized")
+    perms = torch.tensor(list(permutations(range(size))), device=forced_order.device)
+    width = len(perms)
+    ordered = forced_order[:, perms].reshape(-1, size)
+    padded = F.pad(ordered, (0, WIDTH - size), value=-1)
+    expanded = [x.repeat_interleave(width) for x in (r, act, vi, lo, hi, el)]
+    lp = choose(model, out, c, *expanded, hctx, forced_order=padded, max_steps=LIMITS[0])[1]
+    return torch.logsumexp(lp.reshape(len(r), width), dim=1)
 
 
 def pointer_facts(step, *rows):
