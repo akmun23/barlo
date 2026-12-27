@@ -13,6 +13,7 @@ not fully understand.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -81,6 +82,26 @@ ENTITY_CONTRACT: dict[str, Any] = {
     "runtime": RUNTIME_CANDLE_ENTITY,
 }
 
+# Unreleased. The schema digest covers model_schema(native_receipt_fields(...))
+# from successor_actor, including ordered action/selector names and Fool IDs.
+FORMAT_V5 = "barlo-safetensors-v5"
+ENV_SCHEMA_SUCCESSOR = "barlo-env-successor-v1"
+SUCCESSOR_SCHEMA_SHA256 = "7ed14a0f6b722ac5c23f9feed27e866c23bf2da1c4316f8165bcea56889b4709"
+SUCCESSOR_CONTRACT = {
+    "obs_schema": "barlo-obs-successor-v1",
+    "action_schema": "barlo-actions-successor-v1",
+    "env_schema": ENV_SCHEMA_SUCCESSOR,
+    "sim_commit": "14558ea4d05e44e9d2446eaf372495b184651cd1",
+    "arch": {"id": "successor", "version": 1},
+    "runtime": "candle-successor-v1",
+    "state": {"kind": "public-run-v1"},
+    "required_features": [
+        "computed-v1", "public-context-673-v1", "order-proposals-v1",
+        "ordered-prefix-v1", "pointer-facts-v1",
+    ],
+    "optional_features": [],
+}
+
 # The contract of each defined format. The format is the gate released clients
 # check, so a format never covers a second contract.
 FORMAT_CONTRACTS = {
@@ -88,6 +109,7 @@ FORMAT_CONTRACTS = {
     FORMAT_V2: POLICY_V2_CONTRACT,
     FORMAT_V3: HAND_REORDER_CONTRACT,
     FORMAT_V4: ENTITY_CONTRACT,
+    FORMAT_V5: SUCCESSOR_CONTRACT,
 }
 
 # Selection verbs of each action schema: the rows of the sel_verb embedding.
@@ -232,6 +254,10 @@ def normalize_contract(raw: Any, *, format: str) -> dict[str, Any]:
     if not isinstance(state, dict) or not isinstance(state.get("kind"), str) or not state["kind"].strip():
         raise ContractError("contract.state must be an object with a non-empty 'kind'")
     state_kind = state["kind"].strip()
+    if format == FORMAT_V5:
+        if raw != SUCCESSOR_CONTRACT:
+            raise ContractError("successor format requires its defined baseline contract")
+        return copy.deepcopy(SUCCESSOR_CONTRACT)
     if state_kind != "stateless":
         raise ContractError(
             f"stateful contract.state kind {state_kind!r} is not supported by this tooling yet"
@@ -363,6 +389,73 @@ def validate_entity_config(config: Any) -> None:
     mr = config.get("max_rearranges", 2)
     if not isinstance(mr, int) or isinstance(mr, bool) or not 0 <= mr <= 255:
         raise ContractError("config.max_rearranges must be an integer in 0..=255")
+
+
+def validate_successor_receipt(receipt: Any) -> None:
+    if not isinstance(receipt, dict):
+        raise ContractError("successor checkpoint requires a schema receipt")
+    provenance = {"native", "actor_code_sha", "action_table_sha"}
+    schema = {k: v for k, v in receipt.items() if k not in provenance}
+    data = json.dumps(schema, sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(data).hexdigest() != SUCCESSOR_SCHEMA_SHA256:
+        raise ContractError("unsupported successor schema, actions or context layout")
+
+
+def expected_successor_tensors(config: dict[str, Any]) -> dict[str, list[int]]:
+    validate_policy_config(config, arch_version=2)
+    if (set(config) != {*POLICY_V1_CONFIG, "arch", "value_range"}
+            or config["value_bins"] != 64 or config["value_range"] != [-2.0, 42.0]
+            or config["layers"] > 8 or config["d_model"] > 384):
+        raise ContractError("unsupported successor policy config")
+    d = config["d_model"]
+    out = {"readout": [d], "sel_stop": [d], "glob_ctx.weight": [2*d, 79]}
+    for name, rows in {
+        "deck_emb": 20, "stake_emb": 10, "center": 301, "rank": 16, "suit": 6,
+        "edition": 6, "seal": 6, "group": 11, "slot": 24, "blind": 32, "boss": 32,
+        "tag": 26, "sel_verb": 33, "count_emb": 17, "hand_emb": 13, "computed.fool": 64,
+    }.items():
+        out[name + ".weight"] = [rows, d]
+
+    def linear(name, rows, cols):
+        out[name + ".weight"] = [rows, cols]
+        out[name + ".bias"] = [rows]
+
+    for name, rows, cols in [
+        ("num", d, 33), ("glob.0", 2*d, 162), ("glob.2", d, 2*d),
+        ("deck.0", 2*d, 411), ("deck.2", d, 2*d), ("verb_head", 11, d),
+        ("glob_head", 22, d), ("v.0", d, d), ("v.2", 64, d),
+        ("sel_q.0", d, 2*d), ("sel_q.2", d, d), ("sel_k", d, d),
+        ("sel_cond", d, d), ("jmove_gate", 1, d),
+        ("computed.glob.0", 128, 34), ("computed.glob.2", d, 128),
+        ("computed.item.0", 128, 11), ("computed.item.2", d, 128),
+        ("computed.pick.0", 64, 44), ("computed.pick.2", 1, 64),
+    ]:
+        linear(name, rows, cols)
+    out["norm.weight"] = out["norm.bias"] = [d]
+    for i in range(config["layers"]):
+        p = f"enc.layers.{i}."
+        out[p + "self_attn.in_proj_weight"] = [3*d, d]
+        out[p + "self_attn.in_proj_bias"] = [3*d]
+        linear(p + "self_attn.out_proj", d, d)
+        linear(p + "linear1", 4*d, d)
+        linear(p + "linear2", d, 4*d)
+        for norm in ("norm1", "norm2"):
+            out[p + norm + ".weight"] = out[p + norm + ".bias"] = [d]
+    out["computed.history.weight"] = [d, 673]
+    out["computed.successor_order.gate.weight"] = [1, 7]
+    out["computed.successor_order.pick.weight"] = [1, 7]
+    out["computed.ordered_prefix.position"] = [24, d]
+    out["computed.ordered_prefix.ordinal.weight"] = [d, 24]
+    return out
+
+
+def validate_successor_tensors(config, tensors):
+    expected = expected_successor_tensors(config)
+    if set(expected) != set(tensors):
+        raise ContractError(f"successor tensor list mismatch: {sorted(set(expected) ^ set(tensors))}")
+    for name, shape in expected.items():
+        if tensors[name]["shape"] != shape or tensors[name]["dtype"] != "float32":
+            raise ContractError(f"successor tensor {name} must be float32 {shape}")
 
 
 def expected_entity_tensors(config: dict[str, Any]) -> dict[str, list[int]]:
@@ -525,6 +618,19 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
     arch = contract["arch"]
     if arch["id"] == "policy":
         validate_policy_config(manifest.get("config"), arch_version=int(arch["version"]))
+    elif format == FORMAT_V5:
+        if manifest.get("arch") != "successor":
+            raise ContractError("expected successor manifest architecture")
+        extra = set(manifest) - {
+            "format", "min_client_version", "contract", "arch", "config", "source",
+            "safetensors", "tensors", "successor_contract", "model_id", "provenance",
+        }
+        if extra:
+            raise ContractError(f"unknown successor manifest fields: {sorted(extra)}")
+        minimum = _nonempty_str(manifest.get("min_client_version"), "min_client_version")
+        if minimum != "1.4.1+successor.1" and _version_tuple(minimum) <= (1, 4, 1):
+            raise ContractError("successor requires a client newer than 1.4.1")
+        validate_successor_receipt(manifest.get("successor_contract"))
     elif arch["id"] == "entity-policy":
         validate_entity_config(manifest.get("config"))
     else:
@@ -552,6 +658,8 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
                 raise ContractError(
                     f"tensor {name!r} must be float32 for policy v{contract['arch']['version']}"
                 )
+    if format == FORMAT_V5:
+        validate_successor_tensors(manifest.get("config"), tensors)
     if contract["arch"] == ARCH_ENTITY_V1:
         validate_entity_tensor_manifest(manifest["config"], tensors)
     verbs = SELECTION_VERBS.get(contract["action_schema"])

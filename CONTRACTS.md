@@ -207,6 +207,39 @@ publisher. First published model: community `antezero-v020` by namecallfilter
 (format conversion of the upstream MIT release; separate from Barlo-trained
 models).
 
+**Format v5 / successor (unreleased, local qualification only).**
+`barlo-safetensors-v5` requires `successor/1`, `candle-successor-v1`,
+`barlo-obs-successor-v1`, `barlo-actions-successor-v1` and
+`barlo-env-successor-v1` at sim commit `14558ea4d05e44e9d2446eaf372495b184651cd1`.
+No released client supports it. Exports must explicitly specify this
+environment. A release will require a future minimum above 1.4.1. For local qualification only,
+the unreleased working tree accepts the exact build marker
+`--min-client-version 1.4.1+successor.1` with v5. This is a separate format
+gate checked literally, never inferred from SemVer ordering. Released 1.4.1
+does not support it. Publication and registry installation remain blocked.
+
+- The checkpoint config describes the flat policy backbone (deck embedding,
+  64 bins over [-2,42]). The manifest arch is successor. All tensors are
+  float32. Required features in order are `computed-v1`, `public-context-673-v1`,
+  `order-proposals-v1`, `ordered-prefix-v1`, `pointer-facts-v1`. None are optional.
+- Carry the checkpoint's `successor_contract` receipt verbatim. Pin
+  `research-ordered-public-resource-v7` by SHA-256 of sorted compact JSON
+  excluding only native, action_table_sha and actor_code_sha (build provenance).
+  See SUCCESSOR_SCHEMA_SHA256 in contracts.py. This binds action and selector
+  names in order, zones, Fool mapping, modified-copy deck encoding and context.
+- Use this simulator's flat 8282 + 44, 153 actions, 33 selection specs,
+  32 hand words, face-down masking on and reorder pruning off. Add 34 global
+  columns, 78 × 4 items, 64 play masks with two values each, 12 order proposals
+  (24 picks, six features, validity, selector and mask). Pointer steps have
+  24 slots plus STOP, ten computed and seven order features per option.
+- State `public-run-v1` starts with a witnessed new run, advances once per
+  observed transition and resets at run end. Restore only with exact continuity.
+  Context order is tags 96, history 48, seen discard 53, availability 3,
+  copy history 50, Joker memory 151, hidden marks 257 and resources 15.
+  Preserve native unknown flags and canonicalize positive relations to first
+  shown slot for encoding. Refuse missing tags/history/discard, unavailable
+  Joker memory, unsupported hidden marks and zone overflow before previews.
+
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
 
@@ -271,7 +304,7 @@ as a mere "new model" drop.
 | C3 | Checkpoint / architecture | **v1** — `d384`, 8 layers, 12 heads, scalar value head; **v2** — config-driven policy incl. HL-Gauss value head | upstream `Policy` config; `models/<name>/config.json`; `docs/ARCHITECTURE.md` §Policy |
 | C4 | Registry schema + trust root | **JSON `version: 1`** (contract rev **v1.1** with optional client fields + `contract` block); Minisign prehashed signature | `models/registry.json`, `models/registry.json.{minisig,pub}`, `src/barlo/models/{contracts,registry,publishing,signing}.py` |
 | C5 | Simulator version | **v1** — pinned commit **`4475dadcdebca50653143f1a6d8185f82c69ddc3`**; **v2** (unreleased) — commit + `patches/antezero-env-v2.patch` | `scripts/bootstrap.py` (`UPSTREAM_COMMIT`), `docs/ARCHITECTURE.md` §Simulator, `docs/REPRODUCING.md` |
-| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` policy v2/HL-Gauss; **v3** — `barlo-safetensors-v3` unreleased hand reorder | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
+| C6 | Model artifact format | **v1** — `barlo-safetensors-v1`; **v2** — `barlo-safetensors-v2` policy v2/HL-Gauss; **v3** — `barlo-safetensors-v3` unreleased hand reorder; **v4** entity; **v5** unreleased successor | `scripts/export_inference.py`, `src/barlo/models/publishing.py`, `models/README.md` |
 
 ## C1 — Observation schema (v1)
 
@@ -488,3 +521,4 @@ challenges, which are not simulated.
 | 2026-12-26 | C2, C5, C6 | actions v2, env v2, `barlo-safetensors-v3` | Added unreleased hand-reorder contract (append-only `REORDER_HAND`, pinned env patch); assigned format v3 to avoid colliding with published policy-v2 format v2. | `barlo` PR #4 adapted; `barlo-client` PR #1 adapted; no v3 model published. |
 | 2026-12-26 | C1, C2, C3, C5, C6 | `barlo-safetensors-v4`, `entity-policy/1`, `candle-entity-v1` | Added entity-token/factored-op model family support for third-party AnteZero v0.2.0 (community model by namecallfilter), with `barlo-obs-entity-v1`, `barlo-actions-factored-v1`, `barlo-env-entity-v1`, client 1.4.0, and full attribution/format conversion. Existing flat-policy formats unchanged; old clients reject v4 before download. | `barlo-client` v1.4.0; `barlo` exporter/contracts/registry; community mirror `nickzltk/barlo-client-community@244b68a…`. |
 | 2026-12-26 | C1, C5, C6 | candidate fixed simulator (unreleased) | Vendor + fix 12 public-information simulator issues in `barlo-internal/AnteZero-Simulator`; same obs/action lengths but changed obs values/masks, preview/determinization and replay semantics. Needs new obs/env schema ids, sim_commit/wheel hash, format/client support before publish; existing `4475dad` sim remains authoritative for published v1/v2/v3 models. | `barlo-internal` `AnteZero-Simulator/` + `docs/SIM-FIX-PLAN-2026-12-26.md`; no client/model release yet; run metadata fields added to `eval_master_canonical.py`. |
+| 2026-12-26 | C1, C2, C3, C5, C6 | v4 → v5 (unreleased) | Ordered successor, public run evidence, computed previews and new simulator semantics. | Coordinated barlo-client working tree, no release or registry entry. |

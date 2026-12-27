@@ -29,6 +29,7 @@ from barlo.models.contracts import (
     ENTITY_OP_FLOAT,
     ENTITY_TOK_FLOAT,
     ENTITY_TOK_VOCAB,
+    ENV_SCHEMA_SUCCESSOR,
     ENV_SCHEMA_V1,
     ENV_SCHEMA_V2,
     FORMAT_CONTRACTS,
@@ -36,6 +37,7 @@ from barlo.models.contracts import (
     FORMAT_V2,
     FORMAT_V3,
     FORMAT_V4,
+    FORMAT_V5,
     HAND_REORDER_PATCH_SHA256,
     ContractError,
     validate_entity_config,
@@ -43,6 +45,8 @@ from barlo.models.contracts import (
     validate_manifest,
     validate_policy_config,
     validate_safetensors_manifest,
+    validate_successor_receipt,
+    validate_successor_tensors,
 )
 
 FORMAT = FORMAT_V1
@@ -211,6 +215,9 @@ def export(
     checkpoint = torch.load(model_pt, map_location="cpu", weights_only=True)
     if not isinstance(checkpoint, dict) or "model" not in checkpoint or "config" not in checkpoint:
         raise SystemExit(f"{model_pt}: not a Barlo model checkpoint (expected 'model' and 'config')")
+    successor = "successor_contract" in checkpoint
+    if successor != (env_schema == ENV_SCHEMA_SUCCESSOR) or (successor and "obs_schema" in checkpoint):
+        raise SystemExit("successor requires its receipt and --env-schema barlo-env-successor-v1 only")
     if isinstance(checkpoint.get("obs_schema"), dict) and checkpoint["obs_schema"].get("MAX_TOKENS"):
         _export_entity_checkpoint(
             checkpoint,
@@ -225,13 +232,15 @@ def export(
         return
     state = checkpoint["model"]
     raw_config = dict(checkpoint["config"])
-    arch_version = _policy_arch_version(raw_config)
-    config = _normalize_policy_config(raw_config, arch_version)
+    arch_version = 2 if successor else _policy_arch_version(raw_config)
+    config = raw_config if successor else _normalize_policy_config(raw_config, arch_version)
     shapes = {
         name: list(t.shape)
         for name, t in state.items()
         if isinstance(t, torch.Tensor)
     }
+    if successor and not min_client_version:
+        raise SystemExit("specify a future --min-client-version or 1.4.1+successor.1 for local qualification")
     if min_client_version is None:
         if arch_version == 2:
             min_client_version = "1.2.0"
@@ -241,7 +250,14 @@ def export(
             min_client_version = "0.1.0"
     try:
         validate_policy_config(config, arch_version=arch_version)
-        if arch_version == 2:
+        if successor:
+            model_format = FORMAT_V5
+            validate_successor_receipt(checkpoint["successor_contract"])
+            validate_successor_tensors(config, {
+                k: {"shape": shape, "dtype": str(state[k].dtype).removeprefix("torch.")}
+                for k, shape in shapes.items()
+            })
+        elif arch_version == 2:
             if env_schema != ENV_SCHEMA_V1:
                 raise ContractError("policy v2 export requires env schema barlo-env-v1")
             model_format = FORMAT_V2
@@ -302,6 +318,9 @@ def export(
             for name, t in tensors.items()
         },
     }
+    if successor:
+        manifest["arch"] = "successor"
+        manifest["successor_contract"] = checkpoint["successor_contract"]
     if model_format == FORMAT_V3:
         manifest["source"]["env_schema"] = env_schema
         manifest["source"]["env_patch_sha256"] = HAND_REORDER_PATCH_SHA256
@@ -333,7 +352,7 @@ def main() -> None:
     )
     ap.add_argument(
         "--env-schema",
-        choices=(ENV_SCHEMA_V1, ENV_SCHEMA_V2),
+        choices=(ENV_SCHEMA_V1, ENV_SCHEMA_V2, ENV_SCHEMA_SUCCESSOR),
         default=ENV_SCHEMA_V1,
         help="training environment contract; explicitly attest v2 for hand-reorder exports",
     )

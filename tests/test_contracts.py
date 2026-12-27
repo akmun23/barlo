@@ -103,7 +103,7 @@ def test_changed_contract_requires_format_or_client_version_bump():
     with pytest.raises(ContractError, match="baseline contract"):
         normalize_contract(changed, format=FORMAT_V1)
 
-    future_format = "barlo-safetensors-v5"
+    future_format = "barlo-safetensors-v6"
     assert normalize_contract(changed, format=future_format) == changed
     with pytest.raises(ContractError, match="does not support format"):
         validate_for_release(changed, format=future_format, min_client_version="0.1.0")
@@ -289,3 +289,42 @@ def test_hand_reorder_export_provenance_and_unreleased_gate():
         validate_policy_config({**_manifest()["config"], "value_bins": 64})
     patch = Path(__file__).resolve().parents[1] / "patches/antezero-env-v2.patch"
     assert hashlib.sha256(patch.read_bytes()).hexdigest() == HAND_REORDER_PATCH_SHA256
+
+
+def test_successor_is_unreleased_and_exact():
+    from barlo.models.contracts import FORMAT_V5, SUCCESSOR_CONTRACT, validate_successor_receipt
+
+    assert normalize_contract(SUCCESSOR_CONTRACT, format=FORMAT_V5) == SUCCESSOR_CONTRACT
+    for version in RELEASED_CLIENTS:
+        with pytest.raises(ContractError, match="does not support format"):
+            validate_for_release(SUCCESSOR_CONTRACT, format=FORMAT_V5, min_client_version=version)
+    with pytest.raises(ContractError, match="not a released client"):
+        validate_for_release(SUCCESSOR_CONTRACT, format=FORMAT_V5, min_client_version="1.4.1+successor.1")
+    for minimum in ("1.4.1", "1.4.1+other"):
+        with pytest.raises(ContractError, match="newer than"):
+            validate_manifest(dict(format=FORMAT_V5, contract=SUCCESSOR_CONTRACT, arch="successor",
+                                   min_client_version=minimum))
+    for field in SUCCESSOR_CONTRACT:
+        with pytest.raises(ContractError):
+            normalize_contract({**SUCCESSOR_CONTRACT, field: None}, format=FORMAT_V5)
+    with pytest.raises(ContractError, match="unsupported successor schema"):
+        validate_successor_receipt({"actions": ["PLAY"]})
+    with pytest.raises(ContractError, match="update barlo"):
+        ensure_supported_contract(SUCCESSOR_CONTRACT)
+
+
+def test_successor_tensor_schema():
+    from barlo.models.contracts import expected_successor_tensors, validate_successor_tensors
+
+    config = dict(_manifest()["config"], value_bins=64, value_range=[-2.0, 42.0])
+    shapes = expected_successor_tensors(config)
+    assert shapes["computed.history.weight"] == [384, 673]
+    assert shapes["sel_verb.weight"] == [33, 384]
+    tensors = {k: dict(shape=v, dtype="float32") for k, v in shapes.items()}
+    validate_successor_tensors(config, tensors)
+    for bad in (dict(shape=[384, 672], dtype="float32"), dict(shape=[384, 673], dtype="float16")):
+        with pytest.raises(ContractError, match="computed.history"):
+            validate_successor_tensors(config, {**tensors, "computed.history.weight": bad})
+    tensors.pop("computed.ordered_prefix.position")
+    with pytest.raises(ContractError, match="tensor list"):
+        validate_successor_tensors(config, tensors)
