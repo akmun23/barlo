@@ -103,3 +103,29 @@ def test_mechanic_coverage_reports_screened_not_confirmed_and_schema():
     assert c["held|b_blue|4|family:DISCARD|missing_confirmation"] == 1
     with pytest.raises(ValueError):
         check_header({}, {"mechanic_schema": MECHANIC_SCHEMA})
+
+
+
+def test_nomination_receipt_is_not_confirmation_or_cash_training():
+    import pytest
+    from label_batch import race_nomination
+    from short_contract import SCOUT_SCHEMA, check_header, estimate
+
+    endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
+    own = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
+    rival = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    a, b = [own] * 8, [rival] * 8
+    nomination = race_nomination(a, b, True)
+    assert nomination["reason"] == "economic_scout" and nomination["paired"]["cash"] == 3
+    assert estimate(a, b, "survival", 8)["direction"] == "abstain"
+    assert estimate(a, b, "capacity", 8)["direction"] == "abstain"
+    root = dict(action=0, picks=[1])
+    row = dict(root=root, screened_rival=[1, [1]], race=[[[0, [1]], a], [[1, [1]], b]], race_nomination=nomination)
+    tl.verify_nomination(row, True, 8)
+    with pytest.raises(ValueError):
+        tl.verify_nomination(row, True, 9)
+    with pytest.raises(ValueError):
+        tl.verify_nomination(dict(row, race_nomination={"reason": "confirmed"}), True, 8)
+    with pytest.raises(ValueError):
+        check_header({}, {"scout_schema": SCOUT_SCHEMA})
+    assert race_nomination([None]*8, b, True)["reason"] == "incomplete_screening"

@@ -31,10 +31,13 @@ from own_terminal_teacher import SuccessorNative
 from proposal_contract import PROPOSAL_SCHEMA, select_orders, select_plays
 from short_contract import (
     CONFIRMATION,
+    SCOUT_SCHEMA,
     SOURCE_SCHEMA,
     cash_differences,
     estimate,
     milestone,
+    scout_keep,
+    scout_summary,
     strata,
     target_identity,
     world_seed,
@@ -593,9 +596,31 @@ def race(arms, rounds, play, short=False):
                 dull.add(i)  # every move ends the same: nothing to teach here
                 continue
             keep = 2 if r == len(rounds) - 1 else max(3, math.ceil(len(v) / 3))
-            ranked = sorted(v, key=lambda arm: merit(seen[i, arm], short), reverse=True)[:keep]
-            left[i] = ranked
+            # All surviving alternatives retain the incumbent on exactly the
+            # same adaptive screening bank, including when its merit is low.
+            if short:
+                left[i] = scout_keep(v, {arm: seen[i, arm] for arm in v}, keep)
+            else:
+                own = v[0]
+                ranked = sorted(v[1:], key=lambda arm: merit(seen[i, arm], False), reverse=True)
+                left[i] = [own, *ranked[:keep - 1]]
     return left, seen, dull
+
+
+def race_nomination(own, rival, short):
+    """Provisional nomination evidence, never the independent confirmation verdict."""
+    if len(own) != len(rival) or not own:
+        raise ValueError("nomination requires a matched incumbent screening bank")
+    if short:
+        paired = scout_summary(own, rival)
+        reason = ("economic_scout" if paired["economic"] else "paired_survival" if paired["complete"] and (paired["survival"] or 0) > 0
+                  else "paired_screening" if paired["complete"] else "incomplete_screening")
+        return dict(reason=reason, paired=paired)
+    # Terminal race merit ranks survivors, but its marginal score (including
+    # blinds beaten) is not paired confirmation or a terminal gain estimate.
+    a, b = merit(own, False), merit(rival, False)
+    return dict(reason="terminal_merit_screening", paired=strata(own, rival, len(own)),
+                marginal_merit=dict(own=a, rival=b))
 
 
 def judge(model, dev, roots, args, receipt):
@@ -636,11 +661,11 @@ def judge(model, dev, roots, args, receipt):
             continue
         own, arm = ready[i][0], rival[i]
         a, b = ([done[i, x, first + w] for w in range(args.confirm)] for x in (own, arm))
-        ahead = merit(seen[i, arm], args.short) > merit(seen[i, own][: len(seen[i, arm])], args.short)
+        nomination = race_nomination(seen[i, own], seen[i, arm], args.short)
         objectives = ("survival", "capacity") if args.short else ("terminal",)
         confirmed = {objective: estimate(a, b, objective, args.confirm) for objective in objectives}
         yield dict(root=root, race=[[x, seen[i, x]] for x in ready[i]], screened_rival=arm,
-                   race_prefers="rival" if ahead else "own", confirmation=dict(first=REJOIN_WORLDS + first, **strata(a, b, args.confirm)),
+                   race_nomination=nomination, confirmation=dict(first=REJOIN_WORLDS + first, **strata(a, b, args.confirm)),
                    confirmed=confirmed, result=compare(a, b, args.short), outcomes=dict(own=a, rival=b))
 
 
@@ -653,7 +678,7 @@ def line(r):
     verdict = r["confirmed"][metric]
     text = lambda arm: f"{NAMES[arm[0]]}{list(arm[1]) or ''}"  # noqa: E731
     return (f"{q['deck']} ante {q['ante']} {q['kind']}, {len(r['race'])} screened: {text(r['screened_rival'])}"
-            f" vs own, {metric} direction={verdict['direction']} gain={verdict['mean']}, "
+            f" vs own, nominated={r['race_nomination']['reason']}, {metric} direction={verdict['direction']} gain={verdict['mean']}, "
             f"confirmation={r['confirmation']}")
 
 
@@ -715,7 +740,7 @@ def main():
     group_index = {lineage: i for i, lineage in enumerate(groups)}
     roots = (dict(q, world_group=group_index[q["lineage"]]) for q in in_turns(args.bank, {k: head[k] for k in ("native", "stake")}, args.kinds, sources))
     head |= dict(short=args.short and SHORT, short_schema=SHORT_VERSION if args.short else None,
-                 confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
+                 confirmation_schema=CONFIRMATION, proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, scout_schema=SCOUT_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1",
                  candidate_model=head["model"], continuation_model=head["model"], horizon=args.horizon,
                  kinds=args.kinds, versions=args.versions, rounds=list(args.rounds), rejoin=REJOIN_WORLDS, confirm=args.confirm,
                  sources=[{k: source[k] for k in ("path", "sha", "header")} for source in sources.values()],

@@ -8,6 +8,8 @@ from short_contract import (
     held,
     milestone,
     rank,
+    scout_keep,
+    scout_summary,
     strata,
     target_identity,
     world_seed,
@@ -109,6 +111,54 @@ def test_play_cash_endpoint_uses_next_slot_and_same_round():
     assert target_identity(obs, 4, 50, play_root=(3, 10, 3)) is None
     obs[3], obs[0] = 0., 1.
     assert target_identity(obs, 4, 50, play_root=(3, 9, 3)) is None
+
+
+def test_cash_scout_retains_incumbent_and_economic_arm_under_same_budget():
+    endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
+    own = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
+    capacity = [0, 3, 1, 0, 1, 2., .7, .8, endpoint]
+    economic = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    assert rank([capacity], True) > rank([own], True) > rank([economic], True)
+    arms = [10, 11, 12, 13]
+    bank = {10: [own]*8, 11: [capacity]*8, 12: [economic]*8, 13: [own]*8}
+    assert scout_keep(arms, bank, 3) == [10, 11, 12]
+    assert scout_keep([10, 11, 12], bank, 2) == [10, 12]
+    assert scout_summary(bank[10], bank[12])["economic"]
+    # A scout is not a new confirmation/training objective.
+    assert differences(bank[10], bank[12], "capacity", 8) == [0]*8
+    assert cash_differences(bank[10], bank[12], 8) == [3.]*8
+
+
+def test_cash_scout_excludes_unmatched_quality_and_real_tradeoffs():
+    endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
+    a = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
+    b = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    for invalid in (None, [*b[:3], 1, *b[4:]], [*b[:4], 0, *b[5:]],
+                    [*b[:8], [0, 4, 1, 13, 7.0, 8.0]], [*b[:6], None, *b[7:]]):
+        assert not scout_summary([a]*8, [b]*7 + [invalid])["economic"]
+    # Negative aggregate cash, and large mean capacity losses on either axis,
+    # lose the economy reservation (not a verdict against the move).
+    assert not scout_summary([a]*8, [b]*5 + [[*b[:5], -10., *b[6:]]]*3)["economic"]
+    for adverse in ([*b[:7], .1, endpoint], [*b[:6], .0, *b[7:]]):
+        q = scout_summary([a]*8, [adverse]*8)
+        assert q["cash_candidate"] and not q["economic"]
+    # A survival win is real progress even if it is less economical.
+    fail = [0, 3, 1, 0, 0, None, None, None, None]
+    bank = {0: [a]*7 + [fail], 1: [b]*7 + [fail], 2: [a]*8}
+    assert scout_keep([0, 1, 2], bank, 2) == [0, 2]
+
+
+def test_cash_scout_keeps_stochastic_tradeoff_and_reports_downside():
+    endpoint = [3, 3, 2, 13, 7.5, 8.0, 9]
+    a = [0, 3, 1, 0, 1, 4., .2, .3, endpoint]
+    b = [0, 3, 1, 0, 1, 7., .19, .29, endpoint]
+    adverse = [0, 3, 1, 0, 1, 2., .1, .2, endpoint]
+    q = scout_summary([a]*8, [b]*7 + [adverse])
+    assert q["economic"] and q["cash"] == 19/8
+    assert q["cash_better"] == 7 and q["cash_worse"] == 1 and q["cash_worst"] == -2
+    assert q["next_adverse"] == q["boss_adverse"] == 1
+    assert abs(q["next_worst"] + .1) < 1e-8 and abs(q["boss_worst"] + .1) < 1e-8
+    assert scout_keep([0, 1], {0: [a]*8, 1: [b]*7 + [adverse]}, 2) == [0, 1]
 
 
 def test_cash_requires_complete_exact_same_endpoint_both_survive():

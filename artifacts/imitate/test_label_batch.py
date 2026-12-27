@@ -235,8 +235,8 @@ def test_race_finds_the_best_move_and_skips_dead_ones():
         return {t: [0, 1, 0, 0] if t[0] == 1 else [int(rng.random() < strength[t[1]]), 5, 10, 0] for t in tasks}
 
     left, seen, dull = lb.race({0: list(strength), 1: ["a", "b"]}, (8, 16, 32), play)
-    assert left[0][0] == "best" and len(left[0]) == 2 and dull == {1}
-    assert len(seen[0, "best"]) == 56 and len(seen[1, "a"]) == 8
+    assert left[0] == ["own", "best"] and dull == {1}
+    assert len(seen[0, "own"]) == len(seen[0, "best"]) == 56 and len(seen[1, "a"]) == 8
 
 
 def test_labeller_rejects_incompatible_actor(setup):

@@ -25,12 +25,23 @@ from label_batch import (
     mechanic_move,
     numpy_moves,
     packet_prints,
+    race_nomination,
     saved,
 )
 from own_terminal_teacher import SuccessorNative
 from proposal_contract import PROPOSAL_SCHEMA
 from selfplay_own import atomic, qualified_receipt
-from short_contract import CONFIRMATION, SOURCE_SCHEMA, check_header, check_source, estimate, held, strata, world_seed
+from short_contract import (
+    CONFIRMATION,
+    SCOUT_SCHEMA,
+    SOURCE_SCHEMA,
+    check_header,
+    check_source,
+    estimate,
+    held,
+    strata,
+    world_seed,
+)
 from short_contract import VERSION as SHORT_VERSION
 from successor_mechanic_candidates import family
 
@@ -115,6 +126,18 @@ def mechanic_coverage(rows, apart):
                 families_not_catalogued_in_observed_cells={"|".join(k): sorted(expected - v) for k, v in seen_families.items()})
 
 
+def verify_nomination(row, short, expected):
+    """Recompute diagnostic nomination, with the incumbent in every race world."""
+    q = row["root"]
+    own = q["action"], tuple(q["picks"])
+    rival = row["screened_rival"][0], tuple(row["screened_rival"][1])
+    bank = {(arm[0], tuple(arm[1])): outcomes for arm, outcomes in row["race"]}
+    if (len(bank) != len(row["race"]) or own == rival or own not in bank or rival not in bank
+            or len(bank[own]) != expected or len(bank[rival]) != expected
+            or row["race_nomination"] != race_nomination(bank[own], bank[rival], short)):
+        raise ValueError("paired race nomination receipt differs")
+
+
 def load(paths, objective, receipt, model_sha):
     from puzzle_bank import qualified_sources
     from seed_ledger import load as ledger_load
@@ -126,7 +149,7 @@ def load(paths, objective, receipt, model_sha):
         with path.open() as f:
             head = json.loads(next(f))
         check_header(head, dict(native=receipt["native"], actor_receipt=receipt, model=model_sha, stake=8,
-                                proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1", confirmation_schema=CONFIRMATION,
+                                proposal_schema=PROPOSAL_SCHEMA, mechanic_schema=MECHANIC_SCHEMA, scout_schema=SCOUT_SCHEMA, source_schema=SOURCE_SCHEMA, source_qualification="current-native-actor-replay-v1", confirmation_schema=CONFIRMATION,
                                 candidate_model=model_sha, continuation_model=model_sha))
         short = bool(head["short"])
         if head.get("horizon") or short != (objective != "terminal"):
@@ -164,6 +187,7 @@ def load(paths, objective, receipt, model_sha):
             r["short"] = short
             r["status"] = "skipped"
             if "result" in r:
+                verify_nomination(r, short, sum(head["rounds"]))
                 a, b = r["outcomes"]["own"], r["outcomes"]["rival"]
                 if r["confirmation"] != dict(first=first, **strata(a, b, expected)):
                     raise ValueError("paired confirmation receipt differs")

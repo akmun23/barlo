@@ -11,6 +11,7 @@ from math import comb, isfinite, log
 VERSION = "public-milestone-v3"
 CONFIRMATION = "complete-exact-bank-v2"
 SOURCE_SCHEMA = "reserved-puzzle-source-v1"
+SCOUT_SCHEMA = "paired-economic-scout-v1"
 CAPACITY_EPS = log(1.05)
 
 
@@ -112,6 +113,84 @@ def rank(outcomes, short):
         return sum(o[0] + .02 * o[2] for o in rows) / len(rows)
     cap = [o[6] for o in rows if o[4] and o[6] is not None]
     return (sum(o[4] for o in rows) / len(rows), sum(cap) / len(cap) if cap else -float("inf"))
+
+
+def scout_summary(own, rival):
+    """Paired screening only. No nomination is a confirmed training target.
+
+    Compare identical world positions; never let missing or approximate worlds
+    provide an economic certificate. Partial exact/approximate survival is a
+    diagnostic fallback only, ranked after complete exact pairs.
+    """
+    if len(own) != len(rival) or not own:
+        raise ValueError("screening requires matched nonempty world banks")
+    n = len(own)
+    quality = strata(own, rival, n)
+    available = [(a, b) for a, b in zip(own, rival, strict=True) if a is not None and b is not None]
+    exact = [(a, b) for a, b in available if not a[3] and not b[3]]
+    paired = exact or available
+    survival = [b[4] - a[4] for a, b in paired]
+    complete = quality["exact"] == n
+    next_delta, boss_delta = [], []
+    if complete and all(a[4] and b[4] and a[8] is not None and a[8] == b[8]
+                        and all(x is not None and isfinite(x) for x in (a[6], a[7], b[6], b[7]))
+                        for a, b in exact):
+        next_delta = [b[6] - a[6] for a, b in exact]
+        boss_delta = [b[7] - a[7] for a, b in exact]
+    cash = cash_differences(own, rival, n)
+    cash_mean = sum(cash) / n if cash else None
+    next_mean = sum(next_delta) / n if next_delta else None
+    boss_mean = sum(boss_delta) / n if boss_delta else None
+    # A majority saves at least one settled dollar and aggregate cash improves.
+    # Both mean capacity changes must stay within the existing 5% log-resolution
+    # band; a few adverse worlds are not a reason to discard a stochastic scout.
+    # Report every downside separately. Inventory equivalence is NOT implied,
+    # and even a large downside is not a negative training label.
+    cash_candidate = bool(cash and cash_mean > 0 and sum(d >= 1 for d in cash) > n // 2)
+    economic = bool(cash_candidate and next_delta and boss_delta
+                    and next_mean >= -CAPACITY_EPS and boss_mean >= -CAPACITY_EPS)
+    return dict(complete=complete, exact=quality["exact"], paired=len(available),
+                survival=sum(survival) / len(survival) if survival else None,
+                survival_losses=sum(d < 0 for d in survival),
+                next_capacity=next_mean, boss_capacity=boss_mean,
+                next_worst=min(next_delta) if next_delta else None,
+                boss_worst=min(boss_delta) if boss_delta else None,
+                next_adverse=sum(d < -CAPACITY_EPS for d in next_delta),
+                boss_adverse=sum(d < -CAPACITY_EPS for d in boss_delta),
+                cash=cash_mean, cash_better=sum(d >= 1 for d in cash),
+                cash_worse=sum(d < 0 for d in cash), cash_worst=min(cash) if cash else None,
+                cash_candidate=cash_candidate, economic=economic)
+
+
+def scout_keep(arms, seen, keep):
+    """Retain incumbent and reserve one of the existing slots for economics.
+
+    No extra worlds or confirmation rivals. Ordinary survival keeps priority;
+    at an all-safe comparable endpoint an economic scout can win nomination
+    despite a small preview difference. Preference is provisional, not a label.
+    """
+    own = arms[0]
+    if len(arms) <= 1:
+        return [own]
+    evidence = {arm: scout_summary(seen[own], seen[arm]) for arm in arms[1:]}
+
+    def rank_scout(arm):
+        q = evidence[arm]
+        metric = lambda k: q[k] if q[k] is not None else -float("inf")  # noqa: E731
+        return (q["complete"], q["exact"], q["paired"], metric("survival"), -q["survival_losses"],
+                metric("next_capacity"), metric("boss_capacity"))
+
+    ranked = sorted(arms[1:], key=rank_scout, reverse=True)
+    economics = [arm for arm in ranked if evidence[arm]["economic"]]
+    economic = max(economics, key=lambda arm: (evidence[arm]["cash"], rank_scout(arm))) if economics else None
+    if keep == 2:
+        leader = ranked[0]
+        # Positive complete matched survival beats an economical tie. Otherwise
+        # cash is a protected nomination only when its proof-of-scout gates hold.
+        rival = economic if economic is not None and (evidence[leader]["survival"] or 0) <= 0 else leader
+        return [own, rival]
+    ordered = [own, ranked[0], *([economic] if economic is not None else []), *ranked]
+    return list(dict.fromkeys(ordered))[:keep]
 
 
 def held(seed, every):
