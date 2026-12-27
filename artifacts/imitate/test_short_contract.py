@@ -1,3 +1,6 @@
+import json
+
+import numpy as np
 from short_contract import (
     VERSION,
     cash_differences,
@@ -180,3 +183,11 @@ def test_cash_requires_complete_exact_same_endpoint_both_survive():
         pass
     else:
         raise AssertionError("old short labels accepted")
+
+
+def test_native_numpy_cash_scout_roundtrips_json():
+    a = [0, 3, 1, 0, np.int32(1), np.float64(3), np.float32(.2), np.float32(.3), [3, 3, 2, 13, 7.5, 8.0, 9]]
+    b = [*a[:5], np.float64(6), *a[6:]]
+    summary = scout_summary([a] * 8, [b] * 8)
+    assert summary["economic"] and summary["cash_better"] == 8
+    assert json.loads(json.dumps(summary)) == summary

@@ -60,7 +60,7 @@ def cash_differences(x, y, expected):
                and a[5] is not None and b[5] is not None and isfinite(a[5]) and isfinite(b[5])
                for a, b in zip(x, y, strict=True)):
         return []
-    return [b[5] - a[5] for a, b in zip(x, y, strict=True)]
+    return [float(b[5]) - float(a[5]) for a, b in zip(x, y, strict=True)]
 
 
 def strata(x, y, expected):
@@ -129,14 +129,14 @@ def scout_summary(own, rival):
     available = [(a, b) for a, b in zip(own, rival, strict=True) if a is not None and b is not None]
     exact = [(a, b) for a, b in available if not a[3] and not b[3]]
     paired = exact or available
-    survival = [b[4] - a[4] for a, b in paired]
+    survival = [int(b[4]) - int(a[4]) for a, b in paired]
     complete = quality["exact"] == n
     next_delta, boss_delta = [], []
     if complete and all(a[4] and b[4] and a[8] is not None and a[8] == b[8]
                         and all(x is not None and isfinite(x) for x in (a[6], a[7], b[6], b[7]))
                         for a, b in exact):
-        next_delta = [b[6] - a[6] for a, b in exact]
-        boss_delta = [b[7] - a[7] for a, b in exact]
+        next_delta = [float(b[6]) - float(a[6]) for a, b in exact]
+        boss_delta = [float(b[7]) - float(a[7]) for a, b in exact]
     cash = cash_differences(own, rival, n)
     cash_mean = sum(cash) / n if cash else None
     next_mean = sum(next_delta) / n if next_delta else None
