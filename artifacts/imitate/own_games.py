@@ -22,8 +22,24 @@ from own_terminal_teacher import SuccessorNative
 
 
 
+def vote(voters, inputs, packet):
+    """(actions, picks): where the models disagree, the proposed move that all of them together find likeliest."""
+    action, picks = map(np.array, zip(*(numpy_moves(exact._actor_from_valid_packet(m, "cpu", *inputs, packet, encoder_type=e)) for m, e in voters), strict=True))
+    split = np.flatnonzero((action != action[0]).any(0) | (picks != picks[0]).any((0, 2)))
+    if len(split):
+        some, pack = [np.asarray(a)[split] for a in inputs], exact.Packet(*(a[split] for a in packet.arrays()))
+        score = np.zeros((len(voters), len(split)))
+        for c in range(len(voters)):
+            forced = torch.from_numpy(action[c, split]).long(), torch.from_numpy(picks[c, split]).long()
+            for m, e in voters:
+                score[c] += exact._actor_from_valid_packet(m, "cpu", *some, pack, encoder_type=e, forced=forced)[2].numpy()
+        best = score.argmax(0)
+        action[0, split], picks[0, split] = action[best, split], picks[best, split]
+    return np.ascontiguousarray(action[0]), np.ascontiguousarray(picks[0])
+
+
 @torch.no_grad()
-def play(native, model, first, games, explore, heat, encoder, rng):
+def play(native, model, first, games, explore, heat, encoder, rng, voters=()):
     """Yields (index, won, ante, moves (n, 25), which of them were drawn); one at a time, in the order they end."""
     n, todo = native.n, iter(range(games))
     live, index, record = np.zeros(n, np.uint8), np.zeros(n, int), [None] * n
@@ -42,7 +58,10 @@ def play(native, model, first, games, explore, heat, encoder, rng):
         except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
             live[[row[0] for row in e.details]] = 0
             continue
-        action, picks = numpy_moves(exact._actor_from_valid_packet(model, "cpu", *inputs, packet, encoder_type=encoder))
+        if voters:
+            action, picks = vote([(model, encoder), *voters], inputs, packet)
+        else:
+            action, picks = numpy_moves(exact._actor_from_valid_packet(model, "cpu", *inputs, packet, encoder_type=encoder))
         drawn = rng.random(len(on)) < explore
         if drawn.any():
             k = np.flatnonzero(drawn)
@@ -67,6 +86,7 @@ def play(native, model, first, games, explore, heat, encoder, rng):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model", type=Path, default=Path("artifacts/imitate/own_successor.pt"))
+    p.add_argument("--voters", type=Path, nargs="*", default=[], help="other models that have a say in every move")
     p.add_argument("--first", type=int, required=True, help="seed of the first game")
     p.add_argument("--games", type=int, required=True)
     p.add_argument("--explore", type=float, default=0.0)
@@ -78,14 +98,15 @@ def main():
     from cpu_encoder import encoder
 
     receipt = exact.native_receipt_fields(exact.native_binary_sha(antezero_sim))
-    model = exact.load_successor(args.model, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, "cpu")[0].eval()
+    model, *others = (exact.load_successor(path, antezero_sim.balatro_obs_layout()[0], antezero_sim, receipt, "cpu")[0].eval() for path in (args.model, *args.voters))
+    voters = [(m, encoder(m, "bf16")) for m in others]
     torch.manual_seed(args.first)
     t0, rows = time.monotonic(), []
     with closing(SuccessorNative([], args.slots, receipt=receipt, model_path=args.model, threads=1)) as native:
-        for row in play(native, model, args.first, args.games, args.explore, args.heat, encoder(model, "bf16"), np.random.default_rng(args.first)):
+        for row in play(native, model, args.first, args.games, args.explore, args.heat, encoder(model, "bf16"), np.random.default_rng(args.first), voters):
             rows.append(row)
     rows.sort(key=lambda r: r[0])
-    head = dict(model=sha(args.model), native=receipt["native"], stake=8, explore=args.explore, heat=args.heat, first=args.first, games=args.games)
+    head = dict(model=sha(args.model), voters=[sha(v) for v in args.voters], native=receipt["native"], stake=8, explore=args.explore, heat=args.heat, first=args.first, games=args.games)
     tmp = args.out.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, head=json.dumps(head), index=np.array([r[0] for r in rows]), won=np.array([r[1] for r in rows]),
                         ante=np.array([r[2] for r in rows]), n=np.array([len(r[3]) for r in rows]),
