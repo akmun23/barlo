@@ -6,7 +6,6 @@ real-token linear/normalization work. This is not a training/runtime format.
 """
 from __future__ import annotations
 
-
 import torch
 from torch import nn
 from torch.nn import functional as F
