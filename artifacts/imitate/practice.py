@@ -11,6 +11,7 @@ all hidden cards drawn anew. The saved model is the running average of the weigh
 
 import argparse
 import collections
+import gc
 import gzip
 import json
 import os
@@ -240,6 +241,8 @@ def main():
         warm = done < args.warm
         for n, q in model.named_parameters():
             q.requires_grad_(not warm or n.startswith("v."))
+        fast = model.__dict__["_research_encoder"] = None
+        gc.collect()  # the last round's encoder refers to itself, and holds a copy of all weights
         fast = encoder(model, "bf16")
         t.append(time.monotonic())
         played = table.play(model, fast)

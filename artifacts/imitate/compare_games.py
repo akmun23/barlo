@@ -12,7 +12,7 @@ def load(folder):
     for path in sorted(Path(folder).glob("*.npz")):
         z = np.load(path)
         first = int(str(z["head"]).split('"first": ')[1].split(",")[0])
-        out |= {(first + int(i), int(i) % len(DECKS)): (bool(w), int(a)) for i, w, a in zip(z["index"], z["won"], z["ante"], strict=True)}
+        out |= {(first + int(i), (first + int(i)) % len(DECKS)): (bool(w), int(a)) for i, w, a in zip(z["index"], z["won"], z["ante"], strict=True)}
     return out
 
 

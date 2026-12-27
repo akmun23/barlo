@@ -49,7 +49,7 @@ class Games:
                 index, good = z["k"], z["good"]
             else:
                 source, first = "own", json.loads(str(z["head"]))["first"]
-                heads = [(DECKS[i % len(DECKS)], first + int(i)) for i in z["index"]]
+                heads = [(DECKS[(first + int(i)) % len(DECKS)], first + int(i)) for i in z["index"]]
                 index, good = z["index"], np.ones(len(z["index"]), bool)
             self.start += heads
             self.source += [source] * len(heads)
@@ -237,7 +237,7 @@ def main():
     mean, opt = copy.deepcopy(model).requires_grad_(False), torch.optim.AdamW(model.parameters(), lr=args.lr, weight_decay=0.0, fused=dev == "cuda")
     state, step = args.out.with_suffix(".state.pt"), 0
     if state.exists():
-        old = torch.load(state, map_location=dev, weights_only=True)
+        old = torch.load(state, map_location=dev, weights_only=False)  # our own file; it may hold numpy numbers
         model.load_state_dict(old["model"]), mean.load_state_dict(old["mean"]), opt.load_state_dict(old["opt"])
         step = old["step"]
         del old
@@ -252,7 +252,7 @@ def main():
         b = next(source)
         for s in range(0, len(b[-1]) - args.batch + 1, args.batch):
             lr = args.lr * min(1, (step + 1) / 100) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * min(1, step / args.steps))))
-            opt.param_groups[0]["lr"] = lr
+            opt.param_groups[0]["lr"] = float(lr)
             for q in range(s, s + args.batch, args.micro):
                 part = [z[q:q + args.micro] for z in b]
                 la, lc, _, v = likelihood(model, dev, part)

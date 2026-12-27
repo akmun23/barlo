@@ -32,7 +32,7 @@ def play(native, model, first, games, explore, encoder, rng):
     while True:
         fresh, seeds = np.zeros(n, np.uint8), np.zeros(n, np.uint64)
         for lane, g in zip(np.flatnonzero(live == 0), todo, strict=False):
-            native.env.set_deck(int(lane), DECKS[g % len(DECKS)], 8)
+            native.env.set_deck(int(lane), DECKS[(first + g) % len(DECKS)], 8)
             fresh[lane], seeds[lane], index[lane], record[lane] = 1, first + g, g, ([], [])
         if fresh.any():
             native.core.reset_active(seeds, fresh, *native.buf)
