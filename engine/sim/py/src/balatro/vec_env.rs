@@ -390,10 +390,18 @@ impl PyBalatroVecEnv {
 		Ok(lanes.into_iter().map(|i| self.envs[i].game().hypothetical_sort_error()).collect())
 	}
 
-    /// Whether a public-world canonical uniform RNG label was used.
+    /// Whether either approximate order reason occurred since determinization.
     fn hypothetical_rng_order_approximations(&self, lanes: Vec<usize>) -> PyResult<Vec<bool>> {
         if lanes.iter().any(|&i| i >= self.envs.len()) { return Err(PyValueError::new_err("invalid approximate RNG order lane")); }
         Ok(lanes.into_iter().map(|i| self.envs[i].game().hypothetical_rng_order_approximate()).collect())
+    }
+
+    /// Diagnostic-only quality flags (uniform_rng_order, ui_sort_order).
+    fn hypothetical_rng_order_reasons(&self, lanes: Vec<usize>) -> PyResult<Vec<(bool, bool)>> {
+        if lanes.iter().any(|&i| i >= self.envs.len()) {
+            return Err(PyValueError::new_err("invalid approximate RNG order lane"));
+        }
+        Ok(lanes.into_iter().map(|i| self.envs[i].game().hypothetical_rng_order_reasons()).collect())
     }
 
 	/// Whether the lane has native recorded public history rather than a raw dump.

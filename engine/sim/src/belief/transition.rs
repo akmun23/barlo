@@ -1290,6 +1290,7 @@ impl KeyPlan {
 		begin_hypothetical_births(a);
 		a.hypothetical_sort_error = false;
         a.hypothetical_approx_rng_used = false;
+        a.hypothetical_approx_ui_sort_used = false;
 	}
 }
 
@@ -1760,9 +1761,39 @@ mod tests {
         let key=c.creation_order();c.core.id=42_000;assert_eq!(c.creation_order(),key);
         unknown.areas.require_creation_order(crate::game::Area::Deck);
         assert!(!unknown.hypothetical_sort_error() && unknown.hypothetical_rng_order_approximate());
+        assert_eq!(unknown.hypothetical_rng_order_reasons(), (true, false));
+        assert_eq!(unknown.clone().hypothetical_rng_order_reasons(), (true, false));
         unknown.areas.deck.iter_mut().find(|c|c.suit==Suit::Spades && c.rank==Rank::Two).unwrap().hypothetical_rng_order=None;
         unknown.areas.require_creation_order(crate::game::Area::Deck);
         assert!(unknown.hypothetical_sort_error());
+        assert_eq!(unknown.hypothetical_rng_order_reasons(), (true, false));
+    }
+
+    #[test]
+    fn hypothetical_order_quality_separates_uncertified_ui_ties() {
+        use crate::data::Back;
+        let mut g = Game::new_run("QUALITY", Back::Red, crate::Stake::White);
+        assert_eq!(g.hypothetical_rng_order_reasons(), (false, false));
+        let mut a = PlayingCard::new(1, Suit::Spades, Rank::Two);
+        let mut b = PlayingCard::new(2, Suit::Spades, Rank::Two);
+        a.hypothetical_ui_key = Some(0.1);
+        b.hypothetical_ui_key = Some(0.2);
+        a.hypothetical_rng_order = Some((1u64 << 32) | 1);
+        b.hypothetical_rng_order = Some((1u64 << 32) | 2);
+        g.areas.hypothetical_ui_seed = Some(42);
+        g.areas.hand.cards = vec![a, b];
+        g.areas.sort_public_hand();
+        assert_eq!(g.hypothetical_rng_order_reasons(), (false, true));
+        assert!(g.hypothetical_rng_order_approximate());
+        g.areas.require_creation_order(crate::game::Area::Hand);
+        assert_eq!(g.hypothetical_rng_order_reasons(), (true, true));
+        assert!(!g.hypothetical_sort_error());
+        let mut copied = Areas::default();
+        copied.clone_from(&g.areas);
+        assert!(copied.hypothetical_approx_ui_sort_used && copied.hypothetical_approx_rng_used);
+        g.reset_public_target_history();
+        assert_eq!(g.hypothetical_rng_order_reasons(), (false, false));
+        assert!(!g.hypothetical_rng_order_approximate());
     }
 
     #[test]

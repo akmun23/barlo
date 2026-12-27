@@ -527,6 +527,11 @@ impl Game {
         self.g.hypothetical_rng_order_approximate()
     }
 
+    /// (uniform_rng_order, ui_sort_order), sticky since determinization.
+    fn hypothetical_rng_order_reasons(&self) -> (bool, bool) {
+        self.g.hypothetical_rng_order_reasons()
+    }
+
     fn public_hidden_marks_available(&self) -> bool {
         sim::belief::public_hidden_marks_available(&self.g)
     }

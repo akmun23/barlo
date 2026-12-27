@@ -706,7 +706,10 @@ impl BalEnv {
 		info.actor_joker_count = num::id(self.g.areas.jokers.len());
 		info.capacity_overflow = overflow;
 		info.unsupported_public_evidence = unsupported;
-		info.approximate_rng_order = self.g.hypothetical_rng_order_approximate();
+		let (uniform, ui_sort) = self.g.hypothetical_rng_order_reasons();
+		info.approximate_uniform_rng_order = uniform;
+		info.approximate_ui_sort_order = ui_sort;
+		info.approximate_rng_order = uniform || ui_sort;
 		self.legal = if terminal || overflow || unsupported {
 			[0; N_ACTIONS]
 		} else {

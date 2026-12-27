@@ -44,13 +44,15 @@ enum Field {
 }
 
 /// Every key but `deck_metrics`, in the order the dicts hold them.
-const FIELDS: [(&str, Field); 30] = [
+const FIELDS: [(&str, Field); 32] = [
 	("reward", Field::F32(|s| s.reward)),
 	("terminated", Field::Bool(|s| s.terminated)),
 	("truncated", Field::Bool(|s| s.truncated)),
 	("capacity_overflow", Field::Bool(|s| s.capacity_overflow)),
 	("unsupported_public_evidence", Field::Bool(|s| s.unsupported_public_evidence)),
 	("approximate_rng_order", Field::Bool(|s| s.approximate_rng_order)),
+	("approximate_uniform_rng_order", Field::Bool(|s| s.approximate_uniform_rng_order)),
+	("approximate_ui_sort_order", Field::Bool(|s| s.approximate_ui_sort_order)),
 	("actor_hand_count", Field::I32(|s| s.actor_hand_count)),
 	("actor_joker_count", Field::I32(|s| s.actor_joker_count)),
 	("won", Field::Bool(|s| s.won)),

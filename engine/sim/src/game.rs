@@ -297,6 +297,7 @@ impl Game {
 		self.areas.hypothetical_birth_anchor = None;
 		self.areas.hypothetical_sort_error = false;
 		self.areas.hypothetical_approx_rng_used = false;
+		self.areas.hypothetical_approx_ui_sort_used = false;
 		for c in self.areas.playing_cards_mut() {
 			c.hidden_marks = crate::card::HiddenSlotMarks::default();
 			c.hypothetical_ui_key = None;
@@ -368,11 +369,21 @@ impl Game {
 		self.areas.hypothetical_sort_error
 	}
 
-    /// A uniform RNG operation used a stable public-world label whose exact
-    /// hidden creation chronology was not known. This is diagnostic quality,
-    /// not a loss, unsupported nominal sort, or actual seed reproduction.
+    /// A sampled trajectory used a public-world order rather than certified
+    /// hidden creation chronology. Diagnostic, not actual seed replay.
+    /// The historical aggregate remains the OR of both reasons.
     pub fn hypothetical_rng_order_approximate(&self) -> bool {
-        self.areas.hypothetical_approx_rng_used
+        let (uniform, ui_sort) = self.hypothetical_rng_order_reasons();
+        uniform || ui_sort
+    }
+
+    /// Sticky quality flags since determinization: (uniform RNG used a
+    /// stable public label, uncertified nominal UI sorting tie). A uniform
+    /// operation's marginal exchangeability alone does not certify the joint
+    /// trajectory or counterfactual delta. Neither flag clears an unsupported
+    /// public-evidence error. Diagnostic metadata, not actor input.
+    pub fn hypothetical_rng_order_reasons(&self) -> (bool, bool) {
+        (self.areas.hypothetical_approx_rng_used, self.areas.hypothetical_approx_ui_sort_used)
     }
 
 

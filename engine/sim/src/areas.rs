@@ -340,6 +340,7 @@ pub struct Areas {
 	pub(crate) hypothetical_birth_anchor: Option<(u32, f64)>,
 	pub(crate) hypothetical_sort_error: bool,
 	pub(crate) hypothetical_approx_rng_used: bool,
+	pub(crate) hypothetical_approx_ui_sort_used: bool,
 	pub(crate) hidden_transition: Option<Result<std::sync::Arc<crate::belief::transition::Transition>, crate::belief::HiddenWorldError>>,
 }
 
@@ -377,6 +378,7 @@ impl Default for Areas {
 			hypothetical_birth_anchor: None,
 			hypothetical_sort_error: false,
 			hypothetical_approx_rng_used: false,
+			hypothetical_approx_ui_sort_used: false,
 			hidden_transition: None,
 		}
 	}
@@ -440,6 +442,7 @@ impl Areas {
 			hypothetical_birth_anchor,
 			hypothetical_sort_error,
 			hypothetical_approx_rng_used,
+			hypothetical_approx_ui_sort_used,
 			hidden_transition,
 		} = self;
 		deck.clone_from(&source.deck);
@@ -472,6 +475,7 @@ impl Areas {
 		*hypothetical_birth_anchor = source.hypothetical_birth_anchor;
 		*hypothetical_sort_error = source.hypothetical_sort_error;
 		*hypothetical_approx_rng_used = source.hypothetical_approx_rng_used;
+		*hypothetical_approx_ui_sort_used = source.hypothetical_approx_ui_sort_used;
 		hidden_transition.clone_from(&source.hidden_transition);
 	}
 }
@@ -484,7 +488,7 @@ impl Areas {
 		// Every card of a sampled world has a tie key drawn from the orders the
 		// player's evidence allows, so such a sort is a fair sample of what the
 		// player cannot know. It is only not an exact creation chronology.
-		self.hypothetical_approx_rng_used |= self.has_uncertified_tie();
+		self.hypothetical_approx_ui_sort_used |= self.has_uncertified_tie();
 		self.hand.sort();
 	}
 

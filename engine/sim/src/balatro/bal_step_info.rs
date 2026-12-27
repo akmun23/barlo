@@ -20,8 +20,12 @@ pub struct BalStepInfo {
 	pub capacity_overflow: bool,
 	/// Public hypothetical evidence was insufficient; never a win or loss label.
 	pub unsupported_public_evidence: bool,
-	/// Uniform RNG used a public-world canonical label, not exact hidden chronology.
+	/// Historical aggregate: either approximate order reason below is true.
 	pub approximate_rng_order: bool,
+	/// Uniform shuffle/selection used a public-world stable label rather than exact hidden chronology.
+	pub approximate_uniform_rng_order: bool,
+	/// A nominal UI sort used an uncertified birth tie.
+	pub approximate_ui_sort_order: bool,
 	/// Exact public counts (not clamped observation rows).
 	pub actor_hand_count: i32,
 	pub actor_joker_count: i32,

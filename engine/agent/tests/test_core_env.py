@@ -211,9 +211,13 @@ def test_one_env_and_a_batch_give_the_same_keys_with_bool_flags():
     actions = np.full(1, SELECT_BLIND, dtype=np.int32)
     batch = vec.step_all(actions, np.full((1, max(az.balatro_selection_limits())), -1, dtype=np.int32), np.zeros(1, dtype=np.uint64), *batch_arrays)
     assert list(one) == list(batch)
-    flags = ["terminated", "truncated", "capacity_overflow", "unsupported_public_evidence", "approximate_rng_order", "won", "illegal", "dead_end", "reorder_unneeded", "round_start"]
+    flags = ["terminated", "truncated", "capacity_overflow", "unsupported_public_evidence", "approximate_rng_order", "approximate_uniform_rng_order", "approximate_ui_sort_order", "won", "illegal", "dead_end", "reorder_unneeded", "round_start"]
     assert [k for k, v in batch.items() if v.dtype == np.bool_] == flags
     assert all(type(one[k]) is bool for k in flags)
+    assert one["approximate_rng_order"] == (one["approximate_uniform_rng_order"] or one["approximate_ui_sort_order"])
+    assert not one["approximate_rng_order"]  # actual seed, not a determinization
+    assert not batch["approximate_rng_order"].any()
+    assert vec.hypothetical_rng_order_reasons([0]) == [(False, False)]
 
 
 def test_a_refused_set_deck_changes_neither_the_deck_nor_the_stake():
