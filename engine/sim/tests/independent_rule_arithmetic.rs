@@ -146,3 +146,23 @@ fn nonhand_slot_metadata_tracks_vouchers_and_negative_ownership() {
     g.step(Action::SellConsumable(0)).expect("remove negative consumable");
     expect(&g, 6.0, 3.0);
 }
+
+#[test]
+fn manual_discard_highlight_updates_only_blind_check_flag() {
+    for (blind, expected) in [(BlindKind::Plant, false), (BlindKind::Psychic, true), (BlindKind::Eye, true), (BlindKind::Mouth, true), (BlindKind::Arm, true), (BlindKind::Ox, true)] {
+        let mut g = hand(Back::Red, &[]);
+        g.blind.kind = Some(blind);
+        g.blind.triggered = !expected;
+        g.blind.eye_hands.insert(HandType::HighCard);
+        g.blind.only_hand = Some(HandType::Pair);
+        g.round.most_played_hand = HandType::HighCard;
+        g.hands[HandType::HighCard].level = 2.;
+        let (cash, eye, mouth, level) = (g.run.dollars, g.blind.eye_hands, g.blind.only_hand, g.hands[HandType::HighCard].level);
+        g.step(Action::Discard(CardMask::first(1))).expect("manual discard");
+        assert_eq!(g.blind.triggered, expected, "{blind:?}");
+        assert_eq!(g.run.dollars, cash, "discard check never pays Ox");
+        assert_eq!(g.hands[HandType::HighCard].level, level, "discard check never levels down Arm");
+        assert_eq!(g.blind.eye_hands, eye);
+        assert_eq!(g.blind.only_hand, mouth);
+    }
+}

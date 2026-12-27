@@ -231,6 +231,22 @@ pub(crate) fn do_discard(g: &mut Game, sel: &mut [usize], hook: bool) {
 		return;
 	}
 	let sel = &sel[..count];
+	// CardArea:parse_highlighted invokes Blind:debuff_hand(..., check=true)
+	// when the player highlights cards for manual discard in SELECTING_HAND.
+	// All vanilla blind definitions have a debuff table. The check updates the
+	// transient trigger flag but never levels down a hand, takes money, or
+	// records an Eye/Mouth play. Hook's internal HAND_PLAYED selection does
+	// not parse the highlighted hand and must retain the existing flag.
+	if !hook && !g.blind.disabled && g.blind.kind.is_some() {
+		let refs: Vec<&PlayingCard> = sel.iter().map(|&i| &g.areas.hand.cards[i]).collect();
+		if let Some(top) = hand_eval::evaluate(&refs, g.areas.eval_flags()).top {
+			g.blind.triggered = match g.blind.kind {
+				Some(BlindKind::Arm) => g.hands[top.hand].level > 1.,
+				Some(BlindKind::Ox) => top.hand == g.round.most_played_hand,
+				_ => round::debuffs_play(&g.blind, count, top.hand),
+			};
+		}
+	}
 	// update_hand_text({immediate = true, delay = 0}, {handname = ''})
 	g.events.hand_text_immediate(0.0);
 	g.flow.hand_text_cleared = true;
