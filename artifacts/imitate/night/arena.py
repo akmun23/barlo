@@ -191,6 +191,29 @@ todo = iter(
 )
 live, job, empty, moves = np.zeros(n, np.uint8), [None] * n, np.zeros(n, int), np.zeros(n, int)
 tapes = [[] for _ in range(n)] if tape_path else None
+failure_path = out.with_suffix(".failures.jsonl")
+
+
+def failure(lane, reason):
+    row = {
+        "game": job[lane],
+        "seed": BASE + job[lane][0],
+        "deck": L.DECKS[job[lane][1]],
+        "ante": int(buf[0][lane, 10]),
+        "moves": int(moves[lane]),
+        "reason": reason,
+        "native": rec["native"],
+        "model": head["model"],
+    }
+    if AHEAD:
+        try:
+            row["script"] = core.recorded_scripts([int(lane)])[0]
+        except (ValueError, RuntimeError) as e:
+            row["script_error"] = str(e)
+    with failure_path.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
 done, won, swapped, begin = 0, 0, 0, time.time()
 with torch.inference_mode(), out.open("a", buffering=1) as f:
     while True:
@@ -213,6 +236,7 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
             packet = see.rows(live, on)
         except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
             for i in {int(x[0]) for x in e.details}:
+                failure(i, {"exception": type(e).__name__, "details": [str(x) for x in e.details if int(x[0]) == i]})
                 live[i] = 0
                 f.write(
                     json.dumps(
@@ -235,9 +259,14 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
         acts, picks = np.full(n, -1, np.int32), np.full((n, exact.WIDTH), -1, np.int32)
         acts[on], picks[on] = a, p
         info = core.step_active(acts, picks, live, *buf)
-        assert not info["illegal"][on].any()
+        illegal = on[info["illegal"][on].astype(bool)]
+        if len(illegal):
+            for i in illegal:
+                failure(i, {"native_flags": ["illegal"], "action": int(acts[i]), "picks": picks[i].tolist()})
+            raise ValueError("illegal arena action; see failure receipt")
         end = {i: None for i in on if any(info[k][i] for k in L.BAD)}
         for i in end:
+            failure(i, {"native_flags": [k for k in L.BAD if info[k][i]]})
             live[i] = 0
         end.update({i: w for i, (w, _) in exact.successor_terminal_status(info, live)})
         for i, w in end.items():
