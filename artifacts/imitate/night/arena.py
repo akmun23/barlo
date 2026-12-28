@@ -1,0 +1,72 @@
+"""Whole new Gold games with one model, always its likeliest move: who wins, how far it gets, and how many moves did nothing at all.
+environment JUDGE=FILE:MARGIN lets the judge (judge_fit.py) replace a move by a scored hand where it expects more than MARGIN.
+usage: arena.py CHECKPOINT OUT FIRST SEEDS [THREADS]   (SEEDS x 15 decks; the same seeds for every model, so results are compared in pairs)"""
+import json, os, pathlib, sys, time
+import numpy as np, torch
+sys.path.insert(0, str(pathlib.Path(__file__).parent))
+import search_base as L
+lb, exact = L.lb, L.exact; path, out, first, count = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]); n = 384
+BASE = 355_000_080_000; assert 0 <= first and first + count <= 20_000
+rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(path, L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval(); head = dict(model=L.sha(path), native=rec["native"], base=BASE)
+JUDGE = None
+if os.environ.get("USEFUL"): head["useful"] = 1  # no move that lays things in the order they are in
+if os.environ.get("JUDGE") or os.environ.get("USEFUL"): import judge
+if os.environ.get("JUDGE"): JUDGE = judge.Judge(*os.environ["JUDGE"].split(":")); head["judge"] = JUDGE.name
+AHEAD = None
+if os.environ.get("AHEAD"): import whatif; AHEAD = whatif.S.Scout(128, rec); head["ahead"] = 1  # sales and orders are weighed too, by what the table would say after them
+
+OTHERS = [exact.load_successor(pathlib.Path(x), L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval() for x in os.environ.get("COMMITTEE", "").split(",") if x]
+if OTHERS: head["committee"] = os.environ["COMMITTEE"]
+
+
+def together(b, packet):
+    """Each model names its likeliest move; the one that all together find likeliest is played."""
+    c = packet.device("cuda", b[4]); legal, spec = torch.from_numpy(b[2]).cuda().bool(), torch.from_numpy(b[3]).cuda().long(); x = torch.from_numpy(np.concatenate(b[:2], 1)).cuda(); every = [model, *OTHERS]
+    o = [exact.successor_forward(m, x, b[0], c, encoder_type=lb.HalfPrecision, amp=True) for m in every]; said = [exact.macros(m, q, c, legal, spec, b[4])[:2] for m, q in zip(every, o)]
+    score = torch.stack([sum(exact.macros(m, q, c, legal, spec, b[4], forced=(a.long(), p.long()))[2] for m, q in zip(every, o)) for a, p in said]); k = score.argmax(0); r = torch.arange(len(k), device="cuda")
+    return torch.stack([a for a, _ in said])[k, r].cpu().numpy().astype(np.int32), torch.stack([p for _, p in said])[k, r].cpu().numpy().astype(np.int32), int((k > 0).sum())
+
+
+def act(b, packet, on):
+    """The model's likeliest moves, and where the judge expects more of a scored hand, that hand."""
+    if OTHERS: return together(b, packet)
+    if JUDGE is None and "useful" not in head: return (*lb.numpy_moves(exact._actor_from_valid_packet(model, "cuda", *b, packet, encoder_type=lb.HalfPrecision)), 0)
+    c = packet.device("cuda", b[4]); legal, spec = torch.from_numpy(b[2]).cuda().bool(), torch.from_numpy(b[3]).cuda().long()
+    o = exact.successor_forward(model, torch.from_numpy(np.concatenate(b[:2], 1)).cuda(), b[0], c, encoder_type=lb.HalfPrecision, amp=True); a, p, *_ = exact.macros(model, o, c, legal, spec, b[4]); a, p = a.cpu().numpy().copy(), p.cpu().numpy().astype(np.int32).copy()
+    if "useful" in head:
+        for j, x in judge.useful(model, b, packet, c, o, legal, spec, a, p).items(): a[j], p[j] = x[1], x[2]
+    
+    def what(rows, moves):
+        if not rows: return []
+        rows = [int(j) for j in rows]; k = {j: n for n, j in enumerate(dict.fromkeys(rows))}; scripts = core.recorded_scripts([int(on[j]) for j in k]); roots = [dict(script=x, at=L._count(x), deck=L.DECKS[job[int(on[j])][1]]) for j, x in zip(k, scripts)]; AHEAD.take(roots); return whatif.best_after(AHEAD, roots, [(k[j], m) for j, m in zip(rows, moves)])
+    swap = JUDGE(model, b, packet, c, o, legal, spec, a, p, what if AHEAD else None) if JUDGE else {}
+    for j, x in swap.items(): a[j], p[j] = x[1], x[2]
+    return a, p, len(swap)
+
+
+env = L.BalatroVecEnv(n, threads=int(sys.argv[5]) if len(sys.argv) > 5 else 5, **exact.exact_options({**L.research_options(), "record": bool(AHEAD)})); core = env._core; buf = (env._obs, env._sel, env._masks, env._specs, env._hctx); see = exact.Buffers(core, n)
+if out.exists(): lines = out.read_text().splitlines(); assert json.loads(lines[0]) == head; have = {tuple(json.loads(x)[:2]) for x in lines[1:]}
+else: out.write_text(json.dumps(head) + "\n"); have = set()
+todo = iter([(s, d) for s in range(first, first + count) for d in range(15) if (s, d) not in have])
+live, job, empty, moves = np.zeros(n, np.uint8), [None] * n, np.zeros(n, int), np.zeros(n, int); done, won, swapped, begin = 0, 0, 0, time.time()
+with torch.inference_mode(), out.open("a", buffering=1) as f:
+    while True:
+        fresh, seeds = np.zeros(n, np.uint8), np.zeros(n, np.uint64)
+        for i, t in zip(np.flatnonzero(live == 0), todo): job[i] = t; fresh[i] = 1; seeds[i] = BASE + t[0]; empty[i] = moves[i] = 0; env.set_deck(int(i), L.DECKS[t[1]], 8)
+        if fresh.any(): core.reset_active(seeds, fresh, *buf); live |= fresh
+        if not live.any(): break
+        on = np.flatnonzero(live)
+        try: packet = see.rows(live, on)
+        except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
+            for i in {int(x[0]) for x in e.details}: live[i] = 0; f.write(json.dumps([*job[i], None, int(buf[0][i, 10]), int(moves[i]), int(empty[i])]) + "\n")
+            continue
+        a, p, s = act([x[on] for x in buf], packet, on); swapped += s
+        for j, i in enumerate(on):
+            if a[j] in L.ORDER: q = p[j][p[j] >= 0]; empty[i] += bool((np.diff(q) > 0).all())
+        moves[on] += 1; acts, picks = np.full(n, -1, np.int32), np.full((n, exact.WIDTH), -1, np.int32); acts[on], picks[on] = a, p; info = core.step_active(acts, picks, live, *buf); assert not info["illegal"][on].any()
+        end = {i: None for i in on if any(info[k][i] for k in L.BAD)}
+        for i in end: live[i] = 0
+        end.update({i: w for i, (w, _) in exact.successor_terminal_status(info, live)})
+        for i, w in end.items():
+            f.write(json.dumps([*job[i], None if w is None else int(w), int(buf[0][i, 10]), int(moves[i]), int(empty[i])]) + "\n"); live[i] = 0; done += 1; won += bool(w)
+            if done % 500 == 0: print(done, round(won / done, 3), "replaced a game", round(swapped / done, 2), round(time.time() - begin), "s", flush=True)
