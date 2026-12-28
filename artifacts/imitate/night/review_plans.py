@@ -49,6 +49,7 @@ def recorded_plan(moves, start, limit=24):
 
 class Plans(S.Scout):
     terminal_pairs = False
+    terminal_progress = False  # optional exact terminal ante, no proxy
 
     def prefixes(self, tasks):
         """Record the full public input before every step in the proposal's reference world.
@@ -228,7 +229,12 @@ class Plans(S.Scout):
                     live[k] = 0
             for k, (won, _) in exact.successor_terminal_status(info, live):
                 win = float(won)
-                res[job[k]] = (win if seen[k] is None else seen[k], win) if self.terminal_pairs else win
+                outcome = (win if seen[k] is None else seen[k], win) if self.terminal_pairs else win
+                if self.terminal_progress:
+                    if not self.terminal_pairs:
+                        raise ValueError("terminal progress requires paired terminal outcomes")
+                    outcome = (*outcome, int(self.buf[0][k, 10]))
+                res[job[k]] = outcome
                 live[k] = 0
             target = 1 if self.terminal_pairs else self.deep
             due = (live.astype(bool) & (blinds >= target) & (self.buf[0][:, :10].argmax(1) == 3)).astype(np.uint8)
