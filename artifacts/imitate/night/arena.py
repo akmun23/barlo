@@ -129,8 +129,12 @@ if os.environ.get("BARLO_COPY_EFFECT_REVIEW"):
     mode = os.environ["BARLO_COPY_EFFECT_REVIEW"]
     if mode not in ("1", "wide"):
         raise ValueError("unsupported copy effect review mode")
-    COPY_EFFECT = CopyEffectReview(rec, lo, hi, wide=(mode == "wide"))
+    COPY_EFFECT = CopyEffectReview(
+        rec, lo, hi, wide=(mode == "wide"), trace=out.with_suffix(".copy.jsonl") if tape_path else None
+    )
     head["copy_effect_review"] = COPY_EFFECT.provenance
+    if tape_path:
+        head["copy_effect_trace"] = "public-effect-v1-unqualified-until-replay"
 
 OTHERS = [
     exact.load_successor(pathlib.Path(x), L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval()
@@ -204,7 +208,19 @@ def act(b, packet, on):
         if ORDERED:
             s += ORDERED.apply(b, packet, a, p, on, core, buf, [L.DECKS[job[int(i)][1]] for i in on])
         if COPY_EFFECT:
-            s += COPY_EFFECT.apply(b, packet, a, p, on, core, buf, [L.DECKS[job[int(i)][1]] for i in on])
+            s += COPY_EFFECT.apply(
+                b,
+                packet,
+                a,
+                p,
+                on,
+                core,
+                buf,
+                [L.DECKS[job[int(i)][1]] for i in on],
+                source_steps=moves[on],
+                source_seeds=[BASE + job[int(i)][0] for i in on],
+                source_actor=head["model"],
+            )
         return a, p, s
     if OTHERS:
         return together(b, packet)

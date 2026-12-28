@@ -7,6 +7,7 @@ and lifecycle effects are measured in matched public hypothetical worlds.
 
 import collections
 import hashlib
+import json
 import time
 
 import numpy as np
@@ -32,7 +33,7 @@ METRICS = (
 )
 
 
-def immediate(lab, plans, worlds, *, allow_approximate=False):
+def immediate(lab, plans, worlds, *, allow_approximate=False, capture=None):
     """The same actual next action, optionally preceded by reorder, in public paired worlds."""
     tasks = [(0, p, w) for p in plans for w in worlds]
     expected = lab.prefixes(tasks)
@@ -86,6 +87,8 @@ def immediate(lab, plans, worlds, *, allow_approximate=False):
                     float(o[29]),
                     int(info["approximate_rng_order"][k]),
                 ]
+                if capture is not None:
+                    capture(jobs[k], info, k, o)
                 live[k] = 0
     return lab.complete_plans(res)
 
@@ -110,7 +113,7 @@ def best_immediate(plans, values):
 class CopyEffectReview:
     """Optional copy-target correction, qualified only by actual game evaluation."""
 
-    def __init__(self, receipt, lo, hi, *, wide=False):
+    def __init__(self, receipt, lo, hi, *, wide=False, trace=None):
         saved = seed_ledger.load()["runs"].get(str(lo))
         if (
             hi - lo < 10
@@ -121,6 +124,8 @@ class CopyEffectReview:
             raise ValueError("a dedicated copy-effect preview bank is required")
         self.lo, self.hi = lo, hi
         self.wide = wide
+        self.trace = trace
+        self.native = receipt["native"]
         self.lab = Q.Plans(96, receipt, 2)
         self.counts = collections.Counter()
         self.preview_seconds = 0.0
@@ -131,7 +136,7 @@ class CopyEffectReview:
             "scope": "public-world estimate, not terminal proof",
         }
 
-    def apply(self, b, packet, a, p, on, core, buf, decks):
+    def apply(self, b, packet, a, p, on, core, buf, decks, *, source_steps=None, source_seeds=None, source_actor=None):
         swaps = 0
         for j in range(len(a)):
             name = EXACT.CANONICAL_ACTIONS[int(a[j])]
@@ -183,6 +188,42 @@ class CopyEffectReview:
                 got = immediate(self.lab, plans, worlds, allow_approximate=True)
                 values = [[got[0, m, w] for w in worlds] for m in plans]
                 best = best_immediate(plans, values)
+                if self.trace is not None:
+                    adverse = []
+                    if all(v is not None for v in values[0]):
+                        old = np.asarray(values[0])[:, :-1]
+                        for plan, v in zip(plans[1:], values[1:], strict=True):
+                            if any(x is None for x in v):
+                                continue
+                            diff = np.asarray(v)[:, :-1] - old
+                            if (diff <= 1e-6).all() and (diff < -1e-6).any():
+                                adverse.append((plan, diff))
+                    if best is not None or adverse:
+                        if source_steps is None or source_seeds is None or not source_actor:
+                            raise ValueError("a training trace requires exact source identity")
+                        row = {
+                            "root": root,
+                            "seed": int(source_seeds[j]),
+                            "source_step": int(source_steps[j]),
+                            "source_actor": source_actor,
+                            "source_native": self.native,
+                            "scope": "public_next_action_factual_effect_estimate_not_terminal",
+                            "current": current,
+                            "worlds": [first + w for w in worlds],
+                            "metrics": METRICS,
+                            "effects": [{"plan": m, "outcomes": v} for m, v in zip(plans, values, strict=True)],
+                            "executed": current[0] if best is None else best[0][0],
+                            "status": "unqualified_pending_source_replay",
+                        }
+                        if best is not None:
+                            row["better"] = {"plan": best[0], "delta": best[1].tolist()}
+                        if adverse:
+                            bad, diff = min(
+                                adverse, key=lambda x: (x[1][:, 0].sum(), x[1][:, 1].sum(), -(x[1] < -1e-6).sum())
+                            )
+                            row["worse"] = {"plan": bad, "delta": diff.tolist()}
+                        with self.trace.open("a") as f:
+                            f.write(json.dumps(row, allow_nan=False) + "\n")
                 if best is not None:
                     order = best[0][0]
                     a[j] = order[0]

@@ -492,3 +492,36 @@ def test_copy_effect_review_considers_actual_resource_tradeoff():
     result = best_immediate(plans, [[old] * 4, [old] * 4, [more] * 4, [less] * 4])
     assert result[0] == "extra_hands"
     assert best_immediate(plans[:2], [[old] * 4, [old] * 4]) is None
+
+
+def test_public_order_effect_catalog_and_packet():
+    from joker_order_effects import candidate_packet, orders_for, snapshot
+
+    obs, _, _, _ = fixture(j=6)
+    js = group(obs, "jokers")
+    js[:6, 1] = center("j_joker")
+    js[1, 1] = center("j_blueprint")
+    js[3, 1] = center("j_brainstorm")
+    orders, exact = orders_for(obs)
+    assert exact and len(orders) == 720 and len(set(orders)) == 720
+    assert orders[0] == tuple(range(6))
+    assert all(sorted(v) == list(range(6)) for v in orders)
+    js[6, :2] = [1, center("j_joker")]
+    larger, exact = orders_for(obs)
+    assert not exact and 1 < len(larger) < 5040
+    assert all(sorted(v) == list(range(7)) for v in larger)
+    js[1, 7] = 1
+    assert orders_for(obs) == ((), False)
+    js[1, 7] = 0
+    before = snapshot(obs)
+    old = {"raw_score": 100, "money_earned": 0, "after": before}
+    new = {"raw_score": 400, "money_earned": 2, "after": before}
+    values = [[0, 0.1, 1, 2, 1, 0, 12, 0, 52, 0]]
+    base = {"order": larger[0], "known": True, "outcomes": values, "details": [old]}
+    other = {**base, "order": larger[1], "details": [new]}
+    packet = candidate_packet({"orders": [base, other], "before": before}, 1)
+    assert packet["numeric"].shape == (42,)
+    assert packet["numeric"][38] > 0 and packet["numeric"][41] == 2
+    assert packet["joker_order"].shape == (20, 39)
+    assert packet["after_jokers"].shape == (1, 20, 39)
+    assert candidate_packet({"orders": [base, {**other, "known": False}], "before": before}, 1) is None
