@@ -5,16 +5,23 @@ blind is beaten and its shop is reached (or the game ends), and the model's own 
 picked in some worlds and must hold in other, fresh worlds. The real hidden cards of the game are never used. Every search is written
 down with its outcomes: these are the candidates for shop puzzles, and the games themselves show whether such choices win more.
 usage: lookahead.py OUT FIRST_GAME LAST_GAME STEP [cpu|cuda] [together]"""
-import json, zlib, pathlib, sys, time
-import numpy as np, torch
+
+import pathlib
+import zlib
+
 import antezero_sim as sim
 import judged
 import label_batch as lb
+import numpy as np
 import successor_actor as exact
-from antezero_agent.env import DECKS, BalatroVecEnv
-from barlo.eval import research_options
-from computed import sha
-from own_terminal_teacher import StartPool, _count
+import torch
+from antezero_agent.env import DECKS as DECKS
+from antezero_agent.env import BalatroVecEnv as BalatroVecEnv
+from computed import sha as sha
+from own_terminal_teacher import StartPool
+from own_terminal_teacher import _count as _count
+
+from barlo.eval import research_options as research_options
 
 SCHEMA = "lookahead-games-v1"
 MODEL = pathlib.Path("artifacts/imitate/night/barlo_judged_v1.pt")  # the one model; the searches use its network
@@ -29,13 +36,16 @@ BAD = ("truncated", "unsupported_public_evidence", "capacity_overflow", "dead_en
 
 
 def network(rec, dev):
-    ck = judged.read(MODEL); assert ck["head"]["network_sha"].startswith(NETWORK_SHA)
+    ck = judged.read(MODEL)
+    assert ck["head"]["network_sha"].startswith(NETWORK_SHA)
     return judged.network_part(ck, sim.balatro_obs_layout()[0], sim, rec, dev)
 
 
 def world(root, w):
     """Worlds 0..99 choose, 100..199 confirm, 200..299 confirm once more, 300.. are for real endings: four separate banks, no world twice."""
-    h = zlib.crc32(f"{root['script'].split()[1]}|{root['deck']}|{root['at']}".encode()); bank = min(w // 100, 3); size = BANK // 4
+    h = zlib.crc32(f"{root['script'].split()[1]}|{root['deck']}|{root['at']}".encode())
+    bank = min(w // 100, 3)
+    size = BANK // 4
     return WORLDS + bank * size + (h + 97 * (w - 100 * bank)) % size
 
 
@@ -50,14 +60,29 @@ class Ahead(lb.Labeller):
 
     def corrected(self, model):
         """The win chance as judged, corrected by who really won 36,257 recorded games (value_fit.py)."""
-        net = torch.load(pathlib.Path(__file__).parent / "value_net.pt", map_location="cpu"); self.net = net["state"], net["mu"], net["sd"]; self.last = []
-        model.v.register_forward_pre_hook(lambda m, x: self.last.append(x[0].detach().float().cpu())); self.jo = next((o, r, c) for m, o, r, c in sim.balatro_obs_layout()[0] if m == "jokers")
+        net = torch.load(pathlib.Path(__file__).parent / "value_net.pt", map_location="cpu")
+        self.net = net["state"], net["mu"], net["sd"]
+        self.last = []
+        model.v.register_forward_pre_hook(lambda m, x: self.last.append(x[0].detach().float().cpu()))
+        self.jo = next((o, r, c) for m, o, r, c in sim.balatro_obs_layout()[0] if m == "jokers")
 
     def worth(self, model, dev, active):
-        self.last.clear(); on, v = super().worth(model, dev, active); S, mu, sd = self.net; h, = self.last; o, n, c = self.jo; b = self.buf[0][on]
-        y = torch.logit(torch.tensor(v).clamp(.003, .997)); more = np.stack([b[:, 10] / 8, b[:, 12] / 50, (b[:, o:o + n * c].reshape(-1, n, c)[:, :, 0] > 0).sum(1) / 5], 1).astype(np.float32)
-        z = torch.nn.functional.linear(torch.cat([(h - mu) / sd, y[:, None], torch.from_numpy(more)], 1), S["n.0.weight"], S["n.0.bias"])
-        return on, torch.sigmoid(torch.nn.functional.linear(torch.nn.functional.gelu(z), S["n.3.weight"], S["n.3.bias"])[:, 0] + y).tolist()
+        self.last.clear()
+        on, v = super().worth(model, dev, active)
+        S, mu, sd = self.net
+        (h,) = self.last
+        o, n, c = self.jo
+        b = self.buf[0][on]
+        y = torch.logit(torch.tensor(v).clamp(0.003, 0.997))
+        more = np.stack(
+            [b[:, 10] / 8, b[:, 12] / 50, (b[:, o : o + n * c].reshape(-1, n, c)[:, :, 0] > 0).sum(1) / 5], 1
+        ).astype(np.float32)
+        z = torch.nn.functional.linear(
+            torch.cat([(h - mu) / sd, y[:, None], torch.from_numpy(more)], 1), S["n.0.weight"], S["n.0.bias"]
+        )
+        return on, torch.sigmoid(
+            torch.nn.functional.linear(torch.nn.functional.gelu(z), S["n.3.weight"], S["n.3.bias"])[:, 0] + y
+        ).tolist()
 
     def take(self, roots):
         """New decisions; what was remembered for the last ones is dropped."""
@@ -71,7 +96,8 @@ class Ahead(lb.Labeller):
         out = {}
         for i, root in enumerate(self.rows):
             if self.ids[i] < 0:
-                out[i] = "cannot be replayed"; continue
+                out[i] = "cannot be replayed"
+                continue
             on, b, packet = self.input_rows(self.reset([(i, 0)], False))
             if not all(self.verify(on, [i])):
                 raise ValueError("replayed decision differs from the game")
@@ -79,9 +105,12 @@ class Ahead(lb.Labeller):
             own = root["action"], tuple(root["picks"])
             root["hctx"], root["zone_counts"] = b[4][0].tolist(), packet.zone_counts[0].tolist()
             try:
-                every = lb.successor_candidate_arms(root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], lb.VMAP, packet, 0)
+                every = lb.successor_candidate_arms(
+                    root, b[0][0], packet.plays[0], packet.values[0], b[2][0], b[3][0], lb.VMAP, packet, 0
+                )
             except lb.CandidateTargetShortage as e:
-                out[i] = str(e); continue
+                out[i] = str(e)
+                continue
             rng = np.random.default_rng(world(root, 0))
             kinds = {}
             for a, p in every:
@@ -114,13 +143,15 @@ class Ahead(lb.Labeller):
             if not live.any():
                 return res
             act, picks = np.full(self.n, -1, np.int32), np.full((self.n, exact.WIDTH), -1, np.int32)
-            going = live.copy(); going[list(fresh)] = 0
+            going = live.copy()
+            going[list(fresh)] = 0
             while going.any():
                 try:
                     on, a, p = self.decide(model, dev, going)
                 except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
                     for lane in {int(x[0]) for x in e.details}:
-                        res[job[lane]] = None; live[lane] = going[lane] = 0
+                        res[job[lane]] = None
+                        live[lane] = going[lane] = 0
                     continue
                 act[on], picks[on] = a, p
                 break
@@ -135,37 +166,52 @@ class Ahead(lb.Labeller):
             blinds[on] += info["blinds"][on]
             for lane in on:
                 if any(info[k][lane] for k in BAD):
-                    res[job[lane]] = None; live[lane] = 0
+                    res[job[lane]] = None
+                    live[lane] = 0
             for lane, (won, _) in exact.successor_terminal_status(info, live):
-                res[job[lane]] = float(won); live[lane] = 0
-            far = blinds >= self.deep if not self.next_ante else np.array([j is not None and self.buf[0][k, 10] > self.rows[j[0]]["ante"] for k, j in enumerate(job)])
+                res[job[lane]] = float(won)
+                live[lane] = 0
+            far = (
+                blinds >= self.deep
+                if not self.next_ante
+                else np.array(
+                    [j is not None and self.buf[0][k, 10] > self.rows[j[0]]["ante"] for k, j in enumerate(job)]
+                )
+            )
             due = (live.astype(bool) & (not self.to_end) & far & (self.buf[0][:, :10].argmax(1) == 3)).astype(np.uint8)
             while due.any():
                 try:
                     for lane, v in zip(*self.worth(model, dev, due), strict=True):
-                        res[job[lane]] = round(float(v), 4); live[lane] = 0
+                        res[job[lane]] = round(float(v), 4)
+                        live[lane] = 0
                     break
                 except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
                     for lane in {int(x[0]) for x in e.details}:
-                        res[job[lane]] = None; live[lane] = due[lane] = 0
+                        res[job[lane]] = None
+                        live[lane] = due[lane] = 0
 
 
 def gain(x, y):
     """Mean and error of y - x over the worlds in which both are known."""
     d = np.array([b - a for a, b in zip(x, y, strict=True) if a is not None and b is not None])
-    return (0.0, 1.0, len(d)) if len(d) < 4 else (float(d.mean()), float(max(d.std(ddof=1) / len(d) ** .5, .002)), len(d))
+    return (
+        (0.0, 1.0, len(d))
+        if len(d) < 4
+        else (float(d.mean()), float(max(d.std(ddof=1) / len(d) ** 0.5, 0.002)), len(d))
+    )
 
 
 def self_best(g):
     """Even the best other move looks clearly worse: the model's own is worth keeping."""
-    return KEEP and g[0] < -.015 and g[0] < -2 * g[1]
+    return KEEP and g[0] < -0.015 and g[0] < -2 * g[1]
 
 
 KEEP = False
 
 
 def search(ahead, model, dev, roots):
-    ahead.take(roots); ahead.deep = 1
+    ahead.take(roots)
+    ahead.deep = 1
     arms = ahead.choices(model, dev)
     left = {i: v for i, v in arms.items() if not isinstance(v, str)}
     seen = {(i, m): [] for i, v in left.items() for m in v}
@@ -182,7 +228,7 @@ def search(ahead, model, dev, roots):
                 keep = sorted(score, key=lambda m: -score[m][0])[:4]
             else:
                 keep = sorted(score, key=lambda m: -score[m][0])[:1]
-                keep = [m for m in keep if score[m][0] > max(.004, .7 * score[m][1]) or self_best(score[m])]
+                keep = [m for m in keep if score[m][0] > max(0.004, 0.7 * score[m][1]) or self_best(score[m])]
             left[i] = [v[0], *keep]
     left = {i: v for i, v in left.items() if len(v) > 1}
     ahead.deep, at = 2, 100
@@ -195,8 +241,14 @@ def search(ahead, model, dev, roots):
             own, rival = left[i]
             x, y = ([done[i, m, at + w] for w in range(CONFIRM)] for m in (own, rival))
             g, e, n = gain(x, y)
-            row.update(rival=rival, confirm=[x, y], gain=round(g, 4), error=round(e, 4), worlds=n, better=bool(n >= CONFIRM - 1 and g >= .01 and g > 2 * e))
-            if KEEP: row.update(keep=bool(n >= CONFIRM - 1 and g <= -.01 and g < -2 * e))
+            row.update(
+                rival=rival,
+                confirm=[x, y],
+                gain=round(g, 4),
+                error=round(e, 4),
+                worlds=n,
+                better=bool(n >= CONFIRM - 1 and g >= 0.01 and g > 2 * e),
+            )
+            if KEEP:
+                row.update(keep=bool(n >= CONFIRM - 1 and g <= -0.01 and g < -2 * e))
     return out
-
-

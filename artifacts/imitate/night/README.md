@@ -1,0 +1,12 @@
+# Local research arena
+
+This opt-in research code is not a registry format or a supported client model. The combined player requires the exact public successor actor contract and native preview runtime associated with its checkpoint. The plain released model loader deliberately refuses this research format.
+
+From the repository root, install the matched research runtime and point `PYTHONPATH` at its simulator, qualification, agent and Barlo source plus `artifacts/imitate`. Restore the authorized combined checkpoint and separate research head/ledger; never substitute a different native binary for a qualified result.
+
+```sh
+python artifacts/imitate/night/arena.py CHECKPOINT OUT FIRST_SEED SEED_COUNT THREADS
+BARLO_ARENA_DEVICE=cpu BARLO_ARENA_SLOTS=64 BARLO_CPU_THREADS=4 python artifacts/imitate/night/arena.py CHECKPOINT OUT FIRST_SEED SEED_COUNT THREADS
+```
+
+The CPU variant records its different precision and batch shape; compare candidates on matched execution settings. `ORDERED_CLEAR_HEAD` and `ORDERED_CLEAR_BANK` enable the learned, public-redraw ordered-play check only for research. With neither set, the combined policy remains unchanged. The optional evaluator uses exact legal candidate orders, confirms the chosen alternative in separate public worlds and intervenes only on a verified last-hand loss-to-clear transition. No model or training data is committed here.

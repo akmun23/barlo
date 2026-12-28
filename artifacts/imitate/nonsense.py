@@ -30,8 +30,16 @@ from barlo.eval import research_options
 
 NAMES = exact.CANONICAL_ACTIONS
 VERB = [n.rstrip("0123456789").rstrip("_") for n in NAMES]
-ZONE = {"buy": "shop_jokers", "buy_use": "shop_jokers", "sell_joker": "jokers", "sell_cons": "consumables", "use": "consumables",
-        "open": "shop_booster", "redeem": "shop_vouchers", "pick": "pack_cards"}
+ZONE = {
+    "buy": "shop_jokers",
+    "buy_use": "shop_jokers",
+    "sell_joker": "jokers",
+    "sell_cons": "consumables",
+    "use": "consumables",
+    "open": "shop_booster",
+    "redeem": "shop_vouchers",
+    "pick": "pack_cards",
+}
 SCHEMA = "proven-nonsense-v4"
 NOTHING_NEW = {"BUY", "SELL_JOKER", "SELL_CONS", "REORDER_JOKERS"}  # after these the player knows no more than before
 
@@ -55,7 +63,7 @@ def scripts(env, tapes):
         info = core.step_active(act, picks, live, *buf)
         for i, s in zip(on, core.recorded_scripts(on.tolist()), strict=True):
             lines = s.splitlines()
-            out[i].append(lines[done[i]:])
+            out[i].append(lines[done[i] :])
             done[i] = len(lines)
             if info["illegal"][i]:
                 raise RuntimeError("a recorded move is not allowed here")
@@ -139,7 +147,9 @@ def resale(a, t, end, card, games, lines, was):
         return None, "it earned money"
     if lost and any(c["key"] == "j_vagabond" for c in here["jokers"]):
         return None, "less money can help a Vagabond"
-    if diff := differing(here, there, ("dollars", "used_jokers")):  # what lies in the shop cannot be offered twice: until it is left
+    if diff := differing(
+        here, there, ("dollars", "used_jokers")
+    ):  # what lies in the shop cannot be offered twice: until it is left
         return None, "it changed " + diff
     left = without(sold, [(k, lines[k]) for k in range(t + 1, end + 1)], (), was, card)
     if left is None:
@@ -190,7 +200,9 @@ def examine(head, lines, moves):
             card = was(t, 0)["jokers" if verbs[t] == "SELL_JOKER" else "consumables"][slot]["sort_id"]
             if card in bought:
                 a, end = bought.pop(card), next((c for c in range(t, n) if verbs[c] == "END_SHOP"), None)
-                lost, reason = resale(a, t, end, card, games, lines, was) if end is not None else (None, "the shop was not left")
+                lost, reason = (
+                    resale(a, t, end, card, games, lines, was) if end is not None else (None, "the shop was not left")
+                )
                 if reason is None:
                     found.append((a, "resale", t, lost))
                 else:
@@ -200,7 +212,9 @@ def examine(head, lines, moves):
                 found.append((t, "identity", t, 0))
                 continue
             u = t + 1
-            while u < n and verbs[u] in NOTHING_NEW and verbs[u] != "REORDER_JOKERS":  # with a third move no two of them are a pair
+            while (
+                u < n and verbs[u] in NOTHING_NEW and verbs[u] != "REORDER_JOKERS"
+            ):  # with a third move no two of them are a pair
                 u += 1
             if u < n and verbs[u] == "REORDER_JOKERS" and ids(u + 1) == ids(t):
                 found.append((t, "undone", u, 0))
@@ -226,8 +240,14 @@ def main():
     env = BalatroVecEnv(16, threads=1, **exact.exact_options({**research_options(), "record": True}))
     try:
         for s in range(0, total, 16):
-            tapes = [dict(seed=head["first"] + int(index[i]), deck=DECKS[(head["first"] + int(index[i])) % len(DECKS)],
-                          moves=moves[off[i]:off[i + 1]]) for i in range(s, min(s + 16, total))]
+            tapes = [
+                dict(
+                    seed=head["first"] + int(index[i]),
+                    deck=DECKS[(head["first"] + int(index[i])) % len(DECKS)],
+                    moves=moves[off[i] : off[i + 1]],
+                )
+                for i in range(s, min(s + 16, total))
+            ]
             for j, (h, lines) in enumerate(zip(*scripts(env, tapes), strict=True)):
                 try:
                     found, why = examine(h, lines, tapes[j]["moves"])
@@ -240,8 +260,18 @@ def main():
     finally:
         env.close()
     counts["moves"] = int(off[total])
-    out = dict(schema=SCHEMA, native=native, source=str(args.source), source_sha=sha(args.source), games=total,
-               counts=counts, failed=failed, rows=rows, complete=True, seconds=round(time.monotonic() - begin, 1))
+    out = dict(
+        schema=SCHEMA,
+        native=native,
+        source=str(args.source),
+        source_sha=sha(args.source),
+        games=total,
+        counts=counts,
+        failed=failed,
+        rows=rows,
+        complete=True,
+        seconds=round(time.monotonic() - begin, 1),
+    )
     part = args.out.with_suffix(".part")
     part.write_text(json.dumps(out, separators=(",", ":")))
     part.replace(args.out)

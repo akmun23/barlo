@@ -6,6 +6,7 @@
 The file has no "model" entry, so load_successor refuses it: loaded as a plain network it would play without the judge and nobody would notice.
 Playing needs the game engine (REQUIRES): before a sale or a new joker order is weighed, the best hand afterwards is looked up in a redrawn world.
 """
+
 import hashlib
 import json
 import pathlib
@@ -30,9 +31,20 @@ def digest(state):
 def join(network, judge, margin):
     ck, ju = (torch.load(p, map_location="cpu", weights_only=True) for p in (network, judge))
     nets = {f"{i}.{k}": v for i, w in enumerate(ju["nets"]) for k, v in w.items()}
-    head = dict(format=FORMAT, requires=REQUIRES, margin=float(margin), judge_state=int(ju["s"]), judge_move=int(ju["f"]), judges=len(ju["nets"]),
-                positions=int(ju["positions"]), network_sha=digest(ck["model"]), judge_sha=digest(nets))
-    return dict(head=head, config=ck["config"], successor_contract=ck["successor_contract"], network=ck["model"], judge=nets)
+    head = dict(
+        format=FORMAT,
+        requires=REQUIRES,
+        margin=float(margin),
+        judge_state=int(ju["s"]),
+        judge_move=int(ju["f"]),
+        judges=len(ju["nets"]),
+        positions=int(ju["positions"]),
+        network_sha=digest(ck["model"]),
+        judge_sha=digest(nets),
+    )
+    return dict(
+        head=head, config=ck["config"], successor_contract=ck["successor_contract"], network=ck["model"], judge=nets
+    )
 
 
 def read(path):
@@ -52,7 +64,10 @@ def is_judged(path):
 
 def judge_part(ck):
     h = ck["head"]
-    nets = [{k.split(".", 1)[1]: v for k, v in ck["judge"].items() if k.split(".", 1)[0] == str(i)} for i in range(h["judges"])]
+    nets = [
+        {k.split(".", 1)[1]: v for k, v in ck["judge"].items() if k.split(".", 1)[0] == str(i)}
+        for i in range(h["judges"])
+    ]
     return dict(nets=nets, s=h["judge_state"], f=h["judge_move"], positions=h["positions"])
 
 
@@ -92,7 +107,14 @@ class Judged(torch.nn.Module):
         c = packet.device(self.device, b[4])
         legal, spec = torch.from_numpy(b[2]).to(self.device).bool(), torch.from_numpy(b[3]).to(self.device).long()
         x = torch.from_numpy(np.concatenate(b[:2], 1)).to(self.device)
-        o = exact.successor_forward(self.network, x, b[0], c, encoder_type=HalfPrecision, amp=True)
+        o = exact.successor_forward(
+            self.network,
+            x,
+            b[0],
+            c,
+            encoder_type=HalfPrecision if self.device == "cuda" else None,
+            amp=self.device == "cuda",
+        )
         a, p, *_ = exact.macros(self.network, o, c, legal, spec, b[4])
         a, p = a.cpu().numpy().copy(), p.cpu().numpy().astype(np.int32).copy()
         for j, m in self.useful(self.network, b, packet, c, o, legal, spec, a, p).items():
@@ -110,7 +132,9 @@ def main():
         print(out, json.dumps(read(out)["head"], indent=1))
     elif sys.argv[1] == "split":
         ck = read(sys.argv[2])
-        torch.save(dict(model=ck["network"], config=ck["config"], successor_contract=ck["successor_contract"]), sys.argv[3])
+        torch.save(
+            dict(model=ck["network"], config=ck["config"], successor_contract=ck["successor_contract"]), sys.argv[3]
+        )
         torch.save(judge_part(ck), sys.argv[4])
 
 
