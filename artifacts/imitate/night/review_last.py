@@ -25,6 +25,8 @@ def positions(model, dev, enc, f):
     z = np.load(f)
     z = {k: z[k] for k in z.files}
     head = json.loads(str(z["head"]))
+    off = np.r_[0, np.cumsum(z["n"])]
+    source_sha = L.sha(f)
     rng = np.random.default_rng([int(pathlib.Path(f).stem), 15])
     torch.manual_seed(1)
     roots = []
@@ -75,17 +77,23 @@ def positions(model, dev, enc, f):
         where = {int(i): q for q, i in enumerate(on)}
         prints, scripts = core.policy_fingerprints(lanes, *buf), core.recorded_scripts([int(i) for i in lanes])
         for j, i in enumerate(lanes):
-            own = (a[j], tuple(x for x in p[j] if x >= 0))
+            q = where[int(i)]
+            source = z["moves"][off[g[q]] + t[q]]
+            network = (a[j], tuple(x for x in p[j] if x >= 0))
+            own = (
+                (int(source[0]), tuple(int(x) for x in source[1:] if x >= 0)) if head.get("training_tapes") else network
+            )
             m, v = packet.plays[j], packet.values[j]
             table = {int(x): y for x, y in zip(m, v) if x > 0}
             mine = sum(1 << x for x in own[1]) if N[own[0]].startswith("PLAY") else 0
-            if mine in table and table[mine][1] > 0.98:
+            failed_terminal = not z["won"][g[q]] and t[q] + 1 == z["n"][g[q]]
+            if mine in table and table[mine][1] > 0.98 and not failed_terminal:
                 continue
             if own[0] in L.ORDER and list(own[1]) == sorted(own[1]):
                 continue
-            best = sorted((x for x in table if x != mine), key=lambda x: (-table[x][1], -table[x][0]))[:8]
+            best = sorted(table, key=lambda x: (-table[x][1], -table[x][0]))[:8]
             moves = (
-                [(ANY, tuple(y for y in range(24) if x >> y & 1)) for x in best]
+                [network, *((ANY, tuple(y for y in range(exact.WIDTH) if x >> y & 1)) for x in best)]
                 + [(x, ()) for x in SALES if b[2][j, x]]
                 + other.get(j, [])
             )
@@ -102,7 +110,6 @@ def positions(model, dev, enc, f):
             ]
             if not moves:
                 continue
-            q = where[int(i)]
             seed = head["first"] + int(z["index"][g[q]])
             ob = b[0][j]
             roots.append(
@@ -110,6 +117,10 @@ def positions(model, dev, enc, f):
                     deck=L.DECKS[seed % 15],
                     seed=seed,
                     source=pathlib.Path(f).stem,
+                    source_sha=source_sha,
+                    source_step=int(t[q]),
+                    source_actor_sha=head["model"],
+                    source_native=head["native"],
                     why="last",
                     at=L._count(scripts[j]),
                     ante=int(ob[10]),
@@ -124,6 +135,7 @@ def positions(model, dev, enc, f):
                     script=scripts[j],
                     fingerprint=[int(x) for x in prints[j]],
                     game_won=bool(z["won"][g[q]]),
+                    incumbent="recorded_combined" if head.get("training_tapes") else "raw_network",
                     moves=moves,
                 )
             )
@@ -187,6 +199,7 @@ def main():
                     json.dumps(
                         dict(
                             root=r,
+                            evidence_scope="raw_network_continuation_proxy_screen_only",
                             screened=[
                                 [m, [got[i, m, w] for w in range(FIRST + MORE) if (i, m, w) in got]] for m in moves[i]
                             ],

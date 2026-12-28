@@ -28,6 +28,9 @@ for f in sys.argv[2:]:
     for x in open(f):
         if x.endswith("\n") and '"screened"' in x:
             r = json.loads(x)
+            if r.get("evidence_scope") == "raw_network_continuation_proxy_screen_only":
+                stats["withheld_unconfirmed_screen"] += 1
+                continue
             q = r["root"]
             k = (q["seed"], q["deck"], q["at"])
             if k not in seen:
