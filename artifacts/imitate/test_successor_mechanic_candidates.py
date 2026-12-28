@@ -681,3 +681,25 @@ def test_debt_and_interest_after_rent_not_just_nominal_cash():
     assert result["available_credit_after"] == 24
     js[0, 7] = 1
     assert c.candidate_resource_facts(obs, (idx("BUY_0"), ()))["nominal_rent_due"] is None
+
+
+def test_terminal_preference_uses_paired_worlds_and_ante(tmp_path):
+    import json
+
+    from terminal_preference_train import observations
+
+    root = dict(seed=77, source_step=10, source_actor="base", source_native="native", ante=1)
+    # No terminal win, but the rival clears the early ante more often.
+    a, b = [(0.0, 0.0, 1)] * 8, [(0.0, 0.0, 2)] * 4 + [(0.0, 0.0, 1)] * 4
+    row = dict(
+        status="complete", root=root, arms=[[idx("PLAY"), [0]], [idx("PLAY"), [1]]], worlds=list(range(8)), ends=[a, b]
+    )
+    path = tmp_path / "pairs.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    result = observations([path], "base", "native")
+    assert result[0]["candidates"][0]["terminal_delta"] == 0
+    assert result[0]["candidates"][0]["ante_delta"] == 0.5
+    assert result[0]["candidates"][0]["target"] > 0.5
+    row["ends"] = [b, a]
+    path.write_text(json.dumps(row) + "\n")
+    assert observations([path], "base", "native")[0]["candidates"][0]["target"] < 0.5

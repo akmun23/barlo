@@ -144,7 +144,9 @@ class CopyEffectReview:
             "scope": "public-world estimate, not terminal proof",
         }
         if ranker is not None:
-            self.provenance.update(rule="public-order-fact-ranker-v1", ranker_sha=ranker.sha, exhaustive_through=6)
+            self.provenance.update(
+                rule="public-order-fact-ranker-screened-v2", ranker_sha=ranker.sha, exhaustive_through=6
+            )
 
     def apply(self, b, packet, a, p, on, core, buf, decks, *, source_steps=None, source_seeds=None, source_actor=None):
         swaps = 0
@@ -161,7 +163,37 @@ class CopyEffectReview:
             if self.ranker is not None:
                 from joker_order_effects import orders_for
 
-                orders = orders_for(b[0][j])[0][1:]
+                js = group(b[0][j], "jokers")
+                js = js[js[:, 0] > 0]
+                identity = tuple(range(len(js)))
+                keys = tuple(_key(x) for x in js)
+                if any(k is None for k in keys):
+                    continue
+                copies = copy_orders(keys, tuple(bool(x[6]) for x in js))
+                native = (
+                    [
+                        tuple(int(x) for x in q if x >= 0)
+                        for q, f, ok, selector in zip(
+                            packet.order_picks[j],
+                            packet.order_features[j],
+                            packet.order_valid[j],
+                            packet.order_selector[j],
+                            strict=True,
+                        )
+                        if ok and selector == EXACT.JOKER_SELECTOR and np.abs(f).max() > 1e-6
+                    ]
+                    if name.startswith("PLAY")
+                    else []
+                )
+                # Native public proposal is cheaply computed already. Re-evaluate
+                # only material contexts; exhaustive catalogs remain available
+                # offline and for small rows/critical last-hand positions.
+                if copies or native:
+                    full = len(js) <= 4 or (name.startswith("PLAY") and b[0][j, 13] <= 1)
+                    orders = orders_for(b[0][j])[0][1:] if full else tuple(dict.fromkeys((*copies, *native)))
+                    orders = tuple(o for o in orders if o != identity)
+                else:
+                    orders = ()
             elif self.wide:
                 jokers = group(b[0][j], "jokers")
                 jokers = jokers[jokers[:, 0] > 0]
@@ -202,7 +234,7 @@ class CopyEffectReview:
                 if self.ranker is not None:
                     from joker_order_effects import features, table
 
-                    effects = table(self.lab, b[0][j], current[0], worlds, include_state=False)
+                    effects = table(self.lab, b[0][j], current[0], worlds, include_state=False, selected_orders=orders)
                     rows = effects["orders"]
                     choice = self.ranker.choose([features(row, rows[0]) for row in rows]) if rows else 0
                     best = (plans[choice], None) if choice else None

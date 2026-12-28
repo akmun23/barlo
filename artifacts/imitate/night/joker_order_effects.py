@@ -47,7 +47,7 @@ def snapshot(obs):
     }
 
 
-def table(lab, obs, action, worlds, *, allow_approximate=True, include_state=True):
+def table(lab, obs, action, worlds, *, allow_approximate=True, include_state=True, selected_orders=None):
     """Given one legal macro, evaluate each reachable order in shared worlds.
 
     Targeting a Joker slot after a reorder would require remapping that slot;
@@ -63,6 +63,11 @@ def table(lab, obs, action, worlds, *, allow_approximate=True, include_state=Tru
     js = group(obs, "jokers")
     js = js[js[:, 0] > 0]
     identity = tuple(range(len(js)))
+    if selected_orders is not None:
+        orders = tuple(dict.fromkeys((identity, *(tuple(x) for x in selected_orders))))
+        if any(tuple(sorted(o)) != identity for o in orders):
+            raise ValueError("invalid physical order proposal")
+        exhaustive = len(orders) == len(orders_for(obs)[0]) and exhaustive
     keys = tuple(_key(row) for row in js)
     debuffed = tuple(bool(row[6]) for row in js)
     plans = [(action,) if order == identity else ((ORDER, order), action) for order in orders]
