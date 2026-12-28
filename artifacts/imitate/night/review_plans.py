@@ -19,7 +19,7 @@ import review as R
 L, lb, exact, S, N = R.L, R.lb, R.exact, R.S, R.N
 FIRST, MORE, LAST, PLANS = 12, 36, 64, 14
 WORLDS = int(os.environ.get("WORLDS", "0"))
-PLAN_SCHEMA = "public-prefix-v1"
+PLAN_SCHEMA = "public-prefix-v2"
 STAYS = np.array(
     [x.startswith(("BUY_", "SELL_")) and not x.startswith("BUY_USE") or x.startswith("REORDER") for x in N]
 )  # after these the player knows no more than before
@@ -28,6 +28,23 @@ STAYS = np.array(
 def key(plan):
     """Only identical ordered sequences are interchangeable; buys, sales and reorders can change later targets."""
     return tuple((int(a), tuple(p)) for a, p in plan)
+
+
+def recorded_plan(moves, start, limit=24):
+    """The actual ordered public plan, until the first action revealing new information.
+
+    Never substitute a network's later greedy reconstruction for the source
+    decision. An unfinished sequence cannot be used as an incumbent.
+    """
+    plan = []
+    for row in moves[start : start + limit]:
+        action = int(row[0])
+        if not 0 <= action < len(STAYS):
+            raise ValueError("recorded plan action outside actor ABI")
+        plan.append((action, tuple(int(x) for x in row[1:] if x >= 0)))
+        if not STAYS[action]:
+            return tuple(plan)
+    return None
 
 
 class Plans(S.Scout):
@@ -235,11 +252,13 @@ class Plans(S.Scout):
 
 
 @torch.no_grad()
-def positions(f, count):
+def positions(f, count, *, every=False):
     z = np.load(f)
     z = {k: z[k] for k in z.files}
     head = json.loads(str(z["head"]))
     rng = np.random.default_rng([int(pathlib.Path(f).stem), 21])
+    source_sha = L.sha(f)
+    actual = bool(head.get("training_tapes"))
     before, roots = {}, []
     off, M = np.r_[0, np.cumsum(z["n"])], z["moves"]
 
@@ -253,7 +272,7 @@ def positions(f, count):
                 else 3 <= state[q] <= 8 and not STAYS[before[g[q]][1]]
             )  # noqa: E731
 
-        k = [q for q in range(len(on)) if new(q) and rng.random() < (0.12 if WORLDS else 0.3)]
+        k = [q for q in range(len(on)) if new(q) and (every or rng.random() < (0.12 if WORLDS else 0.3))]
         for q in range(len(on)):
             before[g[q]] = int(state[q]), int(M[off[g[q]] + t[q]][0])
         if not k:
@@ -263,8 +282,19 @@ def positions(f, count):
         for q, x, y in zip(k, scripts, prints):
             ob = buf[0][on[q]]
             seed = head["first"] + int(z["index"][g[q]])
+            step = int(t[q])
+            tape = M[off[g[q]] : off[g[q] + 1]]
+            source_plan = recorded_plan(tape, step) if actual else None
+            if actual and source_plan is None:
+                continue
             roots.append(
                 dict(
+                    source_sha=source_sha,
+                    source_step=step,
+                    source_actor=head.get("model"),
+                    source_native=head.get("native"),
+                    incumbent="recorded_combined" if actual else "raw_network",
+                    recorded_plan=source_plan,
                     deck=L.DECKS[seed % 15],
                     seed=seed,
                     source=pathlib.Path(f).stem,
@@ -283,7 +313,7 @@ def positions(f, count):
             )
 
     R.replay(z, head, range(len(z["n"])), visit)
-    return [roots[k] for k in rng.permutation(len(roots))[:count]]
+    return roots if count is None else [roots[k] for k in rng.permutation(len(roots))[:count]]
 
 
 def main():
@@ -323,11 +353,15 @@ def main():
             a.take(part)
             assert min(a.ids) >= 0
             jobs = [(i, h) for i in range(len(part)) for h in [0.01] + [1.0] * 16 + [2.0] * 16]
-            plans = {}
+            plans = {
+                i: {key(root["recorded_plan"]): key(root["recorded_plan"])}
+                for i, root in enumerate(part)
+                if root["recorded_plan"] is not None
+            }
             for (i, h), p in zip(jobs, a.draw(model, dev, jobs)):
                 if p is None:
                     continue
-                if h == 0.01:
+                if h == 0.01 and i not in plans:
                     plans[i] = {key(p): p}
                 elif i in plans and len(plans[i]) <= (8 if WORLDS else PLANS):
                     plans[i].setdefault(key(p), p)
@@ -340,6 +374,7 @@ def main():
                         json.dumps(
                             dict(
                                 plan_schema=PLAN_SCHEMA,
+                                evidence_scope="raw_network_continuation_proxy_screen_only",
                                 root=part[i],
                                 screened=[[p, [got[i, p, w] for w in range(WORLDS)]] for p in v],
                             )
@@ -371,6 +406,7 @@ def main():
                     json.dumps(
                         dict(
                             plan_schema=PLAN_SCHEMA,
+                            evidence_scope="raw_network_continuation_proxy_screen_only",
                             root=part[i],
                             plans=v,
                             two=two[i],

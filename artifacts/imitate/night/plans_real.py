@@ -83,6 +83,7 @@ def main():
                 json.dumps(
                     dict(
                         plan_schema=Q.PLAN_SCHEMA,
+                        evidence_scope="raw_network_continuation_proxy_screen_only",
                         world_count=W,
                         root={k: v for k, v in r.items() if k not in ("script", "fingerprint")},
                         plans=v,
