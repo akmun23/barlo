@@ -525,3 +525,35 @@ def test_public_order_effect_catalog_and_packet():
     assert packet["joker_order"].shape == (20, 39)
     assert packet["after_jokers"].shape == (1, 20, 39)
     assert candidate_packet({"orders": [base, {**other, "known": False}], "before": before}, 1) is None
+
+
+def test_calculated_resource_effects_do_not_assume_strategy():
+    obs, _, _, _ = fixture(j=3)
+    obs[12:15] = [8, 2, 1]
+    obs[20:25] = [7, 3, 2, 5, 25]
+    obs[41] = 1
+    js = group(obs, "jokers")
+    js[0, 1] = center("j_juggler")
+    js[0, 4] = 4
+    js[1, 1] = center("j_green_joker")
+    js[1, 14] = 3
+    js[2, 1] = center("j_ramen")
+    js[2, 15] = 1.5
+    sale = c.candidate_resource_facts(obs, (idx("SELL_JOKER_0"), ()))
+    assert sale["free_joker_slots"] == 0 and sale["direct_free_joker_slots_delta"] == 0
+    assert sale["nominal_hand_size_delta"] == -1
+    js[0, 4] = 0
+    assert c.candidate_resource_facts(obs, (idx("SELL_JOKER_0"), ()))["direct_free_joker_slots_delta"] == 1
+    loss = c.candidate_resource_facts(obs, (idx("DISCARD"), (0, 1, 2)))["direct_discard_losses"]
+    assert loss[0]["mult_delta"] == -1
+    assert loss[1]["xmult_delta"] == pytest.approx(-0.03)
+    js[1, 6] = 1
+    assert len(c.candidate_resource_facts(obs, (idx("DISCARD"), (0,)))["direct_discard_losses"]) == 1
+    packs = group(obs, "boosters")
+    packs[0, [0, 1, 9]] = [1, center("p_standard_normal_1"), 4]
+    packs[1, [0, 1, 9]] = [1, center("p_buffoon_normal_1"), 6]
+    facts = c.candidate_resource_facts(obs, (idx("OPEN_0"), ()))
+    assert facts["pack_size"] == 3 and facts["pack_picks"] == 1
+    assert facts["remaining_affordable_packs"] == [] and facts["immediate_interest_delta"] == -1
+    obs[12] = 10
+    assert c.candidate_resource_facts(obs, (idx("OPEN_0"), ()))["remaining_affordable_packs"] == [1]

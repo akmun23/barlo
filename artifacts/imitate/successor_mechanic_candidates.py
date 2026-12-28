@@ -154,16 +154,17 @@ def round_arms(root, obs, plays, values, mask, spec, vmap, packet=None, packet_r
     return list(dict.fromkeys(a for a in arms if successor_legal_shape(*a, mask, spec, vmap)))
 
 
-
 COPY_JOKERS = frozenset(("j_blueprint", "j_brainstorm"))
 # Passive/incompatible effects are public card rules, not a choice policy.
 # Community reference: https://balatrojokers.com/article/1717770750/
-COPY_INCOMPATIBLE = frozenset("""
+COPY_INCOMPATIBLE = frozenset(
+    """
 j_astronomer j_chaos j_chicot j_cloud_9 j_credit_card j_delayed_grat j_drunkard
 j_egg j_four_fingers j_gift j_golden j_invisible j_juggler j_merry_andy j_midas_mask
 j_mr_bones j_oops j_pareidolia j_rocket j_satellite j_shortcut j_ring_master
 j_sixth_sense j_smeared j_splash j_to_the_moon j_trading j_troubadour j_turtle_bean
-""".split())
+""".split()
+)
 
 
 def copy_targets(keys, debuffed, order=None):
@@ -243,6 +244,7 @@ def copy_orders(keys, debuffed):
             add((*bp, t, *rest, *bs))
             add((t, *rest, *bp, *bs))
     return tuple(out)
+
 
 def _key(row):
     return INV["center"].get(int(row[1])) if row[0] and not row[7] else None
@@ -614,3 +616,81 @@ def candidate_evidence(obs, arm):
         targets=[_features(group(obs, "hand")[i]) for i in picks] if a != s.JOKER_ACTION else [],
         joker_order=[_key(jokers[i]) for i in picks] if a == s.JOKER_ACTION else [],
     )
+
+
+def candidate_resource_facts(obs, arm, *, history=None):
+    """Calculated direct resource effects, not strategic labels.
+
+    Secondary triggers (e.g. selling Invisible Joker), hidden identity and
+    chance outcomes still require native previews. These are optional research
+    candidate inputs, not a change to the published policy observation ABI.
+    """
+    a, picks = arm
+    verb = family(NAMES[a])
+    key, row = public_build_item(obs, a)
+    jokers = group(obs, "jokers")
+    active = jokers[(jokers[:, 0] > 0) & (jokers[:, 6] == 0) & (jokers[:, 7] == 0)]
+    held = int((jokers[:, 0] > 0).sum())
+    facts = {
+        "free_joker_slots": float(obs[21]) - held,
+        "hand_size": float(obs[20]),
+        "hands_left": float(obs[13]),
+        "discards_left": float(obs[14]),
+        "money": float(obs[12]),
+    }
+    if key is not None and key != "unknown" and key.startswith("j_") and verb in ("BUY", "PICK", "SELL_JOKER"):
+        sign = -1 if verb == "SELL_JOKER" else 1
+        negative = row[4] == 4  # native Edition::Negative
+        hand = {"j_juggler": 1.0, "j_merry_andy": -1.0, "j_stuntman": -2.0, "j_troubadour": 2.0}
+        facts.update(
+            joker_count_delta=sign,
+            joker_limit_delta=sign * int(negative),
+            direct_free_joker_slots_delta=sign * int(negative) - sign,
+            eternal=bool(row[11]),
+            # Direct ownership effects; debuffs and secondary triggers are
+            # kept for actual native preview, not assumed active.
+            nominal_hand_size_delta=sign * (float(row[22]) if key == "j_turtle_bean" else hand.get(key, 0.0)),
+            nominal_base_hands_delta=-sign if key == "j_troubadour" else 0,
+            nominal_base_discards_delta=sign * {"j_drunkard": 1, "j_merry_andy": 3}.get(key, 0),
+        )
+    if key in ("c_ouija", "c_ectoplasm") and verb in ("USE_CONS", "BUY_USE", "PICK"):
+        if key == "c_ouija":
+            facts["nominal_hand_size_delta"] = -1.0
+        elif history is not None:
+            # Ectoplasm penalty increments every time. Only trust a validated
+            # public history sidecar, never assume the first use.
+            h = np.asarray(history, np.float32).reshape(1, -1)
+            if h.shape[1] == s.CONTEXT_SIZE and s.context_view(h, "source_availability")[0, 1]:
+                facts["nominal_hand_size_delta"] = -float(s.context_view(h, "run_history")[0, 1])
+    if verb == "DISCARD":
+        losses = []
+        for j in active:
+            k = _key(j)
+            if k == "j_green_joker":
+                losses.append({"key": k, "mult_delta": -min(1.0, max(0.0, float(j[14])))})
+            elif k == "j_ramen":
+                x = float(j[15])
+                after = x - 0.01 * len(picks)
+                losses.append({"key": k, "xmult_delta": max(1.0, after) - x, "destroyed": after <= 1.0})
+        facts["direct_discard_losses"] = losses
+    if key is not None and key.startswith("p_") and verb == "OPEN":
+        _, kind, size, _ = key.split("_", 3)
+        normal = 2 if kind in ("buffoon", "spectral") else 3
+        cost = float(row[9])
+        after = float(obs[12]) - cost
+        rate, cap = float(obs[41]), float(obs[24])
+        interest = lambda cash: rate * min(max(0.0, cash) // 5, cap / 5)  # noqa: E731
+        facts.update(
+            pack_kind=kind,
+            pack_size=normal if size == "normal" else normal + 2,
+            pack_picks=2 if size == "mega" else 1,
+            cost=cost,
+            money_after=after,
+            immediate_interest_delta=interest(after) - interest(float(obs[12])),
+            remaining_affordable_packs=[
+                i
+                for i, other in enumerate(group(obs, "boosters"))
+                if other[0] and i != int(NAMES[a].rsplit("_", 1)[1]) and after - float(other[9]) >= float(obs[31])
+            ],
+        )
+    return facts
