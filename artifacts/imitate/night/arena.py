@@ -18,6 +18,14 @@ AHEAD = None
 if ONE: assert not any(os.environ.get(k) for k in ("JUDGE", "USEFUL", "COMMITTEE", "AHEAD")); head["one"] = ONE.head
 if ONE or os.environ.get("AHEAD"): import whatif; AHEAD = whatif.S.Scout(128, rec); head.update({} if ONE else dict(ahead=1))  # sales and orders are weighed too, by what the table would say after them
 
+ORDERED = None
+if os.environ.get("ORDERED_CLEAR_HEAD"):
+    if ONE is None: raise ValueError("ordered research head requires the combined player")
+    from ordered_candidate_search import RuntimeOrderedClear
+    lo, hi = map(int, os.environ["ORDERED_CLEAR_BANK"].split(":"))
+    ORDERED = RuntimeOrderedClear(os.environ["ORDERED_CLEAR_HEAD"], path, rec, lo, hi)
+    head["ordered_clear"] = ORDERED.provenance
+
 OTHERS = [exact.load_successor(pathlib.Path(x), L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval() for x in os.environ.get("COMMITTEE", "").split(",") if x]
 if OTHERS: head["committee"] = os.environ["COMMITTEE"]
 
@@ -35,7 +43,11 @@ def act(b, packet, on):
     def what(rows, moves):
         if not rows: return []
         rows = [int(j) for j in rows]; k = {j: n for n, j in enumerate(dict.fromkeys(rows))}; scripts = core.recorded_scripts([int(on[j]) for j in k]); roots = [dict(script=x, at=L._count(x), deck=L.DECKS[job[int(on[j])][1]]) for j, x in zip(k, scripts)]; AHEAD.take(roots); return whatif.best_after(AHEAD, roots, [(k[j], m) for j, m in zip(rows, moves)])
-    if ONE: return ONE.act(b, packet, what)
+    if ONE:
+        a, p, s = ONE.act(b, packet, what)
+        if ORDERED:
+            s += ORDERED.apply(b, packet, a, p, on, core, buf, [L.DECKS[job[int(i)][1]] for i in on])
+        return a, p, s
     if OTHERS: return together(b, packet)
     if JUDGE is None and "useful" not in head: return (*lb.numpy_moves(exact._actor_from_valid_packet(model, "cuda", *b, packet, encoder_type=lb.HalfPrecision)), 0)
     c = packet.device("cuda", b[4]); legal, spec = torch.from_numpy(b[2]).cuda().bool(), torch.from_numpy(b[3]).cuda().long()
@@ -73,3 +85,5 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
         for i, w in end.items():
             f.write(json.dumps([*job[i], None if w is None else int(w), int(buf[0][i, 10]), int(moves[i]), int(empty[i])]) + "\n"); live[i] = 0; done += 1; won += bool(w)
             if done % 500 == 0: print(done, round(won / done, 3), "replaced a game", round(swapped / done, 2), round(time.time() - begin), "s", flush=True)
+
+if ORDERED: print("ordered-clear", dict(ORDERED.counts), "preview seconds", round(ORDERED.preview_seconds, 2), flush=True)

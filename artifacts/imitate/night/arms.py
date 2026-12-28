@@ -40,7 +40,7 @@ for s in range(0, len(R), 64):
         except ValueError: return False
     todo = []
     for i, r in enumerate(part):
-        q = r["root"]; same = lambda m: ("P", *sorted(m[1])) if play(m[0]) else ("D", *sorted(m[1])) if N[m[0]] == "DISCARD" else (m[0], *m[1]); own = r["screened"][0][1]; arms = {}  # noqa: E731
+        q = r["root"]; same = lambda m: (m[0], *sorted(m[1])) if N[m[0]] == "DISCARD" else (m[0], *m[1]); own = r["screened"][0][1]; arms = {}  # noqa: E731
         for m, v in r["screened"]:
             g, e, n = L.gain(own[:len(v)], v)
             if n < min(4, len(v)): continue
@@ -53,7 +53,7 @@ for s in range(0, len(R), 64):
         if len(arms) < 2: stats["alone"] += 1; continue
         full = []
         for k, (m, g, e, n) in arms.items():
-            ways = [[x, m[1]] for x in range(len(N)) if play(x) and b[2][i, x] and legal(i, [x, m[1]])] if play(m[0]) else [m] if legal(i, m) else []
+            ways = [m] if legal(i, m) else []
             if ways: full.append(dict(ways=ways, gain=round(g, 4), error=round(e, 4), n=n, own=k == mine))
         if not any(x["own"] for x in full): stats["own move not allowed"] += 1; continue
         t = "better" if r.get("proven") and r.get("better") else "keep" if r.get("proven") else "fine"; kind = f"{t}_{q['kind']}"; stats[kind] += 1; inputs.append([x[i] for x in arrays])
