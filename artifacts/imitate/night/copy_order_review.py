@@ -13,7 +13,7 @@ import numpy as np
 import review_plans as Q
 import seed_ledger
 from judge import copy_repairs
-from successor_mechanic_candidates import group
+from successor_mechanic_candidates import _key, copy_orders, group
 
 EXACT = Q.exact
 ORDER = EXACT.JOKER_ACTION
@@ -110,7 +110,7 @@ def best_immediate(plans, values):
 class CopyEffectReview:
     """Optional copy-target correction, qualified only by actual game evaluation."""
 
-    def __init__(self, receipt, lo, hi):
+    def __init__(self, receipt, lo, hi, *, wide=False):
         saved = seed_ledger.load()["runs"].get(str(lo))
         if (
             hi - lo < 10
@@ -120,11 +120,13 @@ class CopyEffectReview:
         ):
             raise ValueError("a dedicated copy-effect preview bank is required")
         self.lo, self.hi = lo, hi
+        self.wide = wide
         self.lab = Q.Plans(96, receipt, 2)
         self.counts = collections.Counter()
         self.preview_seconds = 0.0
         self.provenance = {
             "rule": "copy-compatibility+public-next-action-dominance-v1",
+            "all_partner_orders": wide,
             "preview_bank": [lo, hi],
             "scope": "public-world estimate, not terminal proof",
         }
@@ -141,7 +143,12 @@ class CopyEffectReview:
             hand = group(b[0][j], "hand")
             if (hand[:, 0].astype(bool) & hand[:, 7].astype(bool)).any():
                 continue
-            orders = copy_repairs(b[0][j])
+            if self.wide:
+                jokers = group(b[0][j], "jokers")
+                jokers = jokers[jokers[:, 0] > 0]
+                orders = copy_orders(tuple(_key(x) for x in jokers), tuple(bool(x[6]) for x in jokers))
+            else:
+                orders = copy_repairs(b[0][j])
             if not orders:
                 continue
             self.counts["checked"] += 1

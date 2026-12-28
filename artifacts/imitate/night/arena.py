@@ -126,7 +126,10 @@ if os.environ.get("BARLO_COPY_EFFECT_REVIEW"):
     from copy_order_review import CopyEffectReview
 
     lo, hi = map(int, os.environ["BARLO_COPY_EFFECT_BANK"].split(":"))
-    COPY_EFFECT = CopyEffectReview(rec, lo, hi)
+    mode = os.environ["BARLO_COPY_EFFECT_REVIEW"]
+    if mode not in ("1", "wide"):
+        raise ValueError("unsupported copy effect review mode")
+    COPY_EFFECT = CopyEffectReview(rec, lo, hi, wide=(mode == "wide"))
     head["copy_effect_review"] = COPY_EFFECT.provenance
 
 OTHERS = [
