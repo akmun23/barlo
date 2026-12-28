@@ -557,3 +557,66 @@ def test_calculated_resource_effects_do_not_assume_strategy():
     assert facts["remaining_affordable_packs"] == [] and facts["immediate_interest_delta"] == -1
     obs[12] = 10
     assert c.candidate_resource_facts(obs, (idx("OPEN_0"), ()))["remaining_affordable_packs"] == [1]
+
+
+def test_standard_draw_delta_requires_complete_public_deck():
+    obs, _, _, _ = fixture()
+    obs[7] = 1
+    obs[20] = 5
+    obs[29] = 10
+    deck = group(obs, "deck")
+    deck[:10, 0] = 1
+    deck[:10, 29] = 1
+    deck[:5, 2] = 14
+    deck[5:10, 2] = 2
+    deck[:5, 25] = 1
+    deck[5:10, 26] = 1
+    card = group(obs, "pack")[0]
+    card[[0, 1, 2, 25, 29]] = [1, center("c_base"), 14, 1, 1]
+    result = c.standard_pick_draw_deltas(obs, card)
+    assert result["rank_at_least_2_3_4_5"][-1][0] > 0
+    assert result["rank_at_least_2_3_4_5"][0][0] < 0
+    assert result["suit_at_least_4_5"][0][0] > 0
+    assert result["suit_at_least_4_5"][1][0] < 0
+    assert c.candidate_resource_facts(obs, (idx("PICK_0"), ()))["standard_draw_deltas"] == result
+    obs[29] = 11
+    assert c.standard_pick_draw_deltas(obs, card) is None
+
+
+def test_vagabond_and_hallucination_preconditions():
+    obs, _, _, _ = fixture(j=3)
+    obs[12] = 7
+    obs[22] = 2
+    obs[36] = 1
+    js = group(obs, "jokers")
+    js[:3, 1] = [center("j_blueprint"), center("j_vagabond"), center("j_hallucination")]
+    packs = group(obs, "boosters")
+    packs[0, [0, 1, 9]] = [1, center("p_arcana_normal_1"), 4]
+    cons = group(obs, "consumables")
+    cons[:2, 0] = 1
+    facts = c.candidate_resource_facts(obs, (idx("OPEN_0"), ()))
+    assert facts["vagabond"]["effects"] == 2
+    assert facts["vagabond"]["cash_deficit"] == 3 and facts["vagabond"]["direct_cash_deficit_after"] == 0
+    assert facts["hallucination"]["trigger_probability_each"] == 0
+    cons[1, 0] = 0
+    obs[12] = 4
+    facts = c.candidate_resource_facts(obs, (idx("PLAY"), (0,)))
+    assert facts["vagabond"]["preplay_eligible_tarots"] == 1
+    facts = c.candidate_resource_facts(obs, (idx("OPEN_0"), ()))
+    assert facts["hallucination"]["trigger_probability_each"] == 0.5
+
+
+def test_next_hand_feature_distinguishes_clear_and_terminal():
+    from joker_order_effects import next_hand_features
+
+    effects = [[1, 1, 1, 5, 0, 0, 12, 0, 52, 0], [0, 0.2, 0, 5, 0, 0, 12, 0, 52, 0], [0, 0.2, 1, 5, 1, 0, 12, 0, 52, 0]]
+    nexts = [
+        {"cleared": True, "terminal": True, "next_hand": None},
+        {"cleared": False, "terminal": True, "next_hand": None},
+        {"cleared": False, "terminal": False, "next_hand": [0.8, 0.5]},
+    ]
+    facts = next_hand_features({"known": True, "effects": effects, "next": nexts})
+    assert facts.shape == (14,)
+    assert facts[10] == pytest.approx(0.5) and facts[11] == 0
+    assert facts[12] == pytest.approx(0.6) and facts[13] == 0
+    assert next_hand_features({"known": False}) is None

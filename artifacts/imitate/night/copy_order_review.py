@@ -33,7 +33,7 @@ METRICS = (
 )
 
 
-def immediate(lab, plans, worlds, *, allow_approximate=False, capture=None):
+def immediate(lab, plans, worlds, *, allow_approximate=False, capture=None, after_batch=None):
     """The same actual next action, optionally preceded by reorder, in public paired worlds."""
     tasks = [(0, p, w) for p in plans for w in worlds]
     expected = lab.prefixes(tasks)
@@ -59,6 +59,7 @@ def immediate(lab, plans, worlds, *, allow_approximate=False, capture=None):
             if not live.any():
                 break
             info = lab.core.step_active(acts, picks, live, *lab.buf)
+            completed = []
             for k in np.flatnonzero(live):
                 steps[k] += 1
                 if (
@@ -89,7 +90,11 @@ def immediate(lab, plans, worlds, *, allow_approximate=False, capture=None):
                 ]
                 if capture is not None:
                     capture(jobs[k], info, k, o)
+                if after_batch is not None:
+                    completed.append(int(k))
                 live[k] = 0
+            if completed:
+                after_batch(jobs, info, completed)
     return lab.complete_plans(res)
 
 

@@ -618,6 +618,54 @@ def candidate_evidence(obs, arm):
     )
 
 
+def standard_pick_draw_deltas(obs, card):
+    """Exact marginal draw probabilities from a *complete public* owned deck.
+
+    Rank probabilities for at least 2/3/4/5 copies and suit probabilities
+    for at least 4/5 matching cards. This is not a prediction of which hand
+    the player chooses or its score. Stone cards have no ranked pips;
+    suit eligibility uses the native public flags (including Wild/Smeared).
+    """
+    deck = group(obs, "deck")
+    deck = deck[deck[:, 0] > 0]
+    n = len(deck)
+    if n != int(obs[29]) or n == 0 or card[7] or (deck[:, 7] > 0).any():
+        return None
+    h = max(0, int(obs[20]))
+    cache = {}
+
+    def prob(total, matches, count):
+        draw = min(h, total)
+        key = (total, matches, count)
+        if key not in cache:
+            denom = comb(total, draw)
+            cache[key] = (
+                sum(
+                    comb(matches, i) * comb(total - matches, draw - i)
+                    for i in range(max(count, draw - total + matches), min(draw, matches) + 1)
+                )
+                / denom
+            )
+        return cache[key]
+
+    def delta(matched, added, thresholds):
+        return [prob(n + 1, matched + added, k) - prob(n, matched, k) for k in thresholds]
+
+    return {
+        "rank_at_least_2_3_4_5": [
+            delta(
+                int(((deck[:, 29] > 0) & (deck[:, 2] == rank)).sum()),
+                int(card[29] > 0 and card[2] == rank),
+                (2, 3, 4, 5),
+            )
+            for rank in range(2, 15)
+        ],
+        "suit_at_least_4_5": [
+            delta(int((deck[:, col] > 0).sum()), int(card[col] > 0), (4, 5)) for col in range(25, 29)
+        ],
+    }
+
+
 def candidate_resource_facts(obs, arm, *, history=None):
     """Calculated direct resource effects, not strategic labels.
 
@@ -638,6 +686,38 @@ def candidate_resource_facts(obs, arm, *, history=None):
         "discards_left": float(obs[14]),
         "money": float(obs[12]),
     }
+    visible = jokers[jokers[:, 0] > 0]
+    names = tuple(_key(j) for j in visible)
+    debuffed = tuple(bool(j[6]) for j in visible)
+    copies = copy_targets(names, debuffed)
+    effects = [k for k, off in zip(names, debuffed, strict=True) if k is not None and not off and k not in COPY_JOKERS]
+    if copies is not None:
+        effects.extend(names[i] for i in copies.values() if i is not None)
+    free_cons = max(0.0, float(obs[22]) - int((group(obs, "consumables")[:, 0] > 0).sum()))
+    cash_after = float(obs[12])
+    if row is not None and key not in (None, "unknown"):
+        if verb in ("BUY", "BUY_USE", "OPEN", "REDEEM"):
+            cash_after -= float(row[9])
+        elif verb in ("SELL_JOKER", "SELL_CONS"):
+            cash_after += float(row[10])
+    elif verb == "REROLL":
+        cash_after -= float(obs[23])
+    facts.update(free_consumable_slots=free_cons, direct_cash_after=cash_after)
+    if "j_vagabond" in effects:
+        facts["vagabond"] = dict(
+            known_copies=copies is not None,
+            effects=effects.count("j_vagabond"),
+            cash_deficit=max(0.0, float(obs[12]) - 4.0),
+            direct_cash_deficit_after=max(0.0, cash_after - 4.0),
+            preplay_eligible_tarots=min(effects.count("j_vagabond"), int(free_cons)) if obs[12] <= 4 else 0,
+        )
+    if verb == "OPEN" and "j_hallucination" in effects:
+        facts["hallucination"] = dict(
+            known_copies=copies is not None,
+            effects=effects.count("j_hallucination"),
+            room_before_open=free_cons,
+            trigger_probability_each=min(1.0, max(0.0, float(obs[36]) / 2.0)) if free_cons else 0.0,
+        )
     if key is not None and key != "unknown" and key.startswith("j_") and verb in ("BUY", "PICK", "SELL_JOKER"):
         sign = -1 if verb == "SELL_JOKER" else 1
         negative = row[4] == 4  # native Edition::Negative
@@ -693,4 +773,6 @@ def candidate_resource_facts(obs, arm, *, history=None):
                 if other[0] and i != int(NAMES[a].rsplit("_", 1)[1]) and after - float(other[9]) >= float(obs[31])
             ],
         )
+    if verb == "PICK" and obs[7] and row is not None and row[0]:
+        facts["standard_draw_deltas"] = standard_pick_draw_deltas(obs, row)
     return facts
