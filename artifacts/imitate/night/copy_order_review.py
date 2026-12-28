@@ -118,7 +118,7 @@ def best_immediate(plans, values):
 class CopyEffectReview:
     """Optional copy-target correction, qualified only by actual game evaluation."""
 
-    def __init__(self, receipt, lo, hi, *, wide=False, trace=None):
+    def __init__(self, receipt, lo, hi, *, wide=False, trace=None, ranker=None):
         saved = seed_ledger.load()["runs"].get(str(lo))
         if (
             hi - lo < 10
@@ -130,6 +130,9 @@ class CopyEffectReview:
         self.lo, self.hi = lo, hi
         self.wide = wide
         self.trace = trace
+        self.ranker = ranker
+        if ranker is not None and trace is not None:
+            raise ValueError("learned order evaluation cannot create factual training traces")
         self.native = receipt["native"]
         self.lab = Q.Plans(96, receipt, 2)
         self.counts = collections.Counter()
@@ -140,6 +143,8 @@ class CopyEffectReview:
             "preview_bank": [lo, hi],
             "scope": "public-world estimate, not terminal proof",
         }
+        if ranker is not None:
+            self.provenance.update(rule="public-order-fact-ranker-v1", ranker_sha=ranker.sha, exhaustive_through=6)
 
     def apply(self, b, packet, a, p, on, core, buf, decks, *, source_steps=None, source_seeds=None, source_actor=None):
         swaps = 0
@@ -153,7 +158,11 @@ class CopyEffectReview:
             hand = group(b[0][j], "hand")
             if (hand[:, 0].astype(bool) & hand[:, 7].astype(bool)).any():
                 continue
-            if self.wide:
+            if self.ranker is not None:
+                from joker_order_effects import orders_for
+
+                orders = orders_for(b[0][j])[0][1:]
+            elif self.wide:
                 jokers = group(b[0][j], "jokers")
                 jokers = jokers[jokers[:, 0] > 0]
                 orders = copy_orders(tuple(_key(x) for x in jokers), tuple(bool(x[6]) for x in jokers))
@@ -190,9 +199,17 @@ class CopyEffectReview:
                     raise ValueError("copy source public packet differs")
                 Q.L.world = lambda _root, w: first + w
                 worlds = list(range(1, 5))
-                got = immediate(self.lab, plans, worlds, allow_approximate=True)
-                values = [[got[0, m, w] for w in worlds] for m in plans]
-                best = best_immediate(plans, values)
+                if self.ranker is not None:
+                    from joker_order_effects import features, table
+
+                    effects = table(self.lab, b[0][j], current[0], worlds, include_state=False)
+                    rows = effects["orders"]
+                    choice = self.ranker.choose([features(row, rows[0]) for row in rows]) if rows else 0
+                    best = (plans[choice], None) if choice else None
+                else:
+                    got = immediate(self.lab, plans, worlds, allow_approximate=True)
+                    values = [[got[0, m, w] for w in worlds] for m in plans]
+                    best = best_immediate(plans, values)
                 if self.trace is not None:
                     adverse = []
                     if all(v is not None for v in values[0]):

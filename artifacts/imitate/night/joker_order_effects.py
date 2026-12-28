@@ -47,7 +47,7 @@ def snapshot(obs):
     }
 
 
-def table(lab, obs, action, worlds, *, allow_approximate=True):
+def table(lab, obs, action, worlds, *, allow_approximate=True, include_state=True):
     """Given one legal macro, evaluate each reachable order in shared worlds.
 
     Targeting a Joker slot after a reorder would require remapping that slot;
@@ -74,7 +74,7 @@ def table(lab, obs, action, worlds, *, allow_approximate=True):
             "money_earned": float(info["earned"][lane]),
             "dollars_after": int(info["dollars"][lane]),
             "blind_clear_exact": bool(info["blind_clear_prefix_exact"][lane]),
-            "after": snapshot(after),
+            **({"after": snapshot(after)} if include_state else {}),
         }
 
     got = immediate(lab, plans, worlds, allow_approximate=allow_approximate, capture=capture)
@@ -98,7 +98,7 @@ def table(lab, obs, action, worlds, *, allow_approximate=True):
         "metrics": METRICS,
         "action": action,
         "worlds": list(worlds),
-        "before": snapshot(obs),
+        "before": snapshot(obs) if include_state else None,
         "orders": rows,
         "scope": "public_world_next_action_estimate_not_terminal",
     }

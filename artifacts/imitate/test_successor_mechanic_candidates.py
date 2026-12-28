@@ -620,3 +620,64 @@ def test_next_hand_feature_distinguishes_clear_and_terminal():
     assert facts[10] == pytest.approx(0.5) and facts[11] == 0
     assert facts[12] == pytest.approx(0.6) and facts[13] == 0
     assert next_hand_features({"known": False}) is None
+
+
+def test_fact_ranker_uses_terminal_targets_not_incumbent_identity(tmp_path):
+    import json
+
+    from strategic_fact_ranker import SCHEMA, FactRanker, fit, measure
+
+    rows = []
+    for seed in range(24):
+        x = np.zeros((2, 42))
+        # Half of the incumbent actions are better; the same computed
+        # feature determines the measured outcome in both directions.
+        x[seed % 2, 0] = 1
+        y = np.zeros((2, 2))
+        y[seed % 2, :] = 1
+        rows.append(dict(seed=seed, features=x, targets=y, worlds=4))
+    scale, coef = fit(rows[:16], 1.0)
+    result = measure(rows[16:], scale, coef, 0.25)
+    assert result["terminal_wins"] == [16.0, 32.0]
+    out = tmp_path / "ranker.json"
+    out.write_text(
+        json.dumps(
+            dict(
+                schema=SCHEMA,
+                domain="joker-order",
+                model="model",
+                native="native",
+                scale=scale.tolist(),
+                coef=coef.tolist(),
+                progress_weight=0.25,
+            )
+        )
+    )
+    model = FactRanker(out, "model", "native")
+    assert model.choose([rows[1]["features"][0], rows[1]["features"][1]]) == 1
+    assert model.choose([None, rows[1]["features"][1]]) == 0
+    with pytest.raises(ValueError, match="receipt"):
+        FactRanker(out, "different", "native")
+
+
+def test_debt_and_interest_after_rent_not_just_nominal_cash():
+    obs, _, _, _ = fixture(j=2)
+    obs[12] = 8
+    obs[31] = -20
+    obs[24] = 25
+    obs[41] = 1
+    js = group(obs, "jokers")
+    js[:2, 1] = [center("j_joker"), center("j_credit_card")]
+    js[0, 13] = 1
+    js[0, 6] = 1  # debuffed rental still charges
+    shop = group(obs, "shop")
+    shop[0, [0, 1, 9, 13]] = [1, center("j_golden"), 4, 1]
+    result = c.candidate_resource_facts(obs, (idx("BUY_0"), ()))
+    assert result["direct_cash_after"] == 4
+    assert result["nominal_rent_due"] == 6
+    assert result["cash_after_nominal_rent"] == -2
+    assert result["recovery_needed_after_nominal_rent"] == 2
+    assert result["immediate_interest_delta"] == -1
+    assert result["available_credit_after"] == 24
+    js[0, 7] = 1
+    assert c.candidate_resource_facts(obs, (idx("BUY_0"), ()))["nominal_rent_due"] is None

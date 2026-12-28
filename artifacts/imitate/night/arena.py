@@ -127,10 +127,17 @@ if os.environ.get("BARLO_COPY_EFFECT_REVIEW"):
 
     lo, hi = map(int, os.environ["BARLO_COPY_EFFECT_BANK"].split(":"))
     mode = os.environ["BARLO_COPY_EFFECT_REVIEW"]
-    if mode not in ("1", "wide"):
+    if mode not in ("1", "wide", "ranked"):
         raise ValueError("unsupported copy effect review mode")
+    ranker = None
+    if mode == "ranked":
+        if tape_path:
+            raise ValueError("ranked order evaluation is not a factual training tape")
+        from strategic_fact_ranker import FactRanker
+
+        ranker = FactRanker(os.environ["BARLO_ORDER_FACT_RANKER"], head["model"], rec["native"])
     COPY_EFFECT = CopyEffectReview(
-        rec, lo, hi, wide=(mode == "wide"), trace=out.with_suffix(".copy.jsonl") if tape_path else None
+        rec, lo, hi, wide=(mode == "wide"), trace=out.with_suffix(".copy.jsonl") if tape_path else None, ranker=ranker
     )
     head["copy_effect_review"] = COPY_EFFECT.provenance
     if tape_path:

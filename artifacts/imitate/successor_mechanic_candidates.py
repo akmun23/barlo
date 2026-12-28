@@ -695,6 +695,9 @@ def candidate_resource_facts(obs, arm, *, history=None):
         effects.extend(names[i] for i in copies.values() if i is not None)
     free_cons = max(0.0, float(obs[22]) - int((group(obs, "consumables")[:, 0] > 0).sum()))
     cash_after = float(obs[12])
+    cash_known = not (
+        row is not None and key == "unknown" and verb in ("BUY", "BUY_USE", "OPEN", "REDEEM", "SELL_JOKER", "SELL_CONS")
+    )
     if row is not None and key not in (None, "unknown"):
         if verb in ("BUY", "BUY_USE", "OPEN", "REDEEM"):
             cash_after -= float(row[9])
@@ -702,13 +705,47 @@ def candidate_resource_facts(obs, arm, *, history=None):
             cash_after += float(row[10])
     elif verb == "REROLL":
         cash_after -= float(obs[23])
-    facts.update(free_consumable_slots=free_cons, direct_cash_after=cash_after)
+    facts.update(free_consumable_slots=free_cons, direct_cash_after=cash_after if cash_known else None)
+    rate, cap = float(obs[41]), float(obs[24])
+    interest = lambda cash: rate * min(max(0.0, cash) // 5, cap / 5)  # noqa: E731
+    rentals = int((visible[:, 13] > 0).sum())
+    known_rent = not (visible[:, 7] > 0).any() and not (key == "unknown" and verb in ("BUY", "PICK", "SELL_JOKER"))
+    if row is not None and key not in (None, "unknown") and key.startswith("j_"):
+        rentals += (-1 if verb == "SELL_JOKER" else 1 if verb in ("BUY", "PICK") else 0) * int(row[13] > 0)
+    # Vanilla Gold rental rate is $3 per owned rental even when debuffed.
+    # This is conditional on keeping them through the round; no guess
+    # at future income, Joker destruction, or actual round-clear success.
+    rent = 3.0 * rentals if known_rent else None
+    facts.update(
+        available_credit_before=max(0.0, float(obs[12]) - float(obs[31])),
+        available_credit_after=max(0.0, cash_after - float(obs[31])) if cash_known else None,
+        debt_after=max(0.0, -cash_after) if cash_known else None,
+        interest_before=interest(float(obs[12])),
+        immediate_interest_after=interest(cash_after) if cash_known else None,
+        immediate_interest_delta=interest(cash_after) - interest(float(obs[12])) if cash_known else None,
+        nominal_rent_due=rent,
+        cash_after_nominal_rent=cash_after - rent if rent is not None and cash_known else None,
+        interest_after_nominal_rent=interest(cash_after - rent) if rent is not None and cash_known else None,
+        recovery_needed_after_nominal_rent=max(0.0, rent - cash_after) if rent is not None and cash_known else None,
+    )
+    if history is not None:
+        context = np.asarray(history, np.float32).reshape(1, -1)
+        if context.shape[1] == s.CONTEXT_SIZE:
+            resources = s.context_view(context, "resource_context")[0]
+            facts["public_round_cashflow"] = {
+                "base_hands": float(resources[0]),
+                "base_discards": float(resources[1]),
+                "money_per_unused_hand": float(resources[3]),
+                "money_per_unused_discard": float(resources[4]),
+                "conditional_partial_cashout": float(resources[5]),
+                "pending_cashout": float(resources[6]),
+            }
     if "j_vagabond" in effects:
         facts["vagabond"] = dict(
             known_copies=copies is not None,
             effects=effects.count("j_vagabond"),
             cash_deficit=max(0.0, float(obs[12]) - 4.0),
-            direct_cash_deficit_after=max(0.0, cash_after - 4.0),
+            direct_cash_deficit_after=max(0.0, cash_after - 4.0) if cash_known else None,
             preplay_eligible_tarots=min(effects.count("j_vagabond"), int(free_cons)) if obs[12] <= 4 else 0,
         )
     if verb == "OPEN" and "j_hallucination" in effects:
@@ -758,8 +795,6 @@ def candidate_resource_facts(obs, arm, *, history=None):
         normal = 2 if kind in ("buffoon", "spectral") else 3
         cost = float(row[9])
         after = float(obs[12]) - cost
-        rate, cap = float(obs[41]), float(obs[24])
-        interest = lambda cash: rate * min(max(0.0, cash) // 5, cap / 5)  # noqa: E731
         facts.update(
             pack_kind=kind,
             pack_size=normal if size == "normal" else normal + 2,
