@@ -53,7 +53,8 @@ if cpu_encoder != "torch":
 head = dict(model=L.sha(path), native=rec["native"], base=BASE)
 tape_path = os.environ.get("BARLO_ARENA_TAPES")
 training_decks = os.environ.get("BARLO_ARENA_TRAIN_DECKS")
-if training_decks and not tape_path:
+training_indices = os.environ.get("BARLO_ARENA_TRAIN_INDICES")
+if (training_decks or training_indices) and not tape_path:
     raise ValueError("a deck subset is only permitted for reserved training tapes")
 if tape_path:
     if BASE == 355_000_080_000 or ONE is None:
@@ -70,6 +71,14 @@ if tape_path:
         if not any((BASE + s) % 15 in training_decks for s in range(first, first + count)):
             raise ValueError("seed reservation contains no requested training deck")
         head["training_tapes"]["decks"] = sorted(names)
+    if training_indices:
+        indices = [int(x) for x in training_indices.split(",")]
+        if len(set(indices)) != len(indices) or any(not first <= i < first + count for i in indices):
+            raise ValueError("invalid or duplicate training seed index")
+        training_indices = set(indices)
+        if not any(not training_decks or (BASE + i) % 15 in training_decks for i in training_indices):
+            raise ValueError("training seed indices and deck subset do not intersect")
+        head["training_tapes"]["indices"] = sorted(indices)
 if dev != "cuda" or n != 384:
     head["execution"] = {"device": dev, "slots": n, "precision": "fp32" if dev == "cpu" else "fp16"}
     if cpu_encoder != "torch":
@@ -237,7 +246,9 @@ todo = iter(
         (s, d)
         for s in range(first, first + count)
         for d in ([(BASE + s) % 15] if tape_path else range(15))
-        if (s, d) not in have and (not training_decks or d in training_decks)
+        if (s, d) not in have
+        and (not training_decks or d in training_decks)
+        and (not training_indices or s in training_indices)
     ]
 )
 live, job, empty, moves = np.zeros(n, np.uint8), [None] * n, np.zeros(n, int), np.zeros(n, int)
