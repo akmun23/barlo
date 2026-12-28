@@ -48,6 +48,8 @@ def test_full_orders_copy_and_mask():
     obs, ctx, enable, run = fixture(j=7)
     ctx[2] |= 512
     row = group(obs, "jokers")
+    # Visible compatible partners, not unspecified/unknown center IDs.
+    row[:7, 1] = center("j_joker")
     row[6, 1] = center("j_blueprint")
     row[4, 1] = center("j_brainstorm")
     j = enable("REORDER_JOKERS", (7, 7, 127))
@@ -406,9 +408,9 @@ def test_long_order_and_terminal_status():
         N_ACTIONS,
         N_SELECTORS,
         SEL_ACTIONS,
+        successor_terminal_status,
     )
     from successor_mechanic_candidates import successor_legal_shape
-    from successor_actor import successor_terminal_status
 
     m = np.zeros((2, N_ACTIONS), np.uint8)
     sp = np.zeros((2, N_SELECTORS, 3), np.int32)
@@ -445,3 +447,20 @@ def test_long_order_and_terminal_status():
         successor_terminal_status({k: v for k, v in info.items() if k != "unsupported_public_evidence"}, active)
     with pytest.raises(ValueError, match="contradictory"):
         successor_terminal_status(dict(info, won=np.ones(2, np.uint8)), active)
+
+
+def test_copy_target_chains_incompatible_and_physical_order():
+    from successor_mechanic_candidates import copy_orders, copy_targets
+
+    row = ('j_blueprint','j_four_fingers','j_brainstorm','j_joker','j_blueprint')
+    visible = (False,) * len(row)
+    assert copy_targets(row, visible) == {0: None, 2: None, 4: None}
+    orders = copy_orders(row, visible)
+    assert orders and all(sorted(p) == list(range(len(row))) for p in orders)
+    assert any(copy_targets(row, visible, p) == {0:3,2:3,4:3} for p in orders)
+    assert copy_targets(('j_brainstorm','j_blueprint','j_joker'), (False,False,False)) == {0:None,1:2}
+    assert copy_targets(('j_blueprint','j_brainstorm','j_joker'), (False,False,False)) == {0:None,1:None}
+    assert copy_targets(('j_blueprint','j_joker'), (False,True)) == {0:None}
+    assert copy_targets(('j_blueprint',None), (False,False)) is None
+    assert copy_orders(('j_blueprint','j_four_fingers'), (False,False)) == ()
+    assert (0,1,3,2) in copy_orders(('j_joker','j_blueprint','j_four_fingers','j_burglar'), (False,)*4)

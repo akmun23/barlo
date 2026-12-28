@@ -154,6 +154,96 @@ def round_arms(root, obs, plays, values, mask, spec, vmap, packet=None, packet_r
     return list(dict.fromkeys(a for a in arms if successor_legal_shape(*a, mask, spec, vmap)))
 
 
+
+COPY_JOKERS = frozenset(("j_blueprint", "j_brainstorm"))
+# Passive/incompatible effects are public card rules, not a choice policy.
+# Community reference: https://balatrojokers.com/article/1717770750/
+COPY_INCOMPATIBLE = frozenset("""
+j_astronomer j_chaos j_chicot j_cloud_9 j_credit_card j_delayed_grat j_drunkard
+j_egg j_four_fingers j_gift j_golden j_invisible j_juggler j_merry_andy j_midas_mask
+j_mr_bones j_oops j_pareidolia j_rocket j_satellite j_shortcut j_ring_master
+j_sixth_sense j_smeared j_splash j_to_the_moon j_trading j_troubadour j_turtle_bean
+""".split())
+
+
+def copy_targets(keys, debuffed, order=None):
+    """Resolve public copy chains by physical slot, including cycles/debuffs.
+
+    Return original-slot target or None for a known ineffective copy. Unknown
+    face-down identities are not inferred. A compatible target is not a claim
+    that its effect triggers on the current action.
+    """
+    if len(keys) != len(debuffed) or any(k is None for k in keys):
+        return None
+    order = tuple(range(len(keys))) if order is None else tuple(order)
+    if sorted(order) != list(range(len(keys))):
+        raise ValueError("copy order must contain each physical joker once")
+    positions = {x: i for i, x in enumerate(order)}
+    result = {}
+    for i, key in enumerate(keys):
+        if key not in COPY_JOKERS or debuffed[i]:
+            continue
+        at, seen = i, set()
+        while keys[at] in COPY_JOKERS:
+            if at in seen or debuffed[at]:
+                at = None
+                break
+            seen.add(at)
+            pos = positions[at] + 1 if keys[at] == "j_blueprint" else 0
+            if pos >= len(order):
+                at = None
+                break
+            at = order[pos]
+        if at is not None and (debuffed[at] or keys[at] in COPY_INCOMPATIBLE):
+            at = None
+        result[i] = at
+    return result
+
+
+def copy_orders(keys, debuffed):
+    """All plausible public partner placements while retaining physical identity.
+
+    This is a candidate catalogue, not a forced action or an Xmult priority.
+    The rest of the row is preserved when a Blueprint moves. Include multiple
+    copies chained to the same target, and Brainstorm's activation position.
+    """
+    current = copy_targets(keys, debuffed)
+    if not current:
+        return ()
+    identity = tuple(range(len(keys)))
+    targets = [i for i, k in enumerate(keys) if k not in COPY_JOKERS | COPY_INCOMPATIBLE and not debuffed[i]]
+    bp = tuple(i for i in current if keys[i] == "j_blueprint")
+    bs = tuple(i for i in current if keys[i] == "j_brainstorm")
+    out = {}
+
+    def add(order):
+        order = tuple(order)
+        if order != identity and any(x is not None for x in copy_targets(keys, debuffed, order).values()):
+            out[order] = None
+
+    for t in targets:
+        for i in bp:
+            add((i, t, *(x for x in identity if x not in (i, t))))
+            rest = list(x for x in identity if x != i)
+            rest.insert(rest.index(t), i)
+            add(rest)
+            rest = list(x for x in identity if x != t)
+            rest.insert(rest.index(i) + 1, t)
+            add(rest)
+        for i in bs:
+            add((t, *(x for x in identity if x != t)))
+            add((t, *(x for x in identity if x not in (t, i)), i))
+        rest = tuple(x for x in identity if x not in (*bp, *bs, t))
+        if bp:
+            chain = list(x for x in identity if x not in bp)
+            at = chain.index(t)
+            chain[at:at] = bp
+            add(chain)
+        if bs:
+            add((*bp, t, *rest, *bs))
+            add((t, *rest, *bp, *bs))
+    return tuple(out)
+
 def _key(row):
     return INV["center"].get(int(row[1])) if row[0] and not row[7] else None
 
@@ -426,12 +516,10 @@ def successor_candidate_arms(root, obs, plays, values, mask, spec, vmap, packet=
         lo, hi, bits = map(int, spec[vmap[a]]) if vmap[a] >= 0 else (0, -1, 0)
         cards = tuple(i for i in range(s.WIDTH) if bits >> i & 1)
         if a == s.JOKER_ACTION:
-            for i in cards:
-                key = _key(jokers[i])
-                if key in ("j_blueprint", "j_brainstorm") and not jokers[i, 6]:
-                    for j in cards:
-                        if i != j:
-                            add(a, _front(cards, (i, j) if key == "j_blueprint" else (j,)))
+            keys = tuple(_key(jokers[i]) for i in cards)
+            debuffed = tuple(bool(jokers[i, 6]) for i in cards)
+            for order in copy_orders(keys, debuffed):
+                add(a, tuple(cards[i] for i in order))
         elif a == s.HAND_ACTION:
             for i in cards:
                 add(a, _front(cards, (i,)))
