@@ -52,6 +52,9 @@ if cpu_encoder != "torch":
         ONE.encoder_type = encoder
 head = dict(model=L.sha(path), native=rec["native"], base=BASE)
 tape_path = os.environ.get("BARLO_ARENA_TAPES")
+training_decks = os.environ.get("BARLO_ARENA_TRAIN_DECKS")
+if training_decks and not tape_path:
+    raise ValueError("a deck subset is only permitted for reserved training tapes")
 if tape_path:
     if BASE == 355_000_080_000 or ONE is None:
         raise ValueError("training tapes require a dedicated reserved panel and the combined player")
@@ -59,6 +62,14 @@ if tape_path:
         raise ValueError("training tapes cannot use a held evaluation reservation")
     tape_path = pathlib.Path(tape_path)
     head["training_tapes"] = {"first": first, "count": count}
+    if training_decks:
+        names = training_decks.split(",")
+        if len(set(names)) != len(names) or any(x not in L.DECKS for x in names):
+            raise ValueError("invalid or duplicate training deck name")
+        training_decks = {L.DECKS.index(x) for x in names}
+        if not any((BASE + s) % 15 in training_decks for s in range(first, first + count)):
+            raise ValueError("seed reservation contains no requested training deck")
+        head["training_tapes"]["decks"] = sorted(names)
 if dev != "cuda" or n != 384:
     head["execution"] = {"device": dev, "slots": n, "precision": "fp32" if dev == "cpu" else "fp16"}
     if cpu_encoder != "torch":
@@ -186,7 +197,7 @@ todo = iter(
         (s, d)
         for s in range(first, first + count)
         for d in ([(BASE + s) % 15] if tape_path else range(15))
-        if (s, d) not in have
+        if (s, d) not in have and (not training_decks or d in training_decks)
     ]
 )
 live, job, empty, moves = np.zeros(n, np.uint8), [None] * n, np.zeros(n, int), np.zeros(n, int)
