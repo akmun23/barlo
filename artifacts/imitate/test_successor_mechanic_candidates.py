@@ -480,3 +480,15 @@ def test_copy_repair_proposal_only_if_target_is_inactive():
     assert copy_repairs(obs) == ()
     row[1, 7] = 1
     assert copy_repairs(obs) == ()
+
+
+def test_copy_effect_review_considers_actual_resource_tradeoff():
+    from night.copy_order_review import best_immediate
+
+    plans = ("old", "neutral", "extra_hands", "less_cash")
+    old = [0, 0.5, 1, 7, 3, 2, 12, 0, 52, 1]
+    more = [0, 0.5, 1, 7, 6, 2, 12, 0, 52, 1]
+    less = [0, 0.5, 1, 6, 6, 2, 12, 0, 52, 1]
+    result = best_immediate(plans, [[old] * 4, [old] * 4, [more] * 4, [less] * 4])
+    assert result[0] == "extra_hands"
+    assert best_immediate(plans[:2], [[old] * 4, [old] * 4]) is None

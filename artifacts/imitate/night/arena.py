@@ -109,6 +109,17 @@ if os.environ.get("ORDERED_CLEAR_HEAD"):
     ORDERED = RuntimeOrderedClear(os.environ["ORDERED_CLEAR_HEAD"], path, rec, lo, hi)
     head["ordered_clear"] = ORDERED.provenance
 
+
+COPY_EFFECT = None
+if os.environ.get("BARLO_COPY_EFFECT_REVIEW"):
+    if ONE is None or ONE.judge.copy_review:
+        raise ValueError("copy effect review requires the combined player without the separate copy judge option")
+    from copy_order_review import CopyEffectReview
+
+    lo, hi = map(int, os.environ["BARLO_COPY_EFFECT_BANK"].split(":"))
+    COPY_EFFECT = CopyEffectReview(rec, lo, hi)
+    head["copy_effect_review"] = COPY_EFFECT.provenance
+
 OTHERS = [
     exact.load_successor(pathlib.Path(x), L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval()
     for x in os.environ.get("COMMITTEE", "").split(",")
@@ -180,6 +191,8 @@ def act(b, packet, on):
         a, p, s = ONE.act(b, packet, what)
         if ORDERED:
             s += ORDERED.apply(b, packet, a, p, on, core, buf, [L.DECKS[job[int(i)][1]] for i in on])
+        if COPY_EFFECT:
+            s += COPY_EFFECT.apply(b, packet, a, p, on, core, buf, [L.DECKS[job[int(i)][1]] for i in on])
         return a, p, s
     if OTHERS:
         return together(b, packet)
@@ -331,6 +344,8 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
 
 if ORDERED:
     print("ordered-clear", dict(ORDERED.counts), "preview seconds", round(ORDERED.preview_seconds, 2), flush=True)
+if COPY_EFFECT:
+    print("copy-effect", dict(COPY_EFFECT.counts), "preview seconds", round(COPY_EFFECT.preview_seconds, 2), flush=True)
 
 if tape_path:
     # The JSONL journal is the resume checkpoint. The existing replay tools

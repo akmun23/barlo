@@ -1,0 +1,192 @@
+"""Research-only public next-action review for structurally inactive copy Jokers.
+
+Only actual native effects of the same selected action are compared. A
+compatible partner by itself is not a reason to reorder. Scoring, resources
+and lifecycle effects are measured in matched public hypothetical worlds.
+"""
+
+import collections
+import hashlib
+import time
+
+import numpy as np
+import review_plans as Q
+import seed_ledger
+from judge import copy_repairs
+from successor_mechanic_candidates import group
+
+EXACT = Q.exact
+ORDER = EXACT.JOKER_ACTION
+
+METRICS = (
+    "blind_clear",
+    "capped_hand_score",
+    "not_terminal_loss",
+    "dollars",
+    "hands",
+    "discards",
+    "hand_levels",
+    "consumables",
+    "deck_cards",
+    "approximate_rng_order",
+)
+
+
+def immediate(lab, plans, worlds, *, allow_approximate=False):
+    """The same actual next action, optionally preceded by reorder, in public paired worlds."""
+    tasks = [(0, p, w) for p in plans for w in worlds]
+    expected = lab.prefixes(tasks)
+    res = {}
+    for start in range(0, len(tasks), lab.n):
+        jobs = tasks[start : start + lab.n]
+        lanes = list(range(len(jobs)))
+        bad = lab.redraw([(i, Q.L.world(lab.rows[i], w)) for i, _, w in jobs], lanes)
+        live = np.zeros(lab.n, np.uint8)
+        live[: len(jobs)] = 1
+        live[bad] = 0
+        for k in bad:
+            res[jobs[k]] = None
+        on = np.flatnonzero(live)
+        if len(on) and not all(lab.verify(on, [jobs[k][0] for k in on])):
+            raise ValueError("copy root differs")
+        need = np.maximum(lab.buf[0][:, 16] - lab.buf[0][:, 15], 1)
+        steps = np.zeros(lab.n, int)
+        for _ in range(2):
+            acts = np.full(lab.n, -1, np.int32)
+            picks = np.full((lab.n, EXACT.WIDTH), -1, np.int32)
+            lab.planned_moves(jobs, steps, live, expected, res, acts, picks)
+            if not live.any():
+                break
+            info = lab.core.step_active(acts, picks, live, *lab.buf)
+            for k in np.flatnonzero(live):
+                steps[k] += 1
+                if (
+                    info["illegal"][k]
+                    or any(info[b][k] for b in Q.L.BAD)
+                    or (info["approximate_rng_order"][k] and not allow_approximate)
+                ):
+                    res[jobs[k]] = None
+                    live[k] = 0
+                    continue
+                if steps[k] != len(jobs[k][1]):
+                    continue
+                o = lab.buf[0][k]
+                clear = int(info["blinds"][k] > 0)
+                score = min(1.0, float(info["hand_score"][k]) / float(need[k]))
+                loss = int(info["terminated"][k] and not info["won"][k])
+                res[jobs[k]] = [
+                    clear,
+                    score,
+                    1 - loss,
+                    float(o[12]),
+                    float(o[13]),
+                    float(o[14]),
+                    float(group(o, "hand_levels")[:, 0].sum()),
+                    int((group(o, "consumables")[:, 0] > 0).sum()),
+                    float(o[29]),
+                    int(info["approximate_rng_order"][k]),
+                ]
+                live[k] = 0
+    return lab.complete_plans(res)
+
+
+def best_immediate(plans, values):
+    """Find a Pareto improvement, not a universal target or forced scoring rule."""
+    if any(v is None for v in values[0]):
+        return None
+    old = np.asarray(values[0])[:, :-1]
+    options = []
+    for plan, v in zip(plans[1:], values[1:], strict=True):
+        if any(x is None for x in v):
+            continue
+        diff = np.asarray(v)[:, :-1] - old
+        if (diff >= -1e-6).all() and (diff > 1e-6).any():
+            options.append((plan, diff))
+    if not options:
+        return None
+    return max(options, key=lambda x: (x[1][:, 0].sum(), (x[1] > 1e-6).sum(), x[1][:, 1].sum()))
+
+
+class CopyEffectReview:
+    """Optional copy-target correction, qualified only by actual game evaluation."""
+
+    def __init__(self, receipt, lo, hi):
+        saved = seed_ledger.load()["runs"].get(str(lo))
+        if (
+            hi - lo < 10
+            or saved is None
+            or saved["seed_range"] != [lo, hi]
+            or not saved["owner"].startswith("copy-effect-preview")
+        ):
+            raise ValueError("a dedicated copy-effect preview bank is required")
+        self.lo, self.hi = lo, hi
+        self.lab = Q.Plans(96, receipt, 2)
+        self.counts = collections.Counter()
+        self.preview_seconds = 0.0
+        self.provenance = {
+            "rule": "copy-compatibility+public-next-action-dominance-v1",
+            "preview_bank": [lo, hi],
+            "scope": "public-world estimate, not terminal proof",
+        }
+
+    def apply(self, b, packet, a, p, on, core, buf, decks):
+        swaps = 0
+        for j in range(len(a)):
+            name = EXACT.CANONICAL_ACTIONS[int(a[j])]
+            if (
+                not (name.startswith(("PLAY", "OPEN_")) or name in ("DISCARD", "SELECT_BLIND", "END_SHOP"))
+                or not b[2][j, ORDER]
+            ):
+                continue
+            hand = group(b[0][j], "hand")
+            if (hand[:, 0].astype(bool) & hand[:, 7].astype(bool)).any():
+                continue
+            orders = copy_repairs(b[0][j])
+            if not orders:
+                continue
+            self.counts["checked"] += 1
+            t = time.monotonic()
+            lane = int(on[j])
+            script = core.recorded_scripts([lane])[0]
+            fp = core.policy_fingerprints(np.asarray([lane], np.int64), *buf)[0]
+            h = hashlib.sha256()
+            for x in (*b, *packet.arrays()):
+                h.update(np.ascontiguousarray(x[j]).tobytes())
+            first = self.lo + int.from_bytes(h.digest()[:8], "little") % (self.hi - self.lo - 5)
+            root = {
+                "script": script,
+                "at": Q.L._count(script),
+                "fingerprint": [int(x) for x in fp],
+                "deck": decks[j],
+                "ante": int(b[0][j, 10]),
+            }
+            current = ((int(a[j]), tuple(int(x) for x in p[j] if x >= 0)),)
+            plans = [current, *[((ORDER, o), *current) for o in orders]]
+            old_world = Q.L.world
+            try:
+                self.lab.take([root])
+                _, rb, rp = self.lab.input_rows(self.lab.reset([(0, 0)], False))
+                if not all(
+                    np.array_equal(x[j : j + 1], y)
+                    for x, y in zip((*b, *packet.arrays()), (*rb, *rp.arrays()), strict=True)
+                ):
+                    raise ValueError("copy source public packet differs")
+                Q.L.world = lambda _root, w: first + w
+                worlds = list(range(1, 5))
+                got = immediate(self.lab, plans, worlds, allow_approximate=True)
+                values = [[got[0, m, w] for w in worlds] for m in plans]
+                best = best_immediate(plans, values)
+                if best is not None:
+                    order = best[0][0]
+                    a[j] = order[0]
+                    p[j] = EXACT.pad_macro(*order)
+                    swaps += 1
+                    self.counts["applied"] += 1
+                else:
+                    self.counts["no_effect_gain"] += 1
+            except (ValueError, RuntimeError, EXACT.UnsupportedPublicEvidence, EXACT.CapacityOverflow):
+                self.counts["withheld"] += 1
+            finally:
+                Q.L.world = old_world
+                self.preview_seconds += time.monotonic() - t
+        return swaps

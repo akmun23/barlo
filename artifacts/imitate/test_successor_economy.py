@@ -8,8 +8,7 @@ import pytest
 import successor_actor as exact
 from successor_actor import successor_terminal_status
 from successor_mechanic_candidates import INV, VMAP, candidate_evidence, group, successor_candidate_arms
-from test_successor_gameplay import Board, PLAY, SELL, idx, inject_jokers, keys, setup_root
-
+from test_successor_gameplay import PLAY, SELL, Board, idx, inject_jokers, keys, setup_root
 
 # Actual Gold-stake economy and modifier choices, staged diagnostics only.
 #
@@ -61,7 +60,6 @@ def shop(*, dollars=30, jokers=(), voucher=None, prereq=None, seed="ECONOMY", pa
     s["dollars"] = dollars
     g.load_state(json.dumps(s))
     return g
-
 
 
 def play_to_cashout(board, sale=None):
@@ -835,7 +833,6 @@ SECRET = (
 )
 
 
-
 def qualify_choices(pool, sid, *, clean):
     state = json.loads(pool.state_json(sid))
     offered = [c["key"] for c in state["pack_cards"]]
@@ -843,8 +840,12 @@ def qualify_choices(pool, sid, *, clean):
     obs, _, mask, spec, ctx = [b[0].copy() for b in buf]
     zone_counts = core.actor_zone_counts([0])[0]
     root = dict(
-        family="planet_pack", ante=state["ante"], hctx=ctx.tolist(),
-        zone_counts=zone_counts, action=SKIP_PACK, picks=(),
+        family="planet_pack",
+        ante=state["ante"],
+        hctx=ctx.tolist(),
+        zone_counts=zone_counts,
+        action=SKIP_PACK,
+        picks=(),
     )
     inputs = exact.Buffers(core, 1)
     if clean:
@@ -858,9 +859,7 @@ def qualify_choices(pool, sid, *, clean):
         with pytest.raises(exact.UnsupportedPublicEvidence):
             inputs.rows(active, [0])
         core.computed(active, *inputs.base)
-        arms = successor_candidate_arms(
-            root, obs, inputs.base[2][0], inputs.base[3][0], mask, spec, VMAP
-        )
+        arms = successor_candidate_arms(root, obs, inputs.base[2][0], inputs.base[3][0], mask, spec, VMAP)
     expected = {(SKIP_PACK, ()), *((PICK + i, ()) for i in range(len(offered)))}
     assert arms[0] == (SKIP_PACK, ())
     assert len(arms) == len(set(arms)) and set(arms) == expected
@@ -868,14 +867,13 @@ def qualify_choices(pool, sid, *, clean):
         assert candidate_evidence(obs, (PICK + i, ()))["item"] == key
     for a, picks in arms:
         core.reset_active(np.ones(1, np.uint64), active, *buf)
-        for actual, original in zip((buf[0][0], buf[2][0], buf[3][0], buf[4][0]),
-                                    (obs, mask, spec, ctx), strict=True):
+        for actual, original in zip((buf[0][0], buf[2][0], buf[3][0], buf[4][0]), (obs, mask, spec, ctx), strict=True):
             np.testing.assert_array_equal(actual, original)
         act = np.array([a], np.int32)
         chosen = exact.pad_macro(a, picks)[None]
-        assert exact.decision_disposition(
-            buf[2], buf[3], buf[4], np.asarray([zone_counts]), act, chosen
-        ) == ["action-choice"]
+        assert exact.decision_disposition(buf[2], buf[3], buf[4], np.asarray([zone_counts]), act, chosen) == [
+            "action-choice"
+        ]
         info = core.step_active(act, chosen, active, *buf)
         assert successor_terminal_status(info, active) == []
     return set(offered), len(arms)
@@ -920,3 +918,44 @@ def test_secret_planet_public_candidate_in_staged_ante2_meteor(item, hand):
     sid = pool.add_state(json.dumps(state), allow_history_loss=True)
     seen, arms = qualify_choices(pool, sid, clean=False)
     assert item in seen and arms == 6
+
+
+@pytest.mark.parametrize(
+    "copy,order,move",
+    [
+        ("j_blueprint", ("j_blueprint", "j_four_fingers", "j_burglar", "j_joker"), "move_joker 2 1"),
+        ("j_brainstorm", ("j_four_fingers", "j_burglar", "j_joker", "j_brainstorm"), "move_joker 1 0"),
+    ],
+)
+def test_copy_burglar_before_blind_and_retarget_after(copy, order, move):
+    g = sim.Game("COPYBOSS", "b_red", 8)
+    inject_jokers(g, order)
+    inactive, active = g.clone(), g.clone()
+    active.step_observed(move)
+    for x in (inactive, active):
+        x.step_observed("select")
+    assert state(active)["hands_left"] == state(inactive)["hands_left"] + 3
+    assert state(active)["discards_left"] == state(inactive)["discards_left"] == 0
+    scoring, keeping = active.clone(), active.clone()
+    if copy == "j_blueprint":
+        scoring.step_observed("move_joker 0 2")
+    else:
+        scoring.step_observed("move_joker 2 0")
+    assert state(scoring)["hands_left"] == state(keeping)["hands_left"]
+    for x in (scoring, keeping):
+        x.step_observed("play 1")
+    assert state(scoring)["last_hand_score"] > state(keeping)["last_hand_score"]
+
+
+def test_copy_burnt_only_first_discard_and_incompatible_order():
+    g = sim.Game("COPYBURNT", "b_red", 8)
+    inject_jokers(g, ("j_blueprint", "j_four_fingers", "j_burnt"))
+    g.step_observed("select")
+    inactive, active = g.clone(), g.clone()
+    active.step_observed("move_joker 2 1")
+    for x in (inactive, active):
+        x.step_observed("discard 1")
+    assert state(active)["hands"]["High Card"]["level"] == state(inactive)["hands"]["High Card"]["level"] + 1
+    for x in (inactive, active):
+        x.step_observed("discard 1")
+    assert state(active)["hands"]["High Card"]["level"] == state(inactive)["hands"]["High Card"]["level"] + 1
