@@ -87,8 +87,8 @@ def positions(f, count):
 
 
 def main():
-    out, dev, count, deep, files = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5:]; torch.set_num_threads(1); torch.set_num_interop_threads(1); assert L.sha(L.MODEL) == L.MODEL_SHA
-    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(L.MODEL, L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval(); a = Plans(320, rec, 5) if dev == "cuda" else Plans(96, rec); a.deep = deep; torch.manual_seed(5)
+    out, dev, count, deep, files = pathlib.Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5:]; torch.set_num_threads(1); torch.set_num_interop_threads(1)
+    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = L.network(rec, dev); a = Plans(320, rec, 5) if dev == "cuda" else Plans(96, rec); a.deep = deep; torch.manual_seed(5)
     if dev == "cuda": a.encoder = lb.HalfPrecision
     else:
         from cpu_encoder import encoder

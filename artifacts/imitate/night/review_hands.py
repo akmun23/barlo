@@ -32,8 +32,8 @@ def positions(model, dev, enc, J, f):
 
 
 def main():
-    out, dev, name, files = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]; torch.set_num_threads(1); torch.set_num_interop_threads(1); assert L.sha(L.MODEL) == L.MODEL_SHA
-    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(L.MODEL, L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval(); a = S.Scout(320, rec, 5) if dev == "cuda" else S.Scout(96, rec); J = judge.Judge(name, 0, dev)
+    out, dev, name, files = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3], sys.argv[4:]; torch.set_num_threads(1); torch.set_num_interop_threads(1)
+    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = L.network(rec, dev); a = S.Scout(320, rec, 5) if dev == "cuda" else S.Scout(96, rec); J = judge.Judge(name, 0, dev)
     if dev == "cuda": a.encoder = lb.HalfPrecision
     else:
         from cpu_encoder import encoder

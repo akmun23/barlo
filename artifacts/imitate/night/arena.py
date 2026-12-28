@@ -1,4 +1,5 @@
 """Whole new Gold games with one model, always its likeliest move: who wins, how far it gets, and how many moves did nothing at all.
+CHECKPOINT may be a plain network or a whole player in one file (judged.py), which needs none of the following.
 environment JUDGE=FILE:MARGIN lets the judge (judge_fit.py) replace a move by a scored hand where it expects more than MARGIN.
 usage: arena.py CHECKPOINT OUT FIRST SEEDS [THREADS]   (SEEDS x 15 decks; the same seeds for every model, so results are compared in pairs)"""
 import json, os, pathlib, sys, time
@@ -7,13 +8,15 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import search_base as L
 lb, exact = L.lb, L.exact; path, out, first, count = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]); n = 384
 BASE = 355_000_080_000; assert 0 <= first and first + count <= 20_000
-rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(path, L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval(); head = dict(model=L.sha(path), native=rec["native"], base=BASE)
+rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); import judged; ONE = judged.Judged(path, L.sim.balatro_obs_layout()[0], L.sim, rec).eval() if judged.is_judged(path) else None  # a whole player in one file: nothing to be set
+model = None if ONE else exact.load_successor(path, L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval(); head = dict(model=L.sha(path), native=rec["native"], base=BASE)
 JUDGE = None
 if os.environ.get("USEFUL"): head["useful"] = 1  # no move that lays things in the order they are in
 if os.environ.get("JUDGE") or os.environ.get("USEFUL"): import judge
 if os.environ.get("JUDGE"): JUDGE = judge.Judge(*os.environ["JUDGE"].split(":")); head["judge"] = JUDGE.name
 AHEAD = None
-if os.environ.get("AHEAD"): import whatif; AHEAD = whatif.S.Scout(128, rec); head["ahead"] = 1  # sales and orders are weighed too, by what the table would say after them
+if ONE: assert not any(os.environ.get(k) for k in ("JUDGE", "USEFUL", "COMMITTEE", "AHEAD")); head["one"] = ONE.head
+if ONE or os.environ.get("AHEAD"): import whatif; AHEAD = whatif.S.Scout(128, rec); head.update({} if ONE else dict(ahead=1))  # sales and orders are weighed too, by what the table would say after them
 
 OTHERS = [exact.load_successor(pathlib.Path(x), L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval() for x in os.environ.get("COMMITTEE", "").split(",") if x]
 if OTHERS: head["committee"] = os.environ["COMMITTEE"]
@@ -29,16 +32,16 @@ def together(b, packet):
 
 def act(b, packet, on):
     """The model's likeliest moves, and where the judge expects more of a scored hand, that hand."""
+    def what(rows, moves):
+        if not rows: return []
+        rows = [int(j) for j in rows]; k = {j: n for n, j in enumerate(dict.fromkeys(rows))}; scripts = core.recorded_scripts([int(on[j]) for j in k]); roots = [dict(script=x, at=L._count(x), deck=L.DECKS[job[int(on[j])][1]]) for j, x in zip(k, scripts)]; AHEAD.take(roots); return whatif.best_after(AHEAD, roots, [(k[j], m) for j, m in zip(rows, moves)])
+    if ONE: return ONE.act(b, packet, what)
     if OTHERS: return together(b, packet)
     if JUDGE is None and "useful" not in head: return (*lb.numpy_moves(exact._actor_from_valid_packet(model, "cuda", *b, packet, encoder_type=lb.HalfPrecision)), 0)
     c = packet.device("cuda", b[4]); legal, spec = torch.from_numpy(b[2]).cuda().bool(), torch.from_numpy(b[3]).cuda().long()
     o = exact.successor_forward(model, torch.from_numpy(np.concatenate(b[:2], 1)).cuda(), b[0], c, encoder_type=lb.HalfPrecision, amp=True); a, p, *_ = exact.macros(model, o, c, legal, spec, b[4]); a, p = a.cpu().numpy().copy(), p.cpu().numpy().astype(np.int32).copy()
     if "useful" in head:
         for j, x in judge.useful(model, b, packet, c, o, legal, spec, a, p).items(): a[j], p[j] = x[1], x[2]
-    
-    def what(rows, moves):
-        if not rows: return []
-        rows = [int(j) for j in rows]; k = {j: n for n, j in enumerate(dict.fromkeys(rows))}; scripts = core.recorded_scripts([int(on[j]) for j in k]); roots = [dict(script=x, at=L._count(x), deck=L.DECKS[job[int(on[j])][1]]) for j, x in zip(k, scripts)]; AHEAD.take(roots); return whatif.best_after(AHEAD, roots, [(k[j], m) for j, m in zip(rows, moves)])
     swap = JUDGE(model, b, packet, c, o, legal, spec, a, p, what if AHEAD else None) if JUDGE else {}
     for j, x in swap.items(): a[j], p[j] = x[1], x[2]
     return a, p, len(swap)

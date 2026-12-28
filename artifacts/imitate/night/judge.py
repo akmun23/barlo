@@ -12,7 +12,8 @@ def body(n): return torch.nn.Sequential(torch.nn.Linear(n, 128), torch.nn.GELU()
 
 class Judge:
     def __init__(self, path, margin, device="cuda"):
-        self.device = device; J = torch.load(path, map_location=device, weights_only=False); self.margin = float(margin); self.nets = []; self.rng = np.random.default_rng(0); self.name = f"{pathlib.Path(path).name}:{margin}:{hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:12]}"
+        self.device = device; J = path if isinstance(path, dict) else torch.load(path, map_location=device, weights_only=False); J = __import__("judged").judge_part(__import__("judged").read(path)) if "head" in J else J  # the judge inside the one model
+        self.margin = float(margin); self.nets = []; self.rng = np.random.default_rng(0); self.name = "joined" if isinstance(path, dict) else f"{pathlib.Path(path).name}:{margin}:{hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:12]}"
         self.worth = "s" in J  # worth_fit.py: it sees the cards themselves; judge_fit.py: only the computed scores
         for w in J["nets"]: n = (moves.Worth(J["s"], J["f"]) if self.worth else body(len(J["mu"]))).to(device).eval(); n.load_state_dict(w); self.nets.append(n)
         if not self.worth: self.mu, self.sd = (torch.tensor(J[k], device=device).float() for k in ("mu", "sd"))

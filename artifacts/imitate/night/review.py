@@ -131,8 +131,8 @@ seen_rows = lambda arms: [i for i, v in arms.items() if not isinstance(v, str)] 
 
 
 def main():
-    out, dev, files = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]; torch.set_num_threads(1); torch.set_num_interop_threads(1); assert L.sha(L.MODEL) == L.MODEL_SHA
-    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(L.MODEL, L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval()
+    out, dev, files = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3:]; torch.set_num_threads(1); torch.set_num_interop_threads(1)
+    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = L.network(rec, dev)
     a = Review(320, rec, 5) if dev == "cuda" else Review(96, rec)
     if dev == "cuda": a.encoder = lb.HalfPrecision
     else:

@@ -131,8 +131,8 @@ def positions(model, dev, games, seen, rng, low=1, top=9):
 
 def main():
     out, part, parts, dev, n = pathlib.Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], int(sys.argv[5])
-    torch.set_num_threads(1); torch.set_num_interop_threads(1); assert L.sha(L.MODEL) == L.MODEL_SHA
-    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(L.MODEL, L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval()
+    torch.set_num_threads(1); torch.set_num_interop_threads(1)
+    rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = L.network(rec, dev)
     a = Scout(320, rec, 5) if dev == "cuda" else Scout(96, rec)
     if dev == "cuda": a.encoder = lb.HalfPrecision
     else:

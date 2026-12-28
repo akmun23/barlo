@@ -8,6 +8,7 @@ usage: lookahead.py OUT FIRST_GAME LAST_GAME STEP [cpu|cuda] [together]"""
 import json, zlib, pathlib, sys, time
 import numpy as np, torch
 import antezero_sim as sim
+import judged
 import label_batch as lb
 import successor_actor as exact
 from antezero_agent.env import DECKS, BalatroVecEnv
@@ -16,14 +17,20 @@ from computed import sha
 from own_terminal_teacher import StartPool, _count
 
 SCHEMA = "lookahead-games-v1"
-MODEL = pathlib.Path("artifacts/imitate/night/best_u_8500.pt")
-MODEL_SHA = "6daa027213eae52dc8f75645105bbb27555e5b9a7cd9a9ba3dc8261b3d26be07"
+MODEL = pathlib.Path("artifacts/imitate/night/barlo_judged_v1.pt")  # the one model; the searches use its network
+MODEL_SHA = "6daa027213eae52dc8f75645105bbb27555e5b9a7cd9a9ba3dc8261b3d26be07"  # names that network in everything already recorded: its file before it was folded into MODEL
+NETWORK_SHA = "446f72c7"  # and its numbers inside MODEL (judged.digest)
 GAMES, WORLDS, BANK = 353_000_000_000, 354_000_000_000, 200_000
 SCREEN, CONFIRM = (4, 12), 32
 SHOP = (3, 4, 5, 6, 7, 8)
 NAMES = exact.CANONICAL_ACTIONS
 ORDER = (exact.JOKER_ACTION, exact.HAND_ACTION)
 BAD = ("truncated", "unsupported_public_evidence", "capacity_overflow", "dead_end")
+
+
+def network(rec, dev):
+    ck = judged.read(MODEL); assert ck["head"]["network_sha"].startswith(NETWORK_SHA)
+    return judged.network_part(ck, sim.balatro_obs_layout()[0], sim, rec, dev)
 
 
 def world(root, w):

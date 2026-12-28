@@ -4,8 +4,8 @@ import json, pathlib, sys, time
 import numpy as np, torch
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import search_base as L, judge
-lb, exact = L.lb, L.exact; out = pathlib.Path(sys.argv[1]); files, games = range(*map(int, sys.argv[2].split("-"))), int(sys.argv[3]); assert games <= 1000; out.mkdir(exist_ok=True); n = 300; START = L.MODEL
-rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = exact.load_successor(START, L.sim.balatro_obs_layout()[0], L.sim, rec, "cuda")[0].eval(); J = judge.Judge(*sys.argv[4].split(":"))
+lb, exact = L.lb, L.exact; out = pathlib.Path(sys.argv[1]); files, games = range(*map(int, sys.argv[2].split("-"))), int(sys.argv[3]); assert games <= 1000; out.mkdir(exist_ok=True); n = 300
+rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim)); model = L.network(rec, "cuda"); J = judge.Judge(*sys.argv[4].split(":"))
 env = L.BalatroVecEnv(n, threads=6, **exact.exact_options(L.research_options())); core = env._core; buf = (env._obs, env._sel, env._masks, env._specs, env._hctx); see = exact.Buffers(core, n); begin = time.time()
 with torch.inference_mode():
     for k in files:
