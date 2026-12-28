@@ -2,12 +2,14 @@
 //! a physical card's raw id or original suit. Actual world cards keep a
 //! separately sampled birth record; the ledger describes what is knowable
 //! before sampling, not which record the actual hidden card holds.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::card::{CardFace, HandSort};
 use crate::data::{Back, Enhancement, Rank, Suit};
 
 pub(crate) type Pips = (Suit, Rank);
+/// An observed slot in a public pips class and its predicted new face.
+pub(crate) type VisibleChange = (Pips, usize, CardFace);
 
 /// Initial prototypes are created in native lexicographic (suit, rank) order.
 /// The ordinal is unique, even when original pips repeat (Erratic).
@@ -68,6 +70,9 @@ enum Class {
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub(crate) struct PublicOriginLedger {
 	classes: BTreeMap<Pips, Class>,
+	// Public Standard-pack generation order, independent of raw sort_id.
+	next_witness_age: Option<u16>,
+	standard_offers: Vec<Option<(CardFace, Birth)>>,
 }
 
 fn base(f: CardFace) -> bool {
@@ -87,6 +92,11 @@ fn checked_high(records: &[Birth]) -> Result<Birth, OriginError> {
 		return Err(OriginError::Unknown);
 	};
 	let higher = |sort| a.tie_key(sort) > b.tie_key(sort);
+	// Observed pack chronology supplies relative age, not numeric UI ids.
+	// Do not certify mixed original-suit ordering across these later births.
+	if (a.proto_age >= 52 || b.proto_age >= 52) && a.origin != b.origin {
+		return Err(OriginError::Unknown);
+	}
 	if a == b || higher(HandSort::Rank) != higher(HandSort::Suit) {
 		return Err(OriginError::Inconsistent);
 	}
@@ -154,7 +164,7 @@ impl PublicOriginLedger {
 			};
 			records.push(birth);
 		}
-		Ok(Self { classes })
+		Ok(Self { classes, next_witness_age: Some(52), standard_offers: Vec::new() })
 	}
 
 	pub(crate) fn births(&self, face: Pips) -> Result<&[Birth], OriginError> {
@@ -173,6 +183,61 @@ impl PublicOriginLedger {
     pub(crate) fn forget_assignment(&mut self, pips:Pips) {
         if let Some(Class::Known { high,.. })=self.classes.get_mut(&pips) { *high=None; }
     }
+
+	/// The completed visible Standard pack is generated in public slot order.
+	/// Reserve ages even for unowned, hidden, or Stone offers; never recover
+	/// their concealed original suit from the native card object.
+	pub(crate) fn record_standard_offers(&mut self, offers: impl IntoIterator<Item=Option<CardFace>>) {
+		self.standard_offers.clear();
+		for appearance in offers {
+			let birth = self.next_witness_age.and_then(|age| {
+				self.next_witness_age = age.checked_add(1);
+				let face = appearance?;
+				let (origin, _) = face.pips?;
+				Some((face, Birth { origin, proto_age: age }))
+			});
+			self.standard_offers.push(birth);
+		}
+	}
+
+	pub(crate) fn clear_standard_offers(&mut self) {
+		self.standard_offers.clear();
+	}
+
+	/// Public slot continuity is exact only while the generated pack row is
+	/// tracked and the selected appearance is still the displayed witness.
+	pub(crate) fn take_standard_offer(&mut self, index: usize, len: usize, appearance: Option<CardFace>) -> Option<Birth> {
+		if self.standard_offers.len() != len || index >= len {
+			self.clear_standard_offers();
+			return None;
+		}
+		let (face, birth) = self.standard_offers.remove(index)?;
+		(appearance == Some(face)).then_some(birth)
+	}
+
+	/// Certify an absent class or a previously exact singleton. Distinct
+	/// births stay distinct even for equal appearances; the pair solver must
+	/// still establish assignment from public evidence. Unknown/multi-copy
+	/// classes, mixed original suits and inconsistent inventory stay gated.
+	pub(crate) fn acquired_standard(&mut self, appearance: CardFace, birth: Birth, before: &[CardFace]) -> Result<(), OriginError> {
+		let pips = appearance.pips.ok_or(OriginError::Unknown)?;
+		if birth.origin != pips.0 || birth.proto_age < 52 || before.iter().any(|f| f.pips != Some(pips)) {
+			return Err(OriginError::Inconsistent);
+		}
+		let class = match (self.classes.get(&pips), before) {
+			(None, []) => Class::Known { records: vec![birth], high: None },
+			(Some(Class::Known { records, .. }), [old]) if records.len() == 1 => {
+				let prior = records[0];
+				if prior.origin != birth.origin || prior.proto_age >= birth.proto_age {
+					return Err(OriginError::Unknown);
+				}
+				Class::Known { records: vec![prior, birth], high: Some(*old) }
+			}
+			_ => return Err(OriginError::Unknown),
+		};
+		self.classes.insert(pips, class);
+		Ok(())
+	}
 
 	/// Called only when a new offered card actually enters owned inventory.
 	/// If its birth is not certified by public generation history, lose only
@@ -234,6 +299,85 @@ impl PublicOriginLedger {
 		self.classes.remove(&from);
 		self.classes.insert(to, Class::Known { records: dst, high });
 		Ok(())
+	}
+
+
+	/// Preserve physical births through a completely witnessed visible conversion.
+	/// The caller constructs every occurrence from the public inventory and
+	/// visible hand slots; a raw ID or a concealed target is never a witness.
+	/// Check the *whole* settled display census and resolve every affected class
+	/// before changing anything. Multiple rank changes may cross into classes
+	/// vacated by another selected card, so settle them as one transaction.
+	pub(crate) fn transfer_visible_witnessed(
+		&mut self, before: &BTreeMap<Pips, Vec<Occurrence>>, changes: &[VisibleChange],
+		after: &BTreeMap<Pips, Vec<CardFace>>,
+	) -> Result<BTreeSet<Pips>, OriginError> {
+		let mut changed = BTreeMap::new();
+		let mut affected = BTreeSet::new();
+		for &(pips, slot, new) in changes {
+			let old = before.get(&pips).and_then(|v| v.get(slot)).ok_or(OriginError::Inconsistent)?.appearance;
+			let to = new.pips.ok_or(OriginError::Unknown)?;
+			if old.pips != Some(pips) || changed.insert((pips, slot), new).is_some() {
+				return Err(OriginError::Inconsistent);
+			}
+			if old != new {
+				affected.extend([pips, to]);
+			}
+		}
+		let mut predicted = BTreeMap::<Pips, Vec<CardFace>>::new();
+		for (&pips, slots) in before {
+			for (i, slot) in slots.iter().enumerate() {
+				if slot.appearance.pips != Some(pips) { return Err(OriginError::Inconsistent); }
+				let new = changed.get(&(pips, i)).copied().unwrap_or(slot.appearance);
+				predicted.entry(new.pips.ok_or(OriginError::Unknown)?).or_default().push(new);
+			}
+		}
+		for faces in predicted.values_mut() { faces.sort_unstable(); }
+		if predicted != *after { return Err(OriginError::Inconsistent); }
+
+		let mut settled = BTreeMap::<Pips, Vec<(Birth, CardFace)>>::new();
+		let mut seen = BTreeSet::new();
+		for &pips in &affected {
+			let slots = before.get(&pips).map(Vec::as_slice).unwrap_or_default();
+			let records = match slots {
+				[] if !self.classes.contains_key(&pips) => continue,
+				[one] => {
+					let [birth] = self.births(pips)? else { return Err(OriginError::Ambiguous); };
+					if one.appearance.pips != Some(pips) { return Err(OriginError::Inconsistent); }
+					vec![*birth]
+				}
+				[first, second] => {
+					let support = self.pair_support(pips, [*first, *second])?;
+					let [pair] = support.as_slice() else { return Err(OriginError::Ambiguous); };
+					pair.to_vec()
+				}
+				_ => return Err(OriginError::Ambiguous),
+			};
+			for (i, (&birth, slot)) in records.iter().zip(slots).enumerate() {
+				if !seen.insert(birth) { return Err(OriginError::Inconsistent); }
+				let new = changed.get(&(pips, i)).copied().unwrap_or(slot.appearance);
+				settled.entry(new.pips.ok_or(OriginError::Unknown)?).or_default().push((birth, new));
+			}
+		}
+		let mut replacement = BTreeMap::new();
+		for (pips, entries) in settled {
+			if entries.len() > 2 { return Err(OriginError::Ambiguous); }
+			let records = entries.iter().map(|(birth, _)| *birth).collect::<Vec<_>>();
+			let high = match entries.as_slice() {
+				[(a, first), (_, second)] if first != second => match checked_high(&records) {
+					Ok(h) => Some(if h == *a { *first } else { *second }),
+					// Relative age is still known but a mixed later original-suit
+					// UI comparison is not. Keep distinct birth records only.
+					Err(OriginError::Unknown) => None,
+					Err(e) => return Err(e),
+				},
+				_ => None,
+			};
+			replacement.insert(pips, Class::Known { records, high });
+		}
+		for pips in &affected { self.classes.remove(pips); }
+		self.classes.extend(replacement);
+		Ok(affected)
 	}
 
 	/// Validate settled public owned-deck counts. Partial removal or new
@@ -404,6 +548,109 @@ impl PublicOriginLedger {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn witnessed_standard_offer_slots_do_not_merge_births_or_guess_hidden_origin() {
+		let suit = Suit::Spades;
+		let rank = Rank::Two;
+		let old = card(suit, rank, Enhancement::Base);
+		let new = card(suit, rank, Enhancement::Bonus);
+		let roster = Suit::ALL.into_iter().flat_map(|s| Rank::ALL.into_iter().map(move |r| card(s, r, Enhancement::Base))).collect::<Vec<_>>();
+		let mut ledger = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
+		ledger.record_standard_offers([Some(new), None, Some(new)]);
+		let second = ledger.take_standard_offer(2, 3, Some(new)).expect("visible exact slot");
+		let first = ledger.take_standard_offer(0, 2, Some(new)).expect("visible earlier slot");
+		assert!(first.proto_age() < second.proto_age());
+		assert_eq!(ledger.take_standard_offer(0, 1, None), None);
+		ledger.acquired_standard(new, first, &[old]).expect("certified singleton plus exact visible offer");
+		let births = ledger.births((suit, rank)).expect("both distinct records");
+		assert_eq!(births.len(), 2);
+		assert_ne!(births[0], births[1]);
+		let slots = [old, new].map(|appearance| Occurrence { appearance, sorted: [None; 2] });
+		assert_eq!(ledger.pair_support((suit, rank), slots).expect("witnessed appearances"), vec![[births[0], births[1]]]);
+		assert!(ledger.acquired_standard(new, second, &[old, new]).is_err());
+		ledger.record_standard_offers([Some(new)]);
+		assert_eq!(ledger.take_standard_offer(0, 1, Some(old)), None);
+		ledger.record_standard_offers([Some(new)]);
+		assert_eq!(ledger.take_standard_offer(0, 2, Some(new)), None);
+		let mut raw = PublicOriginLedger::default();
+		raw.record_standard_offers([Some(new)]);
+		assert_eq!(raw.take_standard_offer(0, 1, Some(new)), None);
+		let mut identical = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
+		identical.record_standard_offers([Some(old)]);
+		let birth = identical.take_standard_offer(0, 1, Some(old)).expect("exact public selected slot");
+		identical.acquired_standard(old, birth, &[old]).expect("two known but indistinguishable appearances");
+		let tied = [Occurrence { appearance: old, sorted: [None; 2] }; 2];
+		assert_eq!(identical.pair_support((suit, rank), tied).expect("two possible public assignments").len(), 2);
+		assert!(checked_high(&[Birth { origin: Suit::Clubs, proto_age: 0 }, birth]).is_err());
+	}
+
+
+	fn witnesses(roster: &[CardFace]) -> BTreeMap<Pips, Vec<Occurrence>> {
+		let mut out = BTreeMap::<_, Vec<Occurrence>>::new();
+		for &appearance in roster {
+			if let Some(pips) = appearance.pips { out.entry(pips).or_default().push(Occurrence { appearance, sorted: [None;2] }); }
+		}
+		out
+	}
+	fn predicted_faces(before: &BTreeMap<Pips, Vec<Occurrence>>, changes: &[VisibleChange]) -> BTreeMap<Pips, Vec<CardFace>> {
+		let mut out = BTreeMap::<_, Vec<CardFace>>::new();
+		for (&pips, slots) in before {
+			for (i, slot) in slots.iter().enumerate() {
+				let face = changes.iter().find(|&&(p,j,_)| p==pips && i==j).map_or(slot.appearance, |&(_,_,f)| f);
+				out.entry(face.pips.expect("visible fixture")).or_default().push(face);
+			}
+		}
+		for faces in out.values_mut() { faces.sort_unstable(); }
+		out
+	}
+
+	#[test]
+	fn witnessed_batch_strength_and_death_keep_target_births_without_aliasing() {
+		let roster = Suit::ALL.into_iter().flat_map(|s| Rank::ALL.into_iter().map(move |r| card(s,r,Enhancement::Base))).collect::<Vec<_>>();
+		let mut ledger = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
+		let a = (Suit::Spades,Rank::Two);
+		let b = (Suit::Spades,Rank::Three);
+		let c = (Suit::Spades,Rank::Four);
+		let ages = [a,b,c].map(|p| ledger.births(p).expect("known singleton")[0]);
+		let mut before = witnesses(&roster);
+		before.get_mut(&a).unwrap()[0].appearance.enhancement = Enhancement::Bonus;
+		before.get_mut(&b).unwrap()[0].appearance.enhancement = Enhancement::Steel;
+		let changes = [(a,0,CardFace{pips:Some(b),..before[&a][0].appearance}),(b,0,CardFace{pips:Some(c),..before[&b][0].appearance})];
+		let after = predicted_faces(&before,&changes);
+		assert_eq!(ledger.transfer_visible_witnessed(&before,&changes,&after).unwrap(), BTreeSet::from([a,b,c]));
+		assert!(ledger.births(a).is_err());
+		assert_eq!(ledger.births(b).unwrap(), &[ages[0]]);
+		assert_eq!(ledger.births(c).unwrap().iter().copied().collect::<BTreeSet<_>>(),BTreeSet::from([ages[1],ages[2]]));
+		let pairs = [after[&c][0],after[&c][1]].map(|appearance| Occurrence { appearance, sorted: [None;2] });
+		assert_eq!(ledger.pair_support(c,pairs).unwrap().len(),1);
+
+		let mut ledger = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
+		let target = (Suit::Hearts,Rank::Two);
+		let source = (Suit::Spades,Rank::Five);
+		let original = [target,source].map(|p|ledger.births(p).unwrap()[0]);
+		let mut before = witnesses(&roster);
+		before.get_mut(&source).unwrap()[0].appearance.enhancement = Enhancement::Glass;
+		let source_face = before[&source][0].appearance;
+		let changes = [(target,0,source_face)];
+		let after = predicted_faces(&before,&changes);
+		let mut contradictory=after.clone(); contradictory.get_mut(&source).unwrap().pop();
+		let saved=ledger.clone();
+		assert_eq!(ledger.transfer_visible_witnessed(&before,&changes,&contradictory),Err(OriginError::Inconsistent));
+		assert_eq!(ledger,saved);
+		ledger.transfer_visible_witnessed(&before,&changes,&after).expect("exact observed Death");
+		assert!(ledger.births(target).is_err());
+		assert_eq!(ledger.births(source).unwrap().iter().copied().collect::<BTreeSet<_>>(),BTreeSet::from(original));
+		assert_ne!(original[0].origin(), original[1].origin());
+		let identical = [Occurrence { appearance: source_face, sorted: [None;2] };2];
+		assert_eq!(ledger.pair_support(source,identical).unwrap().len(),2,"a known birth multiset is not a known assignment");
+		let mut unqualified = ledger.clone();
+		let next = witnesses(&after.values().flatten().copied().collect::<Vec<_>>());
+		let from = (source,0,CardFace { pips:Some(c), ..source_face });
+		let next_after=predicted_faces(&next,&[from]);
+		assert_eq!(unqualified.transfer_visible_witnessed(&next,&[from],&next_after),Err(OriginError::Ambiguous));
+		assert_eq!(unqualified,ledger);
+	}
 
 	fn card(s: Suit, r: Rank, enhancement: Enhancement) -> CardFace {
 		CardFace {

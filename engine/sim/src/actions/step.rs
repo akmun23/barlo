@@ -1,7 +1,8 @@
 //! Action execution and play previews.
 
 use super::parse::{Action, ActionError};
-use crate::card::CardMask;
+use crate::card::{AnyCard, CardFace, CardMask};
+use crate::data::PackKind;
 use crate::event::{self, Event};
 use crate::game::{Area, Game, Hand};
 use crate::joker_belief::JokerBelief;
@@ -175,6 +176,15 @@ pub(crate) fn preview_hand(g: &mut Game, mask: CardMask) -> Result<f64, ActionEr
 
 /// Uses the `i`-th card of `area` with the hand cards `targets`.
 fn use_from(g: &mut Game, area: Area, i: u8, targets: CardMask) {
-	let c = g.areas.remove(area, usize::from(i));
-	shop::use_card(g, c, Some(area), targets);
+	let index = usize::from(i);
+	let standard_birth = if area == Area::PackCards && g.pack.open.is_some_and(|p| p.kind == PackKind::Standard) {
+		let row = &g.areas.pack_cards;
+		let appearance = match &row[index] {
+			AnyCard::Playing(c) if !c.core.face_down => Some(CardFace::of(c)),
+			_ => None,
+		};
+		g.areas.public_origins.take_standard_offer(index, row.len(), appearance)
+	} else { None };
+	let c = g.areas.remove(area, index);
+	shop::use_card(g, c, Some(area), targets, standard_birth);
 }

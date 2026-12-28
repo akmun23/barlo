@@ -1088,6 +1088,11 @@ pub(crate) fn redeal_unseen<K: Ord>(
 				if !evidence.is_empty() {
 					evidence.deal(&mut areas.deck, seed)?;
 				}
+                if areas.hidden_sort_anchors.is_empty() {
+                    crate::belief::transition::condition_unmarked_birth_pair_order(
+                        &areas.public_origins, &evidence, &mut areas.deck,
+                    );
+                }
 				let row = areas.deck[..n]
 					.iter()
 					.map(crate::card::CardFace::of)
