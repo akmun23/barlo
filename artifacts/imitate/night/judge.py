@@ -8,6 +8,7 @@ import moves
 import numpy as np
 import successor_actor as exact
 import torch
+from successor_mechanic_candidates import _key, copy_orders, copy_targets, group
 
 N = exact.CANONICAL_ACTIONS
 ANY = N.index("PLAY")
@@ -35,6 +36,27 @@ def body(n):
     )
 
 
+def copy_repairs(obs):
+    """New public order proposals only where a known inactive copy has a partner.
+
+    This is not a forced reorder. The existing learned judge evaluates the
+    alternatives with native previews, including other legal choices.
+    """
+    jokers = group(obs, "jokers")
+    jokers = jokers[jokers[:, 0] > 0]
+    keys = tuple(_key(row) for row in jokers)
+    debuffed = tuple(bool(row[6]) for row in jokers)
+    current = copy_targets(keys, debuffed)
+    if not current or all(x is not None for x in current.values()):
+        return ()
+    old = sum(x is not None for x in current.values())
+    return tuple(
+        order
+        for order in copy_orders(keys, debuffed)
+        if sum(x is not None for x in copy_targets(keys, debuffed, order).values()) > old
+    )
+
+
 class Judge:
     def __init__(self, path, margin, device="cuda"):
         self.device = device
@@ -45,6 +67,7 @@ class Judge:
         self.margin = float(margin)
         self.nets = []
         self.rng = np.random.default_rng(0)
+        self.copy_review = False
         self.name = (
             "joined"
             if isinstance(path, dict)
@@ -148,17 +171,23 @@ class Judge:
         if what:
             more = []
             for j in dict.fromkeys(r):
-                if not self.close(b[0][j], packet.values[j][packet.plays[j] > 0]):
+                close = self.close(b[0][j], packet.values[j][packet.plays[j] > 0])
+                if not b[2][j, exact.JOKER_ACTION]:
+                    repair = ()
+                else:
+                    repair = copy_repairs(b[0][j]) if self.copy_review else ()
+                if not close and not repair:
                     continue
-                more += [(j, int(x), ()) for x in SALES[b[2][j, SALES] > 0] if x != a[j]] + (
-                    [
-                        (j, exact.JOKER_ACTION, tuple(int(x) for x in q if x >= 0))
+                if close:
+                    more += [(j, int(x), ()) for x in SALES[b[2][j, SALES] > 0] if x != a[j]]
+                if b[2][j, exact.JOKER_ACTION]:
+                    native = (
+                        tuple(int(x) for x in q if x >= 0)
                         for q, ok, z in zip(packet.order_picks[j], packet.order_valid[j], packet.order_selector[j])
                         if ok and z == exact.JOKER_SELECTOR and (np.diff(q[q >= 0]) < 0).any()
-                    ]
-                    if b[2][j, exact.JOKER_ACTION]
-                    else []
-                )
+                    )
+                    orders = dict.fromkeys((*native, *repair))
+                    more += [(j, exact.JOKER_ACTION, q) for q in orders]
             seen = what(
                 [r[k] for k, _ in extra] + [x[0] for x in more],
                 [(act[k], tuple(picks[k])) for k, _ in extra] + [x[1:] for x in more],

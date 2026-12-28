@@ -83,9 +83,14 @@ if os.environ.get("JUDGE"):
     JUDGE = judge.Judge(*os.environ["JUDGE"].split(":"))
     head["judge"] = JUDGE.name
 AHEAD = None
+if os.environ.get("BARLO_COPY_ORDER_REVIEW") and ONE is None:
+    raise ValueError("copy order review requires the combined player")
 if ONE:
     assert not any(os.environ.get(k) for k in ("JUDGE", "USEFUL", "COMMITTEE", "AHEAD"))
     head["one"] = ONE.head
+    if os.environ.get("BARLO_COPY_ORDER_REVIEW"):
+        ONE.judge.copy_review = True
+        head["copy_order_review"] = "public-compatible-repair-proposals-v1"
 if ONE or os.environ.get("AHEAD"):
     import whatif
 
@@ -147,6 +152,28 @@ def act(b, packet, on):
         scripts = core.recorded_scripts([int(on[j]) for j in k])
         roots = [dict(script=x, at=L._count(x), deck=L.DECKS[job[int(on[j])][1]]) for j, x in zip(k, scripts)]
         AHEAD.take(roots)
+        if ONE and ONE.judge.copy_review:
+            # New early copy reviews replay more roots. Only compare previews
+            # whose complete public packet agrees with the actual decision.
+            valid = set()
+            for i, j in enumerate(k):
+                try:
+                    _, rb, rp = AHEAD.input_rows(AHEAD.reset([(i, 0)], False))
+                    if all(
+                        np.array_equal(x[j : j + 1], y)
+                        for x, y in zip((*b, *packet.arrays()), (*rb, *rp.arrays()), strict=True)
+                    ):
+                        valid.add(i)
+                except (ValueError, RuntimeError, exact.UnsupportedPublicEvidence, exact.CapacityOverflow):
+                    continue
+            chosen = [n for n, j in enumerate(rows) if k[j] in valid]
+            out = [None] * len(rows)
+            if chosen:
+                for n, value in zip(
+                    chosen, whatif.best_after(AHEAD, roots, [(k[rows[n]], moves[n]) for n in chosen]), strict=True
+                ):
+                    out[n] = value
+            return out
         return whatif.best_after(AHEAD, roots, [(k[j], m) for j, m in zip(rows, moves)])
 
     if ONE:

@@ -452,15 +452,31 @@ def test_long_order_and_terminal_status():
 def test_copy_target_chains_incompatible_and_physical_order():
     from successor_mechanic_candidates import copy_orders, copy_targets
 
-    row = ('j_blueprint','j_four_fingers','j_brainstorm','j_joker','j_blueprint')
+    row = ("j_blueprint", "j_four_fingers", "j_brainstorm", "j_joker", "j_blueprint")
     visible = (False,) * len(row)
     assert copy_targets(row, visible) == {0: None, 2: None, 4: None}
     orders = copy_orders(row, visible)
     assert orders and all(sorted(p) == list(range(len(row))) for p in orders)
-    assert any(copy_targets(row, visible, p) == {0:3,2:3,4:3} for p in orders)
-    assert copy_targets(('j_brainstorm','j_blueprint','j_joker'), (False,False,False)) == {0:None,1:2}
-    assert copy_targets(('j_blueprint','j_brainstorm','j_joker'), (False,False,False)) == {0:None,1:None}
-    assert copy_targets(('j_blueprint','j_joker'), (False,True)) == {0:None}
-    assert copy_targets(('j_blueprint',None), (False,False)) is None
-    assert copy_orders(('j_blueprint','j_four_fingers'), (False,False)) == ()
-    assert (0,1,3,2) in copy_orders(('j_joker','j_blueprint','j_four_fingers','j_burglar'), (False,)*4)
+    assert any(copy_targets(row, visible, p) == {0: 3, 2: 3, 4: 3} for p in orders)
+    assert copy_targets(("j_brainstorm", "j_blueprint", "j_joker"), (False, False, False)) == {0: None, 1: 2}
+    assert copy_targets(("j_blueprint", "j_brainstorm", "j_joker"), (False, False, False)) == {0: None, 1: None}
+    assert copy_targets(("j_blueprint", "j_joker"), (False, True)) == {0: None}
+    assert copy_targets(("j_blueprint", None), (False, False)) is None
+    assert copy_orders(("j_blueprint", "j_four_fingers"), (False, False)) == ()
+    assert (0, 1, 3, 2) in copy_orders(("j_joker", "j_blueprint", "j_four_fingers", "j_burglar"), (False,) * 4)
+
+
+def test_copy_repair_proposal_only_if_target_is_inactive():
+    from night.judge import copy_repairs
+
+    obs, _, _, _ = fixture(j=3)
+    row = group(obs, "jokers")
+    row[:3, 1] = [center("j_blueprint"), center("j_four_fingers"), center("j_joker")]
+    assert copy_repairs(obs)
+    assert all(
+        c.copy_targets(("j_blueprint", "j_four_fingers", "j_joker"), (False,) * 3, o)[0] == 2 for o in copy_repairs(obs)
+    )
+    row[:3, 1] = [center("j_blueprint"), center("j_joker"), center("j_four_fingers")]
+    assert copy_repairs(obs) == ()
+    row[1, 7] = 1
+    assert copy_repairs(obs) == ()
