@@ -25,17 +25,36 @@ n = int(os.environ.get("BARLO_ARENA_SLOTS", "384" if dev == "cuda" else "64"))
 encoder = lb.HalfPrecision if dev == "cuda" else None
 if dev == "cpu":
     torch.set_num_threads(int(os.environ.get("BARLO_CPU_THREADS", "4")))
-BASE = 355_000_080_000
-assert 0 <= first and first + count <= 20_000
+BASE = int(os.environ.get("BARLO_ARENA_BASE", "355000080000"))
+assert 0 <= first and count > 0 and first + count <= 20_000
+if BASE != 355_000_080_000:
+    import seed_ledger
+
+    reserved = seed_ledger.load()["runs"].get(str(BASE))
+    if not reserved or not BASE <= BASE + first < BASE + first + count <= reserved["seed_range"][1]:
+        raise ValueError("new arena panel must have a matching seed-ledger reservation")
 rec = exact.native_receipt_fields(exact.native_binary_sha(L.sim))
 
 ONE = (
     judged.Judged(path, L.sim.balatro_obs_layout()[0], L.sim, rec, dev).eval() if judged.is_judged(path) else None
 )  # a whole player in one file: nothing to be set
 model = None if ONE else exact.load_successor(path, L.sim.balatro_obs_layout()[0], L.sim, rec, dev)[0].eval()
+cpu_encoder = os.environ.get("BARLO_ARENA_CPU_ENCODER", "torch")
+if cpu_encoder != "torch":
+    if dev != "cpu" or cpu_encoder not in ("ov-f32", "ov-bf16"):
+        raise ValueError("unsupported CPU arena encoder")
+    if os.environ.get("COMMITTEE"):
+        raise ValueError("accelerated CPU encoder is not supported with a committee")
+    from cpu_encoder import encoder as accelerated_encoder
+
+    encoder = accelerated_encoder(ONE.network if ONE else model, cpu_encoder[3:], torch.get_num_threads())
+    if ONE:
+        ONE.encoder_type = encoder
 head = dict(model=L.sha(path), native=rec["native"], base=BASE)
 if dev != "cuda" or n != 384:
     head["execution"] = {"device": dev, "slots": n, "precision": "fp32" if dev == "cpu" else "fp16"}
+    if cpu_encoder != "torch":
+        head["execution"].update(encoder=cpu_encoder, precision=cpu_encoder[3:])
 JUDGE = None
 if os.environ.get("USEFUL"):
     head["useful"] = 1  # no move that lays things in the order they are in

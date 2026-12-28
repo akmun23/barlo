@@ -95,6 +95,7 @@ class Judged(torch.nn.Module):
         self.judge = judge.Judge(judge_part(ck), ck["head"]["margin"], device)
         self.nets = torch.nn.ModuleList(self.judge.nets)  # the judge's numbers are parameters of this one model
         self.device, self.useful, self.head = device, judge.useful, ck["head"]
+        self.encoder_type = None
 
     def act(self, b, packet, preview):
         """b: the raw arrays of the engine; preview(rows, moves): whatif.best_after for them. -> actions, picks, number of moves the judge replaced"""
@@ -112,7 +113,7 @@ class Judged(torch.nn.Module):
             x,
             b[0],
             c,
-            encoder_type=HalfPrecision if self.device == "cuda" else None,
+            encoder_type=HalfPrecision if self.device == "cuda" else self.encoder_type,
             amp=self.device == "cuda",
         )
         a, p, *_ = exact.macros(self.network, o, c, legal, spec, b[4])

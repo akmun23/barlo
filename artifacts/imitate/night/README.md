@@ -10,3 +10,5 @@ BARLO_ARENA_DEVICE=cpu BARLO_ARENA_SLOTS=64 BARLO_CPU_THREADS=4 python artifacts
 ```
 
 The CPU variant records its different precision and batch shape; compare candidates on matched execution settings. `ORDERED_CLEAR_HEAD` and `ORDERED_CLEAR_BANK` enable the learned, public-redraw ordered-play check only for research. With neither set, the combined policy remains unchanged. The optional evaluator uses exact legal candidate orders, confirms the chosen alternative in separate public worlds and intervenes only on a verified last-hand loss-to-clear transition. No model or training data is committed here.
+
+For CPU research, the optional OpenVINO dependency enables `BARLO_ARENA_CPU_ENCODER=ov-f32` or `ov-bf16`. These are separate execution modes, not identical-policy guarantees: FP32 matched all 150 terminal results and 149 full result rows in one paired panel. Keep encoder, native and slots identical when comparing candidates. To use a fresh evaluation panel, set `BARLO_ARENA_BASE` to the start of a reserved range in the private seed ledger; both arms must use that range. The default remains the existing PyTorch execution.
