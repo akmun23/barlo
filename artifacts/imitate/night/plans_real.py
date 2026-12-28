@@ -18,71 +18,7 @@ L, lb, exact, N = Q.L, Q.lb, Q.exact, Q.N
 class Real(Q.Plans):
     """outcomes: (judged at the next shop, 1/0 won in the end)"""
 
-    @torch.no_grad()
-    def outcomes(self, model, dev, tasks):
-        res, queue, job, step = {}, iter(tasks), [None] * self.n, np.zeros(self.n, int)
-        live, blinds = np.zeros(self.n, np.uint8), np.zeros(self.n, int)
-        seen = [None] * self.n
-        while True:
-            fresh = {int(k): t for k, t in zip(np.flatnonzero(live == 0), queue)}
-            for k, t in fresh.items():
-                job[k] = t
-                seen[k] = None
-            if fresh:
-                for k in self.redraw([(i, L.world(self.rows[i], w)) for i, _, w in fresh.values()], list(fresh)):
-                    res[fresh.pop(k)] = None
-                if not fresh and not live.any():
-                    continue
-                k = np.array(sorted(fresh), int)
-                live[k], blinds[k], step[k] = 1, 0, 0
-            if not live.any():
-                return res
-            act, picks = np.full(self.n, -1, np.int32), np.full((self.n, exact.WIDTH), -1, np.int32)
-            planned = [k for k in np.flatnonzero(live) if step[k] < len(job[k][1])]
-            going = live.copy()
-            going[planned] = 0
-            while going.any():
-                try:
-                    on, a, p = self.decide(model, dev, going)
-                    act[on], picks[on] = a, p
-                    break
-                except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
-                    for k in {int(x[0]) for x in e.details}:
-                        res[job[k]] = None
-                        live[k] = going[k] = 0
-            for k in planned:
-                a, p = job[k][1][step[k]]
-                act[k], picks[k] = a, exact.pad_macro(a, p)
-            on = np.flatnonzero(live)
-            if not len(on):
-                continue
-            info = self.core.step_active(act, picks, live, *self.buf)
-            step[on] += 1
-            assert not info["illegal"][on].any()
-            blinds[on] += info["blinds"][on]
-            for k in on:
-                if any(info[q][k] for q in L.BAD):
-                    res[job[k]] = None
-                    live[k] = 0
-            for k, (won, _) in exact.successor_terminal_status(info, live):
-                res[job[k]] = (float(won) if seen[k] is None else seen[k], float(won))
-                live[k] = 0
-            due = np.array(
-                [
-                    live[k] and seen[k] is None and blinds[k] >= 1 and self.buf[0][k, :10].argmax() == 3
-                    for k in range(self.n)
-                ],
-                np.uint8,
-            )
-            while due.any():
-                try:
-                    for k, v in zip(*self.worth(model, dev, due), strict=True):
-                        seen[k] = round(float(v), 4)
-                    break
-                except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
-                    for k in {int(x[0]) for x in e.details}:
-                        res[job[k]] = None
-                        live[k] = due[k] = 0
+    terminal_pairs = True
 
 
 def main():
@@ -105,6 +41,12 @@ def main():
 
         a.encoder = encoder(model, "bf16", 1)
     a.corrected(model)
+    existing = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
+    if any(r.get("plan_schema") != Q.PLAN_SCHEMA or r.get("world_count") != W for r in existing):
+        raise ValueError("use a new output file for this public-prefix evidence run")
+    done = {
+        (r["root"]["seed"], r["root"]["deck"], r["root"]["at"], tuple(Q.key(p) for p in r["plans"])) for r in existing
+    }
     T = []
     for f in sys.argv[6:]:
         for x in open(f):
@@ -123,6 +65,12 @@ def main():
     T = [T[k] for k in np.random.default_rng(3).permutation(len(T))][part::parts][
         :: -1 if __import__("os").environ.get("BACK") else 1
     ]
+    unique = {}
+    for r, plans, gain in T:
+        k = (r["seed"], r["deck"], r["at"], tuple(Q.key(p) for p in plans))
+        if k not in done:
+            unique.setdefault(k, (r, plans, gain))
+    T = list(unique.values())
     print(len(T), "positions", flush=True)
     begin = time.time()
     size = 6 if dev == "cpu" else 24
@@ -134,6 +82,8 @@ def main():
             h.writelines(
                 json.dumps(
                     dict(
+                        plan_schema=Q.PLAN_SCHEMA,
+                        world_count=W,
                         root={k: v for k, v in r.items() if k not in ("script", "fingerprint")},
                         plans=v,
                         names=[[N[m[0]] for m in p] for p in v],

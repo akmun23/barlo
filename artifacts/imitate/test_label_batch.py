@@ -604,3 +604,26 @@ def test_source_macro_is_actor_validated_and_protected_without_preference(monkey
         raise ValueError("masked source")
     monkeypatch.setattr(lb.exact, "decision_disposition", illegal)
     assert lb.protect_source_macro(root, own, inputs, packet) == (None, "actor_illegal")
+
+
+def test_shop_plan_public_prefix_guard(monkeypatch):
+    from night.review_plans import Plans, key
+
+    buy = (next(i for i, name in enumerate(lb.NAMES) if name.startswith("BUY_")), (0,))
+    sell = (next(i for i, name in enumerate(lb.NAMES) if name.startswith("SELL_")), (0,))
+    plan = (buy, sell)
+    assert key(plan) != key((sell, buy))
+    a = object.__new__(Plans)
+    monkeypatch.setattr(a, "keys", lambda on: [b"same", b"changed", b"same"])
+    monkeypatch.setattr(a, "concealed", lambda on: [False, False, True])
+    tasks = [(0, plan, w) for w in range(3)]
+    live = np.ones(3, np.uint8)
+    act = np.full(3, -1, np.int32)
+    picks = np.full((3, exact.WIDTH), -1, np.int32)
+    res = {}
+    a.planned_moves(tasks, np.ones(3, int), live, {(0, plan): (b"root", b"same")}, res, act, picks)
+    assert live.tolist() == [1, 0, 0]
+    assert act.tolist() == [sell[0], -1, -1]
+    assert res == {tasks[1]: None, tasks[2]: None}
+    res[tasks[0]] = 1.0
+    assert all(v is None for v in a.complete_plans(res).values())

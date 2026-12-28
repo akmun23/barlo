@@ -19,13 +19,88 @@ import review as R
 L, lb, exact, S, N = R.L, R.lb, R.exact, R.S, R.N
 FIRST, MORE, LAST, PLANS = 12, 36, 64, 14
 WORLDS = int(os.environ.get("WORLDS", "0"))
+PLAN_SCHEMA = "public-prefix-v1"
 STAYS = np.array(
     [x.startswith(("BUY_", "SELL_")) and not x.startswith("BUY_USE") or x.startswith("REORDER") for x in N]
 )  # after these the player knows no more than before
-key = lambda plan: tuple(sorted((a, *q) for a, q in plan[:-1] if a not in L.ORDER)) + (plan[-1],)  # noqa: E731
+
+
+def key(plan):
+    """Only identical ordered sequences are interchangeable; buys, sales and reorders can change later targets."""
+    return tuple((int(a), tuple(p)) for a, p in plan)
 
 
 class Plans(S.Scout):
+    terminal_pairs = False
+
+    def prefixes(self, tasks):
+        """Record the full public input before every step in the proposal's reference world.
+
+        A later redraw may show a different card, voucher, or joker. A positional
+        selector from the reference world must never be forced on that state.
+        """
+        plans = list(dict.fromkeys((i, p) for i, p, _ in tasks))
+        expected = {}
+        for start in range(0, len(plans), self.n):
+            job = plans[start : start + self.n]
+            lanes = list(range(len(job)))
+            bad = self.redraw([(i, L.world(self.rows[i], 0)) for i, _ in job], lanes)
+            live = np.zeros(self.n, np.uint8)
+            live[: len(job)] = 1
+            live[bad] = 0
+            on = np.flatnonzero(live)
+            if len(on) and not all(self.verify(on, [job[k][0] for k in on])):
+                raise ValueError("reference plan root differs from its public source")
+            trace = [[] for _ in job]
+            for step in range(max(len(p) for _, p in job)):
+                on = np.flatnonzero(live)
+                if not len(on):
+                    break
+                signatures = self.keys(on)
+                hidden = self.concealed(on)
+                act, picks = np.full(self.n, -1, np.int32), np.full((self.n, exact.WIDTH), -1, np.int32)
+                for k, sig, concealed in zip(on, signatures, hidden, strict=True):
+                    plan = job[k][1]
+                    if step == len(plan) or (concealed and step > 0):
+                        live[k] = 0
+                        continue
+                    trace[k].append(sig)
+                    a, p = plan[step]
+                    act[k], picks[k] = a, exact.pad_macro(a, p)
+                on = np.flatnonzero(live)
+                if not len(on):
+                    break
+                info = self.core.step_active(act, picks, live, *self.buf)
+                for k in on:
+                    if info["illegal"][k] or any(info[q][k] for q in L.BAD):
+                        trace[k].clear()
+                        live[k] = 0
+                    elif info["terminated"][k]:
+                        live[k] = 0
+            expected.update((pair, tuple(t)) for pair, t in zip(job, trace, strict=True) if len(t) == len(pair[1]))
+        return expected
+
+    def planned_moves(self, job, step, live, expected, res, act, picks):
+        planned = np.array([k for k in np.flatnonzero(live) if step[k] < len(job[k][1])], dtype=np.int64)
+        if not len(planned):
+            return planned
+        for k, sig, hidden in zip(planned, self.keys(planned), self.concealed(planned), strict=True):
+            prefix = expected.get(job[k][:2])
+            if prefix is None or sig != prefix[step[k]] or (hidden and step[k] > 0):
+                res[job[k]] = None
+                live[k] = 0
+                continue
+            a, p = job[k][1][step[k]]
+            act[k], picks[k] = a, exact.pad_macro(a, p)
+        return planned
+
+    @staticmethod
+    def complete_plans(res):
+        # Dropping only divergent worlds conditions the result on the outcome.
+        # Do not qualify any arm whose fixed sequence failed on even one redraw.
+        missing = {t[:2] for t, value in res.items() if value is None}
+        return {t: None if t[:2] in missing else value for t, value in res.items()}
+
     @torch.no_grad()
     def draw(self, model, dev, jobs):
         """jobs: (root, heat); the moves up to and with the first one that shows something new."""
@@ -82,23 +157,25 @@ class Plans(S.Scout):
                 info = self.core.step_active(act, picks, live, *self.buf)
                 for k in on:
                     plans[k].append((int(act[k]), tuple(int(x) for x in picks[k] if x >= 0)))
-                    if not STAYS[act[k]] or not 3 <= self.buf[0][k, :10].argmax() <= 8:
+                    invalid = info["illegal"][k] or any(info[q][k] for q in L.BAD)
+                    if invalid or not STAYS[act[k]] or not 3 <= self.buf[0][k, :10].argmax() <= 8:
                         live[k] = 0
-                        whole[k] = not info["illegal"][
-                            k
-                        ]  # with nothing else to do the engine leaves the shop by itself
+                        whole[k] = not invalid  # the engine can leave the shop by itself
             out += [tuple(p) if ok else None for p, ok in zip(plans, whole)]
         return out
 
     @torch.no_grad()
     def outcomes(self, model, dev, tasks):
         """As in search_base.py, but the task begins with a whole plan."""
+        expected = self.prefixes(tasks)
         res, queue, job, step = {}, iter(tasks), [None] * self.n, np.zeros(self.n, int)
         live, blinds = np.zeros(self.n, np.uint8), np.zeros(self.n, int)
+        seen = [None] * self.n
         while True:
             fresh = {int(k): t for k, t in zip(np.flatnonzero(live == 0), queue)}
             for k, t in fresh.items():
                 job[k] = t
+                seen[k] = None
             if fresh:
                 for k in self.redraw([(i, L.world(self.rows[i], w)) for i, _, w in fresh.values()], list(fresh)):
                     res[fresh.pop(k)] = None
@@ -107,9 +184,9 @@ class Plans(S.Scout):
                 k = np.array(sorted(fresh), int)
                 live[k], blinds[k], step[k] = 1, 0, 0
             if not live.any():
-                return res
+                return self.complete_plans(res)
             act, picks = np.full(self.n, -1, np.int32), np.full((self.n, exact.WIDTH), -1, np.int32)
-            planned = [k for k in np.flatnonzero(live) if step[k] < len(job[k][1])]
+            planned = self.planned_moves(job, step, live, expected, res, act, picks)
             going = live.copy()
             going[planned] = 0
             while going.any():
@@ -121,9 +198,6 @@ class Plans(S.Scout):
                     for k in {int(x[0]) for x in e.details}:
                         res[job[k]] = None
                         live[k] = going[k] = 0
-            for k in planned:
-                a, p = job[k][1][step[k]]
-                act[k], picks[k] = a, exact.pad_macro(a, p)
             on = np.flatnonzero(live)
             if not len(on):
                 continue
@@ -136,16 +210,23 @@ class Plans(S.Scout):
                     res[job[k]] = None
                     live[k] = 0
             for k, (won, _) in exact.successor_terminal_status(info, live):
-                res[job[k]] = float(won)
+                win = float(won)
+                res[job[k]] = (win if seen[k] is None else seen[k], win) if self.terminal_pairs else win
                 live[k] = 0
-            due = (
-                live.astype(bool) & (not self.to_end) & (blinds >= self.deep) & (self.buf[0][:, :10].argmax(1) == 3)
-            ).astype(np.uint8)
+            target = 1 if self.terminal_pairs else self.deep
+            due = (live.astype(bool) & (blinds >= target) & (self.buf[0][:, :10].argmax(1) == 3)).astype(np.uint8)
+            if self.terminal_pairs:
+                due &= np.array([v is None for v in seen], np.uint8)
+            elif self.to_end:
+                due.fill(0)
             while due.any():
                 try:
                     for k, v in zip(*self.worth(model, dev, due), strict=True):
-                        res[job[k]] = round(float(v), 4)
-                        live[k] = 0
+                        if self.terminal_pairs:
+                            seen[k] = round(float(v), 4)
+                        else:
+                            res[job[k]] = round(float(v), 4)
+                            live[k] = 0
                     break
                 except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
                     for k in {int(x[0]) for x in e.details}:
@@ -227,11 +308,10 @@ def main():
 
         a.encoder = encoder(model, "bf16", 1)
     a.corrected(model)
-    have = (
-        {(r["root"]["seed"], r["root"]["at"]) for r in map(json.loads, out.read_text().splitlines())}
-        if out.exists()
-        else set()
-    )
+    existing = [json.loads(x) for x in out.read_text().splitlines()] if out.exists() else []
+    if any(r.get("plan_schema") != PLAN_SCHEMA for r in existing):
+        raise ValueError("use a new output file for public-prefix evidence")
+    have = {(r["root"]["seed"], r["root"]["at"]) for r in existing}
     begin, total, size = time.monotonic(), 0, 16 if dev == "cuda" else 6
     for f in files:
         while not pathlib.Path(f).exists():
@@ -257,7 +337,13 @@ def main():
                 got = a.outcomes(model, dev, [(i, p, w) for i, v in plans.items() for p in v for w in range(WORLDS)])
                 with out.open("a") as h:
                     h.writelines(
-                        json.dumps(dict(root=part[i], screened=[[p, [got[i, p, w] for w in range(WORLDS)]] for p in v]))
+                        json.dumps(
+                            dict(
+                                plan_schema=PLAN_SCHEMA,
+                                root=part[i],
+                                screened=[[p, [got[i, p, w] for w in range(WORLDS)]] for p in v],
+                            )
+                        )
                         + "\n"
                         for i, v in plans.items()
                     )
@@ -284,6 +370,7 @@ def main():
                 h.writelines(
                     json.dumps(
                         dict(
+                            plan_schema=PLAN_SCHEMA,
                             root=part[i],
                             plans=v,
                             two=two[i],
