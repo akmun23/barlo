@@ -57,6 +57,9 @@ def replay(z, head, games, visit):
     """Play recorded games again; visit(lanes, games, t, core, buf, see) before every move, returns nothing."""
     off = np.r_[0, np.cumsum(z["n"])]
     M = z["moves"]
+    strict = head.get("training_tapes", False)
+    if strict and (head["native"] != exact.native_binary_sha(L.sim) or len(M) != off[-1]):
+        raise ValueError("training tape native or move count differs")
     env = L.BalatroVecEnv(SLOTS, threads=1, **exact.exact_options({**L.research_options(), "record": True}))
     core = env._core
     buf = (env._obs, env._sel, env._masks, env._specs, env._hctx)
@@ -81,7 +84,17 @@ def replay(z, head, games, visit):
             a[on], p[on] = m[:, 0], m[:, 1:]
             info = core.step_active(a, p, live, *buf)
             t[on] += 1
-            live[on[(t[on] >= z["n"][g[on]]) | info["illegal"][on]]] = 0
+            finished = t[on] == z["n"][g[on]]
+            if strict:
+                if any(info[k][on].any() for k in (*L.BAD, "illegal")):
+                    raise ValueError("training tape has an unsupported transition")
+                terminal = {i: w for i, (w, _) in exact.successor_terminal_status(info, live)}
+                if any(
+                    (i in terminal) != bool(end) or (end and terminal[i] != z["won"][g[i]])
+                    for i, end in zip(on, finished, strict=True)
+                ):
+                    raise ValueError("training tape terminal receipt differs")
+            live[on[finished | info["illegal"][on]]] = 0
     finally:
         env.close()
 

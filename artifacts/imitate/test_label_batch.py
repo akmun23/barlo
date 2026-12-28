@@ -627,3 +627,24 @@ def test_shop_plan_public_prefix_guard(monkeypatch):
     assert res == {tasks[1]: None, tasks[2]: None}
     res[tasks[0]] = 1.0
     assert all(v is None for v in a.complete_plans(res).values())
+
+
+def test_arena_reader_rejects_mismatched_execution_or_partial_panel(tmp_path, capsys):
+    import json
+    from night.arena_read import compare
+
+    def write(path, execution="cpu", count=15, flipped=False):
+        rows = [[0, d, int(flipped and d == 0), 1 if not (flipped and d == 0) else 8, 10, 0] for d in range(count)]
+        path.write_text("\n".join(json.dumps(x) for x in [dict(native="n", base=10, execution=execution), *rows]))
+
+    a, b = tmp_path / "a.jsonl", tmp_path / "b.jsonl"
+    write(a)
+    write(b, count=14)
+    with pytest.raises(ValueError, match="complete"):
+        compare(a, b)
+    write(b, execution="gpu")
+    with pytest.raises(ValueError, match="execution"):
+        compare(a, b)
+    write(b, flipped=True)
+    compare(a, b)
+    assert "gained 1, lost 0" in capsys.readouterr().out

@@ -51,6 +51,14 @@ if cpu_encoder != "torch":
     if ONE:
         ONE.encoder_type = encoder
 head = dict(model=L.sha(path), native=rec["native"], base=BASE)
+tape_path = os.environ.get("BARLO_ARENA_TAPES")
+if tape_path:
+    if BASE == 355_000_080_000 or ONE is None:
+        raise ValueError("training tapes require a dedicated reserved panel and the combined player")
+    if not reserved["owner"].startswith("barlo-training-"):
+        raise ValueError("training tapes cannot use a held evaluation reservation")
+    tape_path = pathlib.Path(tape_path)
+    head["training_tapes"] = {"first": first, "count": count}
 if dev != "cuda" or n != 384:
     head["execution"] = {"device": dev, "slots": n, "precision": "fp32" if dev == "cpu" else "fp16"}
     if cpu_encoder != "torch":
@@ -173,8 +181,16 @@ if out.exists():
 else:
     out.write_text(json.dumps(head) + "\n")
     have = set()
-todo = iter([(s, d) for s in range(first, first + count) for d in range(15) if (s, d) not in have])
+todo = iter(
+    [
+        (s, d)
+        for s in range(first, first + count)
+        for d in ([(BASE + s) % 15] if tape_path else range(15))
+        if (s, d) not in have
+    ]
+)
 live, job, empty, moves = np.zeros(n, np.uint8), [None] * n, np.zeros(n, int), np.zeros(n, int)
+tapes = [[] for _ in range(n)] if tape_path else None
 done, won, swapped, begin = 0, 0, 0, time.time()
 with torch.inference_mode(), out.open("a", buffering=1) as f:
     while True:
@@ -184,6 +200,8 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
             fresh[i] = 1
             seeds[i] = BASE + t[0]
             empty[i] = moves[i] = 0
+            if tapes is not None:
+                tapes[i].clear()
             env.set_deck(int(i), L.DECKS[t[1]], 8)
         if fresh.any():
             core.reset_active(seeds, fresh, *buf)
@@ -196,7 +214,13 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
         except (exact.UnsupportedPublicEvidence, exact.CapacityOverflow) as e:
             for i in {int(x[0]) for x in e.details}:
                 live[i] = 0
-                f.write(json.dumps([*job[i], None, int(buf[0][i, 10]), int(moves[i]), int(empty[i])]) + "\n")
+                f.write(
+                    json.dumps(
+                        [*job[i], None, int(buf[0][i, 10]), int(moves[i]), int(empty[i])]
+                        + ([None] if tapes is not None else [])
+                    )
+                    + "\n"
+                )
             continue
         a, p, s = act([x[on] for x in buf], packet, on)
         swapped += s
@@ -205,6 +229,9 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
                 q = p[j][p[j] >= 0]
                 empty[i] += bool((np.diff(q) > 0).all())
         moves[on] += 1
+        if tapes is not None:
+            for i, action, picks_row in zip(on, a, p, strict=True):
+                tapes[i].append([int(action), *map(int, picks_row)])
         acts, picks = np.full(n, -1, np.int32), np.full((n, exact.WIDTH), -1, np.int32)
         acts[on], picks[on] = a, p
         info = core.step_active(acts, picks, live, *buf)
@@ -215,7 +242,10 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
         end.update({i: w for i, (w, _) in exact.successor_terminal_status(info, live)})
         for i, w in end.items():
             f.write(
-                json.dumps([*job[i], None if w is None else int(w), int(buf[0][i, 10]), int(moves[i]), int(empty[i])])
+                json.dumps(
+                    [*job[i], None if w is None else int(w), int(buf[0][i, 10]), int(moves[i]), int(empty[i])]
+                    + ([None if w is None else tapes[i]] if tapes is not None else [])
+                )
                 + "\n"
             )
             live[i] = 0
@@ -234,3 +264,26 @@ with torch.inference_mode(), out.open("a", buffering=1) as f:
 
 if ORDERED:
     print("ordered-clear", dict(ORDERED.counts), "preview seconds", round(ORDERED.preview_seconds, 2), flush=True)
+
+if tape_path:
+    # The JSONL journal is the resume checkpoint. The existing replay tools
+    # consume a compact atomic NPZ of completed, supported terminal games.
+    rows = [r for r in map(json.loads, out.read_text().splitlines()[1:]) if r[2] is not None]
+    if not rows or len({r[0] for r in rows}) != len(rows):
+        raise ValueError("training journal is empty or contains duplicate seeds")
+    rows.sort(key=lambda r: r[0])
+    target = tape_path.with_suffix(".part.npz")
+    np.savez_compressed(
+        target,
+        head=json.dumps(dict(head, first=BASE, games=count, stake=8)),
+        index=np.array([r[0] for r in rows]),
+        n=np.array([len(r[6]) for r in rows]),
+        won=np.array([r[2] for r in rows], np.uint8),
+        moves=np.concatenate([np.asarray(r[6], np.int16) for r in rows]),
+    )
+    from review import replay
+
+    with np.load(target) as saved:
+        replay({k: saved[k] for k in saved.files}, json.loads(str(saved["head"])), range(len(rows)), lambda *_: None)
+    target.replace(tape_path)
+    print("recorded and replay-verified", len(rows), "terminal tapes", flush=True)

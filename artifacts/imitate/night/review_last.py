@@ -1,4 +1,4 @@
-"""The last hands of a blind, in games as the best player of now plays them (games.py): the model's own move against every hand in the table that comes near, every sale,
+"""The last hands of a blind, in games as the best player of now plays them (arena.py training tapes): the model's own move against every hand in the table that comes near, every sale,
 every other joker order the engine proposes, and every consumable. 12 redrawn worlds each, 36 more for the four best and the own move. Positions: one hand left, or two and no discards; not where
 the own move surely beats the blind. usage: review_last.py OUT cpu|cuda FILES... (goes on where it stopped)"""
 
