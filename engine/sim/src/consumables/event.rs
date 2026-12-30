@@ -514,7 +514,7 @@ fn create_spectral_cards(g: &mut Game, which: SpectralCreate) {
 		// unlike a purchased playing card or Cryptid copy it never calls
 		// Card:add_to_deck. Keep the actual flag false without changing ownership.
 		g.events.materialize(1.0);
-		crate::belief::transition::forget_new_origin(&mut g.areas, &c);
+		crate::belief::transition::acquire_generated_origin(&mut g.areas, &c);
 		g.areas.hand.cards.push(c);
 	}
 	joker::calc_jokers(g, LifecycleCtx::PlayingCardAdded { n: usize::from(n) });

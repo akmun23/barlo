@@ -105,30 +105,72 @@ fn as_card(f: CardFace) -> PlayingCard {
 pub(crate) fn condition_unmarked_birth_pair_order(
     ledger: &super::origin::PublicOriginLedger, e: &Evidence, pool: &mut [PlayingCard],
 ) {
-    use super::origin::{Occurrence, OriginError};
-    if e.has_marks() { return; }
-    let mut groups = BTreeMap::<_, Vec<usize>>::new();
-    for (i,c) in pool.iter().take(e.places.len()).enumerate() {
-        if let Some(pips)=CardFace::of(c).pips { groups.entry(pips).or_default().push(i); }
-    }
-    for (pips, slots) in groups {
-        let [i,j] = slots.as_slice() else {continue};
-        let (x,y) = (e.places[*i],e.places[*j]);
-        if x.known_face_card!=y.known_face_card || x.edition!=y.edition
-            || !HandSort::ALL.into_iter().any(|sort|x.sorted[sort.index()].is_some() && y.sorted[sort.index()].is_some()) {continue;}
-        let appearances=[CardFace::of(&pool[*i]),CardFace::of(&pool[*j])];
-        if appearances[0]==appearances[1] {continue;}
-        let candidate=[Occurrence{appearance:appearances[0],sorted:x.sorted},Occurrence{appearance:appearances[1],sorted:y.sorted}];
-        if ledger.pair_support(pips,candidate)!=Err(OriginError::Inconsistent) {continue;}
-        let reversed=[Occurrence{appearance:appearances[1],sorted:x.sorted},Occurrence{appearance:appearances[0],sorted:y.sorted}];
-        if ledger.pair_support(pips,reversed).is_ok_and(|pairs|pairs.len()==1) {pool.swap(*i,*j);}
-    }
+	use super::origin::{Occurrence, OriginError};
+	if e.places.iter().any(|p| p.marks.constrained()) {
+		return;
+	}
+	let mut groups = BTreeMap::<_, Vec<usize>>::new();
+	for (i, c) in pool.iter().take(e.places.len()).enumerate() {
+		if let Some(pips) = CardFace::of(c).pips {
+			groups.entry(pips).or_default().push(i);
+		}
+	}
+	for (pips, slots) in groups {
+		let [i, j] = slots.as_slice() else { continue };
+		let (x, y) = (e.places[*i], e.places[*j]);
+		if x.known_face_card != y.known_face_card
+			|| x.edition != y.edition
+			|| !HandSort::ALL
+				.into_iter()
+				.any(|sort| x.sorted[sort.index()].is_some() && y.sorted[sort.index()].is_some())
+		{
+			continue;
+		}
+		let appearances = [CardFace::of(&pool[*i]), CardFace::of(&pool[*j])];
+		if appearances[0] == appearances[1] {
+			continue;
+		}
+		let candidate = [
+			Occurrence {
+				appearance: appearances[0],
+				sorted: x.sorted,
+			},
+			Occurrence {
+				appearance: appearances[1],
+				sorted: y.sorted,
+			},
+		];
+		if ledger.pair_support(pips, candidate) != Err(OriginError::Inconsistent) {
+			continue;
+		}
+		let reversed = [
+			Occurrence {
+				appearance: appearances[1],
+				sorted: x.sorted,
+			},
+			Occurrence {
+				appearance: appearances[0],
+				sorted: y.sorted,
+			},
+		];
+		if ledger
+			.pair_support(pips, reversed)
+			.is_ok_and(|pairs| pairs.len() == 1)
+		{
+			pool.swap(*i, *j);
+		}
+	}
 }
 
 /// The public sort likelihood, including the original hidden tie order.
 pub(crate) fn order_graph(
 	e: &Evidence, row: &[CardFace],
 ) -> Result<Option<TieGraph>, HiddenWorldError> {
+	if e.places.iter().zip(row).any(|(place, appearance)| {
+		place.origin_forbidden & (1u64 << face(&as_card(*appearance))) != 0
+	}) {
+		return Ok(None);
+	}
 	let hand = e
 		.shown
 		.iter()
@@ -154,7 +196,12 @@ pub(crate) fn order_graph(
 		for group in p.chunk_by(|a, b| a.face == b.face) {
 			if group.len() > 1 {
 				let f = group[0].face;
-				if e.origin_visible_pairs & (1u64 << f) != 0 {
+				let exact_hidden = e.places.iter().zip(row).any(|(place, appearance)| {
+					place.origin_exact & (1u64 << f) != 0
+						&& face(&as_card(*appearance)) == f
+						&& group.iter().any(|s| s.order_id == place.marks.order_id)
+				});
+				if exact_hidden || e.origin_visible_pairs & (1u64 << f) != 0 {
 					if group.len()!=2 { return Ok(None); }
 					continue;
 				}
@@ -191,6 +238,7 @@ fn next_order_id(e: &Evidence) -> Result<u16, HiddenWorldError> {
 fn fits(p: &Place, f: CardFace) -> bool {
 	let c = as_card(f);
 	p.marks.matches(&c)
+		&& p.origin_forbidden & (1 << face(&c)) == 0
 		&& (!p.known_face_card || is_face_card(face(&c)))
 		&& p.edition.is_none_or(|x| x == f.edition.is_some())
 }
@@ -1373,20 +1421,40 @@ pub(crate) fn forget_new_origin(a: &mut Areas, c: &PlayingCard) {
 	}
 }
 
-/// A visible Standard pick has an explicit generation-slot witness. Keep
-/// existing fail-closed invalidation for every other acquisition.
-pub(crate) fn acquire_standard_origin(a: &mut Areas, c: &PlayingCard, witness: Option<super::origin::Birth>) {
-    let Some(birth) = witness else { forget_new_origin(a, c); return; };
-    if c.is_stone() || c.core.face_down { forget_new_origin(a, c); return; }
-    let pips = (c.suit, c.rank);
-    let census = origin_census(a);
-    let before = census.get(&pips).map(Vec::as_slice).unwrap_or_default();
-    if a.public_origins.acquired_standard(CardFace::of(c), birth, before).is_err() {
-        forget_new_origin(a, c);
-    } else {
-        a.known_origin_suits &= !checkered_class(face(c));
-        a.origin_exchangeable.remove(&pips);
-    }
+/// A visible acquired card has an explicit fresh-birth witness from its
+/// generation event. Other acquisitions retain fail-closed invalidation.
+pub(crate) fn acquire_witnessed_origin(
+	a: &mut Areas, c: &PlayingCard, witness: Option<super::origin::Birth>,
+) {
+	let Some(birth) = witness else {
+		forget_new_origin(a, c);
+		return;
+	};
+	if c.is_stone() || c.core.face_down {
+		forget_new_origin(a, c);
+		return;
+	}
+	let pips = (c.suit, c.rank);
+	let census = origin_census(a);
+	let before = census.get(&pips).map(Vec::as_slice).unwrap_or_default();
+	if a.public_origins
+		.acquired_witnessed(CardFace::of(c), birth, before)
+		.is_err()
+	{
+		forget_new_origin(a, c);
+	} else {
+		a.known_origin_suits &= !checkered_class(face(c));
+		a.origin_exchangeable.remove(&pips);
+	}
+}
+
+/// A fresh card created directly into ownership (Familiar, Grim,
+/// Incantation, Certificate) is witnessed at generation, not later pickup.
+/// The shown face is sufficient; never read native birth IDs or hidden pips.
+pub(crate) fn acquire_generated_origin(a: &mut Areas, c: &PlayingCard) {
+	let appearance = (!c.core.face_down && !c.is_stone()).then(|| CardFace::of(c));
+	let witness = a.public_origins.witness_creation(appearance);
+	acquire_witnessed_origin(a, c, witness);
 }
 
 /// Anchor future simulated creations below every existing sampled lineage.
@@ -1490,6 +1558,91 @@ pub(crate) fn visible_origin_pairs(a: &Areas) -> u64 {
         if a.public_origins.pair_support(pips,slots).is_ok_and(|r| r.len()==1) { mask |= 1u64<<face(c); }
     }
     mask
+}
+
+/// A visible member of a known heterogeneous two-birth class fixes the
+/// other appearance from the public owned-deck census. Condition a sorted
+/// unseen slot on this *known* chronology before sampling, rather than
+/// rejecting it only after matching the sampled card's public birth.
+pub(super) fn constrain_visible_births(a: &Areas, places: &mut [Place]) {
+	use super::origin::{Occurrence, OriginError};
+	// Historical anchors/transition links require their own joint evidence;
+	// never reinterpret a current appearance as an earlier one.
+	if places.is_empty() || a.hidden_transition.is_some() || !a.hidden_sort_anchors.is_empty() {
+		return;
+	}
+	let mut census = None;
+	for c in a
+		.hand
+		.cards
+		.iter()
+		.filter(|c| !c.core.face_down && !c.is_stone())
+	{
+		let pips = (c.suit, c.rank);
+		if !a
+			.public_origins
+			.births(pips)
+			.is_ok_and(|records| records.len() == 2)
+		{
+			continue;
+		}
+		let all = census.get_or_insert_with(|| origin_census(a));
+		let Some([first, second]) = all.get(&pips).map(Vec::as_slice) else {
+			continue;
+		};
+		let shown = CardFace::of(c);
+		let other = if shown == *first {
+			*second
+		} else if shown == *second {
+			*first
+		} else {
+			continue;
+		};
+		if shown == other {
+			continue;
+		}
+		if a.hand
+			.cards
+			.iter()
+			.any(|x| !x.core.face_down && CardFace::of(x) == other)
+		{
+			continue;
+		}
+		let unplaced = [shown, other].map(|appearance| Occurrence {
+			appearance,
+			sorted: [None; 2],
+		});
+		if !a
+			.public_origins
+			.pair_support(pips, unplaced)
+			.is_ok_and(|pairs| pairs.len() == 1)
+		{
+			continue;
+		}
+		let mask = 1u64 << face(c);
+		for place in places.iter_mut() {
+			if !HandSort::ALL.into_iter().any(|sort| {
+				c.sort_places[sort.index()].is_some() && place.sorted[sort.index()].is_some()
+			}) {
+				continue;
+			}
+			let slots = [
+				Occurrence {
+					appearance: shown,
+					sorted: c.sort_places,
+				},
+				Occurrence {
+					appearance: other,
+					sorted: place.sorted,
+				},
+			];
+			match a.public_origins.pair_support(pips, slots) {
+				Ok(pairs) if pairs.len() == 1 => place.origin_exact |= mask,
+				Err(OriginError::Inconsistent) => place.origin_forbidden |= mask,
+				_ => {}
+			}
+		}
+	}
 }
 
 /// The owned deck's public display census, never slot identities. A Stone
@@ -1742,95 +1895,499 @@ pub(crate) fn birth_after(g: &mut Game, action: Action, before: BirthBefore) {
 mod tests {
 	use super::*;
 
-    #[test]
-    fn whole_deck_identical_pair_is_exchangeable_only_with_complete_unanimous_history() {
-        use crate::card::CardLike;
-        use crate::data::Back;
-        use crate::inject::Inject;
-        let mut g=Game::new_run("WHOLEPAIR",Back::Red,crate::Stake::White);
-        let pips=(Suit::Hearts,Rank::Queen);
-        let shown=CardFace::of(&PlayingCard::new(1,pips.0,pips.1));
-        let mut ledger=g.areas.public_origins.clone();
-        ledger.record_standard_offers([Some(shown)]);
-        let birth=ledger.take_standard_offer(0,1,Some(shown)).unwrap();
-        ledger.acquired_standard(shown,birth,&[shown]).unwrap();
-        g.inject(Inject::Card{suit:pips.0,rank:pips.1,enhancement:Enhancement::Base,edition:None,seal:None});
-        g.areas.public_origins=ledger;
-        let mut history=std::mem::take(&mut g.areas.copy_history);history.fresh(g.run.ante);history.sync(&g.areas,g.run.ante);g.areas.copy_history=history;
-        assert!(!g.areas.origin_exchangeable.contains(&pips));
-        assert!(whole_deck_exchangeable_pairs(&g.areas).contains(&pips));
-        let mut uncertain=g.clone();uncertain.areas.copy_history=Default::default();
-        assert!(!whole_deck_exchangeable_pairs(&uncertain.areas).contains(&pips));
-        // Public play counts: exactly one of two indistinguishable cards
-        // marked is not a certificate, while both marked is unanimous.
-        for n in [1,2] {
-            let mut played=g.clone();
-            for _ in 0..n {let i=played.areas.deck.iter().position(|c|CardFace::of(c)==shown).unwrap();let mut c=played.areas.deck.remove(i);c.core.face_down=false;played.areas.hand.cards.push(c);}
-            let mut history=std::mem::take(&mut played.areas.copy_history);
-            history.before_action(&played.areas,Action::Play(crate::card::CardMask::first(n)),played.run.round,false);
-            played.areas.deck.append(&mut played.areas.hand.cards);history.sync(&played.areas,played.run.ante);played.areas.copy_history=history;
-            assert_eq!(played.areas.copy_history.probability(shown),(n as f64/2.0,true));
-            assert_eq!(whole_deck_exchangeable_pairs(&played.areas).contains(&pips),n==2);
-        }
-        let mut anchored=g.clone();anchored.areas.hidden_sort_anchors.push(Shown{sorted:[Some(0),None],face:face(&PlayingCard::new(1,pips.0,pips.1)),order_id:1});
-        assert!(whole_deck_exchangeable_pairs(&anchored.areas).is_empty());
-        let mut partial=g.clone();let i=partial.areas.deck.iter().position(|c|CardFace::of(c)==shown).unwrap();
-        partial.areas.hand.cards.push(partial.areas.deck.remove(i));
-        assert!(whole_deck_exchangeable_pairs(&partial.areas).is_empty());
-        let mut unknown=g.clone();unknown.areas.public_origins.invalidate(pips);
-        assert!(!whole_deck_exchangeable_pairs(&unknown.areas).contains(&pips));
-        let mut distinct=g.clone();distinct.areas.deck.iter_mut().find(|c|CardFace::of(c)==shown).unwrap().enhancement=Enhancement::Bonus;
-        assert!(!whole_deck_exchangeable_pairs(&distinct.areas).contains(&pips));
-        let mut related=g.clone();related.areas.deck[0].hidden_marks.relation=1;
-        assert!(whole_deck_exchangeable_pairs(&related.areas).is_empty());
-        let mut relabelled=g.clone();let ids=relabelled.areas.deck.iter().rev().map(|c|c.core.id).collect::<Vec<_>>();
-        for (c,id) in relabelled.areas.deck.iter_mut().zip(ids) {c.core.id=id;c.orig_suit=Suit::Clubs;c.played_this_ante=true;}
-        relabelled.areas.deck.reverse();
-        let world=|g:&Game| g.areas.playing_cards().map(|c|(CardFace::of(c),c.creation_order(),c.orig_suit,c.played_this_ante)).collect::<Vec<_>>();
-        for seed in ["PAIR1","PAIR2","PAIR3","PAIR4"] {
-            let mut first=g.clone();let mut second=relabelled.clone();
-            for w in [&mut first,&mut second] {
-                w.resample_hidden(seed).unwrap();w.areas.require_creation_order(crate::game::Area::Deck);
-                assert!(!w.hypothetical_rng_order_approximate());
-                let q=w.areas.deck.iter().filter(|c|CardFace::of(c)==shown).collect::<Vec<_>>();
-                assert_eq!(q.len(),2);assert_ne!(q[0].creation_order(),q[1].creation_order());
-            }
-            assert_eq!(world(&first),world(&second));
-            for w in [&mut first,&mut second] {w.step_observed(Action::SelectBlind).unwrap();}
-            assert_eq!(world(&first),world(&second));
-            assert_eq!(first.hypothetical_rng_order_reasons(),second.hypothetical_rng_order_reasons());
-        }
-    }
+	const QKINIRGL_TAPE: &str = "select
+move_hand 4 5
+move_hand 3 5
+move_hand 2 5
+move_hand 1 5
+play 62
+discard 248
+discard 240
+move_hand 3 7
+move_hand 3 7
+play 227
+cash_out
+open 0
+pick 0 0
+buy 1
+sell_joker 1
+end_shop
+select
+discard 234
+move_hand 2 3
+move_hand 5 7
+play 205
+move_hand 1 3
+play 188
+cash_out
+end_shop
+select
+move_hand 3 6
+move_hand 0 6
+move_hand 0 6
+move_hand 0 6
+play 124
+move_hand 3 4
+play 220
+discard 46
+move_hand 0 1
+play 211
+cash_out
+buy 1
+end_shop
+select
+move_hand 2 5
+play 181
+discard 163
+move_hand 1 3
+move_hand 0 3
+move_hand 0 4
+play 31
+cash_out
+open 0
+sell_consumable 0
+pick 4 0
+buy 2
+use 1 0
+end_shop
+select
+move_hand 0 7
+move_hand 5 7
+move_hand 4 7
+move_hand 2 7
+play 248
+sell_consumable 0
+discard 154
+move_hand 4 5
+move_hand 0 5
+move_hand 1 5
+play 61
+cash_out
+open 1
+pick 2 0
+open 0
+pick 1 0
+end_shop
+select
+discard 248
+discard 241
+use 0 3
+move_hand 5 6
+move_hand 4 6
+move_hand 2 6
+move_hand 2 6
+play 124
+cash_out
+open 0
+pick 0 0";
 
-    #[test]
-    fn witnessed_unmarked_hidden_pair_order_preserves_births_and_refuses_unsupported_cases() {
-        use super::super::origin::PublicOriginLedger;
-        use crate::data::Back;
-        let old=PlayingCard::new(1,Suit::Hearts,Rank::Jack);
-        let mut later=PlayingCard::new(2,Suit::Hearts,Rank::Jack);
-        later.enhancement=Enhancement::Wild;
-        let roster=Suit::ALL.into_iter().flat_map(|s|Rank::ALL.into_iter().map(move |r|CardFace::of(&PlayingCard::new(0,s,r)))).collect::<Vec<_>>();
-        let mut ledger=PublicOriginLedger::initial(Back::Red,&roster).unwrap();
-        ledger.record_standard_offers([Some(CardFace::of(&later))]);
-        let birth=ledger.take_standard_offer(0,1,Some(CardFace::of(&later))).unwrap();
-        ledger.acquired_standard(CardFace::of(&later),birth,&[CardFace::of(&old)]).unwrap();
-        let first = |cards:&[PlayingCard]| cards[0].core.id;
-        let mut pool=[later,old];
-        condition_unmarked_birth_pair_order(&ledger,&evidence(2),&mut pool);
-        assert_eq!([pool[0].core.id,pool[1].core.id],[old.core.id,later.core.id]);
-        let mut marked=evidence(2);marked.places[0].marks.enhancement=Some(Enhancement::Wild);
-        let mut unmatched=evidence(2);unmatched.places[0].edition=Some(true);
-        let mut relation=evidence(2);relation.places[1].marks.relation=1;
-        let mut partial=evidence(1);partial.shown.push(Shown{sorted:[Some(1),None],face:face(&old),order_id:2});
-        let mut contradictory=evidence(2);contradictory.places[0].sorted[1]=Some(1);contradictory.places[1].sorted[1]=Some(0);
-        for evidence in [marked,unmatched,relation,partial,contradictory,evidence(0)] {
-            let mut pool=[later,old];condition_unmarked_birth_pair_order(&ledger,&evidence,&mut pool);
-            assert_eq!(first(&pool),later.core.id);
-        }
-        ledger.forget_assignment((old.suit,old.rank));
-        let mut ambiguous=[later,old];condition_unmarked_birth_pair_order(&ledger,&evidence(2),&mut ambiguous);
-        assert_eq!(first(&ambiguous),later.core.id);
-    }
+	// The original spent screening worlds are enough to exercise the
+	// actual next deal; extra fixed unit-test worlds cover tie order.
+	const SCREEN: [&str; 16] = [
+		"6LBPKM58", "U7VYDHMZ", "KCEVFCV8", "EAAC3XWZ", "41RTACBW", "ZKDY1PGS", "MI5YJ17Q",
+		"JYD1FHQR", "2E6TQDNE", "6XT56MKM", "DKVFXDF5", "LEE7A39D", "2JG1X13L", "J3IY533Y",
+		"CEJH9BET", "44LREYT8",
+	];
+
+	#[test]
+	fn familiar_public_births_survive_replay_and_hidden_resampling() {
+		// Recorded QKINIRGL Gold Zodiac history through command 85. Familiar
+		// creates Lucky DK, Steel HK and Glass HJ at command 72; the existing
+		// originals are still owned. Older equal-pip originals sort first.
+		use super::super::origin::Occurrence;
+		use crate::Stake;
+		use crate::data::Back;
+
+		let mut game = Game::new_run("QKINIRGL", Back::Zodiac, Stake::Gold);
+
+		for (i, line) in QKINIRGL_TAPE.lines().enumerate() {
+			game.step_observed(line.parse::<Action>().expect("recorded action"))
+				.unwrap_or_else(|e| panic!("command {} ({line}): {e:?}", i + 1));
+		}
+		let pairs = [
+			(Suit::Diamonds, Rank::King, Enhancement::Lucky),
+			(Suit::Hearts, Rank::King, Enhancement::Steel),
+			(Suit::Hearts, Rank::Jack, Enhancement::Glass),
+		];
+		for (suit, rank, enhancement) in pairs {
+			let pips = (suit, rank);
+			let records = game
+				.areas
+				.public_origins
+				.births(pips)
+				.expect("witnessed creation chronology");
+			assert_eq!(records.len(), 2);
+			assert!(records[0].proto_age() < records[1].proto_age());
+			// No physical IDs are used: the association must follow from public
+			// faces and the observed creation itself, even without sort places.
+			let cards = game
+				.areas
+				.playing_cards()
+				.filter(|c| (c.suit, c.rank) == pips)
+				.collect::<Vec<_>>();
+			assert_eq!(cards.len(), 2);
+			let old = cards
+				.iter()
+				.find(|c| c.enhancement == Enhancement::Base)
+				.expect("original plain card");
+			let new = cards
+				.iter()
+				.find(|c| c.enhancement == enhancement)
+				.expect("generated enhanced card");
+			let slots = [old, new].map(|c| Occurrence {
+				appearance: CardFace::of(c),
+				sorted: [None; 2],
+			});
+			assert_eq!(
+				game.areas
+					.public_origins
+					.pair_support(pips, slots)
+					.expect("unique witnessed pair"),
+				vec![[records[0], records[1]]]
+			);
+		}
+		let mut witnessed_ties = 0;
+		let tokens = SCREEN
+			.into_iter()
+			.map(str::to_owned)
+			.chain((0..32).map(|n| format!("BIRTH-QKIN-{n}")));
+		for token in tokens {
+			let mut world = game.clone();
+			world
+				.resample_hidden(&token)
+				.expect("public-equivalent root");
+			for (suit, rank, enhancement) in pairs {
+				let mut cards = world
+					.areas
+					.playing_cards()
+					.filter(|c| (c.suit, c.rank) == (suit, rank));
+				let first = cards.next().expect("original or new card");
+				let second = cards.next().expect("other card");
+				let (old, new) = if first.enhancement == Enhancement::Base {
+					(first, second)
+				} else {
+					(second, first)
+				};
+				assert_eq!(new.enhancement, enhancement);
+				assert!(
+					old.hypothetical_ui_key.expect("original birth key")
+						> new.hypothetical_ui_key.expect("new birth key")
+				);
+			}
+			world.step_observed(Action::EndShop).expect("leave shop");
+			world
+				.step_observed(Action::SelectBlind)
+				.expect("first deal");
+			for (suit, rank, enhancement) in pairs {
+				let mut cards = world
+					.areas
+					.hand
+					.cards
+					.iter()
+					.filter(|c| (c.suit, c.rank) == (suit, rank));
+				if let (Some(old), Some(new)) = (cards.next(), cards.next()) {
+					witnessed_ties += 1;
+					assert_eq!(old.enhancement, Enhancement::Base);
+					assert_eq!(new.enhancement, enhancement);
+				}
+			}
+		}
+		assert!(witnessed_ties > 0, "regression must exercise a dealt tie");
+	}
+
+	#[test]
+	fn witnessed_dna_copy_preserves_public_births() {
+		use crate::card::CardMask;
+		use crate::data::{Back, Joker};
+		use crate::inject::Inject;
+		use crate::Stake;
+		let mut g = Game::new_run("BIRTHDNA", Back::Red, Stake::White);
+		g.inject(Inject::joker(Joker::Dna));
+		g.step_observed(Action::SelectBlind).expect("first blind");
+		let original = CardFace::of(&g.areas.hand.cards[0]);
+		let pips = original.pips.expect("visible plain face");
+		g.step_observed(Action::Play(CardMask::first(1)))
+			.expect("first hand, one card activates DNA");
+		let births = g.areas.public_origins.births(pips).expect("public copy chronology");
+		assert_eq!(births.len(), 2);
+		assert!(births[0].proto_age() < 52 && births[1].proto_age() >= 52);
+	}
+
+	#[test]
+	fn yellow_lookalike32_known_birth_conditions_hidden_tie_mass() {
+		use crate::Stake;
+		use crate::data::Back;
+		use crate::flow::make_playing_card;
+
+		// The public constraint exposed by natural LOOKALIKE32, step 42:
+		// a Lucky H7 was created after the plain H7. A face-down slot below
+		// the Lucky H7 cannot be the plain H7. A slot above it is as likely
+		// to hold that H7 as an otherwise equivalent H8 (not half as likely).
+		for (rank, hidden_above) in [(Rank::Six, false), (Rank::Eight, true)] {
+			let mut g = Game::new_run("LOOKALIKE32", Back::Yellow, Stake::White);
+			let mut new = make_playing_card(
+				&mut g.areas,
+				0.0,
+				0.0,
+				Suit::Hearts,
+				Rank::Seven,
+				Enhancement::Lucky,
+			);
+			acquire_generated_origin(&mut g.areas, &new);
+			let at = g
+				.areas
+				.deck
+				.iter()
+				.position(|c| (c.suit, c.rank) == (Suit::Hearts, rank))
+				.expect("original neighboring card");
+			let mut hidden = g.areas.deck.remove(at);
+			hidden.core.face_down = true;
+			let neighbor = face(&hidden);
+			let tied = face(&new);
+			// A public mark allows either candidate. Both witnessed sorts
+			// constrain the same known relative order.
+			hidden.hidden_marks.allowed_faces = Some((1 << neighbor) | (1 << tied));
+			hidden.sort_places = [Some(u8::from(!hidden_above)); 2];
+			new.sort_places = [Some(u8::from(hidden_above)); 2];
+			g.areas.hand.cards = if hidden_above {
+				vec![hidden, new]
+			} else {
+				vec![new, hidden]
+			};
+			let posterior = g.hidden_posterior();
+			assert!(posterior.available && posterior.conditioned);
+			let expected = if hidden_above { 0.5 } else { 0.0 };
+			let p = posterior.hand[0].1;
+			assert_eq!(p[tied], expected);
+			assert_eq!(p[neighbor], 1.0 - expected);
+			for n in 0..32 {
+				let mut world = g.clone();
+				world
+					.resample_hidden(&format!("LOOKALIKE32-TIE-{n}"))
+					.expect("conditioned hidden world");
+				let c = world
+					.areas
+					.hand
+					.cards
+					.iter()
+					.find(|c| c.core.face_down)
+					.expect("one unseen slot");
+				assert!(face(c) == neighbor || (hidden_above && face(c) == tied));
+			}
+		}
+	}
+
+	#[test]
+	fn whole_deck_identical_pair_is_exchangeable_only_with_complete_unanimous_history() {
+		use crate::card::CardLike;
+		use crate::data::Back;
+		use crate::inject::Inject;
+		let mut g = Game::new_run("WHOLEPAIR", Back::Red, crate::Stake::White);
+		let pips = (Suit::Hearts, Rank::Queen);
+		let shown = CardFace::of(&PlayingCard::new(1, pips.0, pips.1));
+		let mut ledger = g.areas.public_origins.clone();
+		ledger.record_standard_offers([Some(shown)]);
+		let birth = ledger.take_standard_offer(0, 1, Some(shown)).unwrap();
+		ledger.acquired_witnessed(shown, birth, &[shown]).unwrap();
+		g.inject(Inject::Card {
+			suit: pips.0,
+			rank: pips.1,
+			enhancement: Enhancement::Base,
+			edition: None,
+			seal: None,
+		});
+		g.areas.public_origins = ledger;
+		let mut history = std::mem::take(&mut g.areas.copy_history);
+		history.fresh(g.run.ante);
+		history.sync(&g.areas, g.run.ante);
+		g.areas.copy_history = history;
+		assert!(!g.areas.origin_exchangeable.contains(&pips));
+		assert!(whole_deck_exchangeable_pairs(&g.areas).contains(&pips));
+		let mut uncertain = g.clone();
+		uncertain.areas.copy_history = Default::default();
+		assert!(!whole_deck_exchangeable_pairs(&uncertain.areas).contains(&pips));
+		// Public play counts: exactly one of two indistinguishable cards
+		// marked is not a certificate, while both marked is unanimous.
+		for n in [1, 2] {
+			let mut played = g.clone();
+			for _ in 0..n {
+				let i = played
+					.areas
+					.deck
+					.iter()
+					.position(|c| CardFace::of(c) == shown)
+					.unwrap();
+				let mut c = played.areas.deck.remove(i);
+				c.core.face_down = false;
+				played.areas.hand.cards.push(c);
+			}
+			let mut history = std::mem::take(&mut played.areas.copy_history);
+			history.before_action(
+				&played.areas,
+				Action::Play(crate::card::CardMask::first(n)),
+				played.run.round,
+				false,
+			);
+			played.areas.deck.append(&mut played.areas.hand.cards);
+			history.sync(&played.areas, played.run.ante);
+			played.areas.copy_history = history;
+			assert_eq!(
+				played.areas.copy_history.probability(shown),
+				(n as f64 / 2.0, true)
+			);
+			assert_eq!(
+				whole_deck_exchangeable_pairs(&played.areas).contains(&pips),
+				n == 2
+			);
+		}
+		let mut anchored = g.clone();
+		anchored.areas.hidden_sort_anchors.push(Shown {
+			sorted: [Some(0), None],
+			face: face(&PlayingCard::new(1, pips.0, pips.1)),
+			order_id: 1,
+		});
+		assert!(whole_deck_exchangeable_pairs(&anchored.areas).is_empty());
+		let mut partial = g.clone();
+		let i = partial
+			.areas
+			.deck
+			.iter()
+			.position(|c| CardFace::of(c) == shown)
+			.unwrap();
+		partial.areas.hand.cards.push(partial.areas.deck.remove(i));
+		assert!(whole_deck_exchangeable_pairs(&partial.areas).is_empty());
+		let mut unknown = g.clone();
+		unknown.areas.public_origins.invalidate(pips);
+		assert!(!whole_deck_exchangeable_pairs(&unknown.areas).contains(&pips));
+		let mut distinct = g.clone();
+		distinct
+			.areas
+			.deck
+			.iter_mut()
+			.find(|c| CardFace::of(c) == shown)
+			.unwrap()
+			.enhancement = Enhancement::Bonus;
+		assert!(!whole_deck_exchangeable_pairs(&distinct.areas).contains(&pips));
+		let mut related = g.clone();
+		related.areas.deck[0].hidden_marks.relation = 1;
+		assert!(whole_deck_exchangeable_pairs(&related.areas).is_empty());
+		let mut relabelled = g.clone();
+		let ids = relabelled
+			.areas
+			.deck
+			.iter()
+			.rev()
+			.map(|c| c.core.id)
+			.collect::<Vec<_>>();
+		for (c, id) in relabelled.areas.deck.iter_mut().zip(ids) {
+			c.core.id = id;
+			c.orig_suit = Suit::Clubs;
+			c.played_this_ante = true;
+		}
+		relabelled.areas.deck.reverse();
+		let world = |g: &Game| {
+			g.areas
+				.playing_cards()
+				.map(|c| {
+					(
+						CardFace::of(c),
+						c.creation_order(),
+						c.orig_suit,
+						c.played_this_ante,
+					)
+				})
+				.collect::<Vec<_>>()
+		};
+		for seed in ["PAIR1", "PAIR2", "PAIR3", "PAIR4"] {
+			let mut first = g.clone();
+			let mut second = relabelled.clone();
+			for w in [&mut first, &mut second] {
+				w.resample_hidden(seed).unwrap();
+				w.areas.require_creation_order(crate::game::Area::Deck);
+				assert!(!w.hypothetical_rng_order_approximate());
+				let q = w
+					.areas
+					.deck
+					.iter()
+					.filter(|c| CardFace::of(c) == shown)
+					.collect::<Vec<_>>();
+				assert_eq!(q.len(), 2);
+				assert_ne!(q[0].creation_order(), q[1].creation_order());
+			}
+			assert_eq!(world(&first), world(&second));
+			for w in [&mut first, &mut second] {
+				w.step_observed(Action::SelectBlind).unwrap();
+			}
+			assert_eq!(world(&first), world(&second));
+			assert_eq!(
+				first.hypothetical_rng_order_reasons(),
+				second.hypothetical_rng_order_reasons()
+			);
+		}
+	}
+
+	#[test]
+	fn witnessed_unmarked_hidden_pair_order_preserves_births_and_refuses_unsupported_cases() {
+		use super::super::origin::PublicOriginLedger;
+		use crate::data::Back;
+		let old = PlayingCard::new(1, Suit::Hearts, Rank::Jack);
+		let mut later = PlayingCard::new(2, Suit::Hearts, Rank::Jack);
+		later.enhancement = Enhancement::Wild;
+		let roster = Suit::ALL
+			.into_iter()
+			.flat_map(|s| {
+				Rank::ALL
+					.into_iter()
+					.map(move |r| CardFace::of(&PlayingCard::new(0, s, r)))
+			})
+			.collect::<Vec<_>>();
+		let mut ledger = PublicOriginLedger::initial(Back::Red, &roster).unwrap();
+		ledger.record_standard_offers([Some(CardFace::of(&later))]);
+		let birth = ledger
+			.take_standard_offer(0, 1, Some(CardFace::of(&later)))
+			.unwrap();
+		ledger
+			.acquired_witnessed(CardFace::of(&later), birth, &[CardFace::of(&old)])
+			.unwrap();
+		let first = |cards: &[PlayingCard]| cards[0].core.id;
+		let mut pool = [later, old];
+		condition_unmarked_birth_pair_order(&ledger, &evidence(2), &mut pool);
+		assert_eq!(
+			[pool[0].core.id, pool[1].core.id],
+			[old.core.id, later.core.id]
+		);
+		let mut marked = evidence(2);
+		marked.places[0].marks.enhancement = Some(Enhancement::Wild);
+		let mut unmatched = evidence(2);
+		unmatched.places[0].edition = Some(true);
+		let mut relation = evidence(2);
+		relation.places[1].marks.relation = 1;
+		let mut partial = evidence(1);
+		partial.shown.push(Shown {
+			sorted: [Some(1), None],
+			face: face(&old),
+			order_id: 2,
+		});
+		let mut contradictory = evidence(2);
+		contradictory.places[0].sorted[1] = Some(1);
+		contradictory.places[1].sorted[1] = Some(0);
+		for evidence in [
+			marked,
+			unmatched,
+			relation,
+			partial,
+			contradictory,
+			evidence(0),
+		] {
+			let mut pool = [later, old];
+			condition_unmarked_birth_pair_order(&ledger, &evidence, &mut pool);
+			assert_eq!(first(&pool), later.core.id);
+		}
+		ledger.forget_assignment((old.suit, old.rank));
+		let mut ambiguous = [later, old];
+		condition_unmarked_birth_pair_order(&ledger, &evidence(2), &mut ambiguous);
+		assert_eq!(first(&ambiguous), later.core.id);
+	}
 
     #[test]
     fn witnessed_visible_tarot_mutations_retain_physical_birth_and_refuse_concealed_targets() {

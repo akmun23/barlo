@@ -320,7 +320,6 @@ pub(crate) fn copy_card(
 pub(crate) fn copy_playing_card(
 	areas: &mut Areas, discount_percent: f64, mut c: PlayingCard,
 ) -> PlayingCard {
-	crate::belief::transition::forget_new_origin(areas, &c);
 	c.shattered = false;
 	c.destroyed = false;
 	c.lucky_trigger = false;
@@ -340,6 +339,8 @@ pub(crate) fn copy_playing_card(
 	c.forced = c.forced.min(Forced::Flagged);
 	let mut c = copy_core(areas, discount_percent, c, /* strip_edition= */ false);
 	crate::belief::transition::initialize_hypothetical_birth(areas, &mut c);
+	// The completed copy is face up, even if the source was concealed.
+	crate::belief::transition::acquire_generated_origin(areas, &c);
 	c
 }
 

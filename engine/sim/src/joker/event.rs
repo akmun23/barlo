@@ -206,7 +206,7 @@ fn certificate_card(g: &mut Game) {
 	Pricing::new(g.shop.discount_percent, &g.areas.jokers).set_cost(&mut c, None);
 	g.events.materialize(1.0);
 	CardDebuff::new(&g.blind, &g.areas.jokers).apply(&mut c);
-	crate::belief::transition::forget_new_origin(&mut g.areas, &c);
+	crate::belief::transition::acquire_generated_origin(&mut g.areas, &c);
 	g.areas.hand.cards.push(c);
 	g.areas.sort_public_hand();
 }

@@ -193,6 +193,9 @@ struct Place {
 	known_face_card: bool,
 	/// Whether the card has an edition, if that shows.
 	edition: Option<bool>,
+	// Public deterministic order for a known heterogeneous pair with one shown member.
+	origin_forbidden: u64,
+	origin_exact: u64,
 	marks: HiddenSlotMarks,
 }
 
@@ -233,13 +236,15 @@ impl Evidence {
 
 		let hand = areas.hand.cards.iter().enumerate();
 		let discard = areas.discard.iter().enumerate();
-		let places = hand
+		let mut places: Vec<Place> = hand
 			.clone()
 			.filter(|(_, c)| c.core.face_down)
 			.map(|(i, c)| Place {
 				sorted: c.sort_places,
 				known_face_card: c.known_face_card,
 				edition: aura.then_some(c.core.edition.is_some()),
+				origin_forbidden: 0,
+				origin_exact: 0,
 				marks: HiddenSlotMarks {
 					order_id: order_id(i, c),
 					..c.hidden_marks
@@ -263,6 +268,7 @@ impl Evidence {
 					}),
 			)
 			.collect();
+		transition::constrain_visible_births(areas, &mut places);
 		let shown = hand.filter(|(_, c)| !c.core.face_down);
 		Evidence {
 			sort,
@@ -295,7 +301,9 @@ impl Evidence {
 	/// for each place, drawn from the worlds the evidence allows; the rest
 	/// stays shuffled.
 	pub(crate) fn has_marks(&self) -> bool {
-		self.places.iter().any(|p| p.marks.constrained())
+		self.places
+			.iter()
+			.any(|p| p.marks.constrained() || p.origin_forbidden != 0 || p.origin_exact != 0)
 	}
 
 	pub(crate) fn deal(&self, pool: &mut [PlayingCard], seed: u64) -> Result<(), HiddenWorldError> {
@@ -483,6 +491,8 @@ struct Link {
 	place: usize,
 	/// The faces it can have (see [`face_set`]).
 	faces: u64,
+	/// Same-pip sort likelihood is exact, not exchangeable.
+	origin_exact: u64,
 	/// See [`Belief::class`].
 	class: usize,
 }
@@ -644,7 +654,9 @@ impl Belief {
 				links.push(Link {
 					place: k,
 					faces: belief.faces_left(class, place.known_face_card)
-						& place.marks.allowed_faces.unwrap_or(u64::MAX),
+						& place.marks.allowed_faces.unwrap_or(u64::MAX)
+						& !place.origin_forbidden,
+					origin_exact: place.origin_exact,
 					class,
 				});
 			} else if place.known_face_card {
@@ -766,7 +778,12 @@ impl Belief {
 			let mut next = *m;
 			next.filled += 1;
 			next.taken[link.class] += 1;
-			next.weight *= num::float(left) / num::float(self.tied[face] + next.filled);
+			let orders = if link.origin_exact & (1 << face) != 0 {
+				1
+			} else {
+				self.tied[face] + next.filled
+			};
+			next.weight *= num::float(left) / num::float(orders);
 			if counted {
 				next.used += [1, self.links[0] + 1][link.class];
 			}

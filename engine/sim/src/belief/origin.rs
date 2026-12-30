@@ -70,9 +70,10 @@ enum Class {
 #[derive(Clone, Debug, Default, PartialEq, Hash)]
 pub(crate) struct PublicOriginLedger {
 	classes: BTreeMap<Pips, Class>,
-	// Public Standard-pack generation order, independent of raw sort_id.
+	// Public generation order, independent of raw sort_id.
 	next_witness_age: Option<u16>,
 	standard_offers: Vec<Option<(CardFace, Birth)>>,
+	shop_offers: Vec<Option<(CardFace, Birth)>>,
 }
 
 fn base(f: CardFace) -> bool {
@@ -92,7 +93,7 @@ fn checked_high(records: &[Birth]) -> Result<Birth, OriginError> {
 		return Err(OriginError::Unknown);
 	};
 	let higher = |sort| a.tie_key(sort) > b.tie_key(sort);
-	// Observed pack chronology supplies relative age, not numeric UI ids.
+	// Observed creation chronology supplies relative age, not numeric UI ids.
 	// Do not certify mixed original-suit ordering across these later births.
 	if (a.proto_age >= 52 || b.proto_age >= 52) && a.origin != b.origin {
 		return Err(OriginError::Unknown);
@@ -164,7 +165,7 @@ impl PublicOriginLedger {
 			};
 			records.push(birth);
 		}
-		Ok(Self { classes, next_witness_age: Some(52), standard_offers: Vec::new() })
+		Ok(Self { classes, next_witness_age: Some(52), standard_offers: Vec::new(), shop_offers: Vec::new() })
 	}
 
 	pub(crate) fn births(&self, face: Pips) -> Result<&[Birth], OriginError> {
@@ -190,14 +191,25 @@ impl PublicOriginLedger {
 	pub(crate) fn record_standard_offers(&mut self, offers: impl IntoIterator<Item=Option<CardFace>>) {
 		self.standard_offers.clear();
 		for appearance in offers {
-			let birth = self.next_witness_age.and_then(|age| {
-				self.next_witness_age = age.checked_add(1);
-				let face = appearance?;
-				let (origin, _) = face.pips?;
-				Some((face, Birth { origin, proto_age: age }))
-			});
+			let birth = self
+				.witness_creation(appearance)
+				.zip(appearance)
+				.map(|(birth, face)| (face, birth));
 			self.standard_offers.push(birth);
 		}
+	}
+
+	/// A fresh card's displayed pips specify its birth suit only when the
+	/// creation itself is visible. Reserve chronology without inspecting the
+	/// native identity, including when a generated appearance is unknown.
+	pub(crate) fn witness_creation(&mut self, appearance: Option<CardFace>) -> Option<Birth> {
+		let age = self.next_witness_age?;
+		self.next_witness_age = age.checked_add(1);
+		let (origin, _) = appearance?.pips?;
+		Some(Birth {
+			origin,
+			proto_age: age,
+		})
 	}
 
 	pub(crate) fn clear_standard_offers(&mut self) {
@@ -215,11 +227,42 @@ impl PublicOriginLedger {
 		(appearance == Some(face)).then_some(birth)
 	}
 
+	/// Shop playing cards have public birth order at generation, even if a
+	/// player buys them after opening a pack or creating another card.
+	pub(crate) fn push_shop_offer(&mut self, current_len: usize, appearance: Option<CardFace>) {
+		if self.shop_offers.len() != current_len {
+			// Imported/injected rows lack a generation witness; preserve only
+			// the new observed slot, not guessed ages of existing offers.
+			self.shop_offers.clear();
+			self.shop_offers.resize(current_len, None);
+		}
+		let birth = self.witness_creation(appearance).zip(appearance)
+			.map(|(birth, face)| (face, birth));
+		self.shop_offers.push(birth);
+	}
+
+	pub(crate) fn clear_shop_offers(&mut self) {
+		self.shop_offers.clear();
+	}
+
+	/// Remove a slot on every buy/pop (including nonplaying offers) so the
+	/// row stays aligned. A mismatched appearance or row is not a witness.
+	pub(crate) fn take_shop_offer(&mut self, index: usize, len: usize, appearance: Option<CardFace>) -> Option<Birth> {
+		if self.shop_offers.len() != len || index >= len {
+			self.clear_shop_offers();
+			return None;
+		}
+		let (face, birth) = self.shop_offers.remove(index)?;
+		(appearance == Some(face)).then_some(birth)
+	}
+
 	/// Certify an absent class or a previously exact singleton. Distinct
 	/// births stay distinct even for equal appearances; the pair solver must
 	/// still establish assignment from public evidence. Unknown/multi-copy
 	/// classes, mixed original suits and inconsistent inventory stay gated.
-	pub(crate) fn acquired_standard(&mut self, appearance: CardFace, birth: Birth, before: &[CardFace]) -> Result<(), OriginError> {
+	pub(crate) fn acquired_witnessed(
+		&mut self, appearance: CardFace, birth: Birth, before: &[CardFace],
+	) -> Result<(), OriginError> {
 		let pips = appearance.pips.ok_or(OriginError::Unknown)?;
 		if birth.origin != pips.0 || birth.proto_age < 52 || before.iter().any(|f| f.pips != Some(pips)) {
 			return Err(OriginError::Inconsistent);
@@ -228,10 +271,15 @@ impl PublicOriginLedger {
 			(None, []) => Class::Known { records: vec![birth], high: None },
 			(Some(Class::Known { records, .. }), [old]) if records.len() == 1 => {
 				let prior = records[0];
-				if prior.origin != birth.origin || prior.proto_age >= birth.proto_age {
+				if prior.origin != birth.origin || prior.proto_age == birth.proto_age {
 					return Err(OriginError::Unknown);
 				}
-				Class::Known { records: vec![prior, birth], high: Some(*old) }
+				if prior.proto_age < birth.proto_age {
+					Class::Known { records: vec![prior, birth], high: Some(*old) }
+				} else {
+					// A delayed shop purchase can predate an already-owned birth.
+					Class::Known { records: vec![birth, prior], high: Some(appearance) }
+				}
 			}
 			_ => return Err(OriginError::Unknown),
 		};
@@ -550,6 +598,36 @@ mod tests {
 	use super::*;
 
 	#[test]
+	fn witnessed_shop_ages_follow_generation_not_purchase_order() {
+		let pips = (Suit::Hearts, Rank::Seven);
+		let original = card(pips.0, pips.1, Enhancement::Base);
+		let earlier = card(pips.0, pips.1, Enhancement::Bonus);
+		let later = card(pips.0, pips.1, Enhancement::Steel);
+		let roster = Suit::ALL.into_iter().flat_map(|s| Rank::ALL.into_iter().map(move |r| card(s, r, Enhancement::Base))).collect::<Vec<_>>();
+		let mut ledger = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
+		ledger.push_shop_offer(0, Some(earlier));
+		ledger.push_shop_offer(1, None);
+		assert_eq!(ledger.take_shop_offer(1, 2, None), None);
+		// The initial H7 was publicly destroyed while the shop offer stayed.
+		let counts = roster.iter().filter_map(|f| f.pips).filter(|p| *p != pips).map(|p| (p, 1)).collect();
+		ledger.reconcile_counts(&counts);
+		let newer = ledger.witness_creation(Some(later)).expect("visible later acquisition");
+		ledger.acquired_witnessed(later, newer, &[]).expect("absent class, then fresh card");
+		let older = ledger.take_shop_offer(0, 1, Some(earlier)).expect("preserved shop offer witness");
+		assert!(older.proto_age() < newer.proto_age());
+		ledger.acquired_witnessed(earlier, older, &[later]).expect("delayed purchase older than an existing birth");
+		let slots = [earlier, later].map(|appearance| Occurrence { appearance, sorted: [None; 2] });
+		assert_eq!(ledger.pair_support(pips, slots).expect("known appearance assignment"), vec![[older, newer]]);
+		ledger.push_shop_offer(0, Some(earlier));
+		assert_eq!(ledger.take_shop_offer(0, 1, Some(original)), None);
+		ledger.push_shop_offer(0, Some(earlier));
+		assert_eq!(ledger.take_shop_offer(0, 2, Some(earlier)), None);
+		ledger.push_shop_offer(1, Some(earlier));
+		assert_eq!(ledger.take_shop_offer(0, 2, Some(earlier)), None);
+		assert!(ledger.take_shop_offer(0, 1, Some(earlier)).is_some());
+	}
+
+	#[test]
 	fn witnessed_standard_offer_slots_do_not_merge_births_or_guess_hidden_origin() {
 		let suit = Suit::Spades;
 		let rank = Rank::Two;
@@ -562,13 +640,15 @@ mod tests {
 		let first = ledger.take_standard_offer(0, 2, Some(new)).expect("visible earlier slot");
 		assert!(first.proto_age() < second.proto_age());
 		assert_eq!(ledger.take_standard_offer(0, 1, None), None);
-		ledger.acquired_standard(new, first, &[old]).expect("certified singleton plus exact visible offer");
+		ledger
+			.acquired_witnessed(new, first, &[old])
+			.expect("certified singleton plus exact visible offer");
 		let births = ledger.births((suit, rank)).expect("both distinct records");
 		assert_eq!(births.len(), 2);
 		assert_ne!(births[0], births[1]);
 		let slots = [old, new].map(|appearance| Occurrence { appearance, sorted: [None; 2] });
 		assert_eq!(ledger.pair_support((suit, rank), slots).expect("witnessed appearances"), vec![[births[0], births[1]]]);
-		assert!(ledger.acquired_standard(new, second, &[old, new]).is_err());
+		assert!(ledger.acquired_witnessed(new, second, &[old, new]).is_err());
 		ledger.record_standard_offers([Some(new)]);
 		assert_eq!(ledger.take_standard_offer(0, 1, Some(old)), None);
 		ledger.record_standard_offers([Some(new)]);
@@ -578,11 +658,33 @@ mod tests {
 		assert_eq!(raw.take_standard_offer(0, 1, Some(new)), None);
 		let mut identical = PublicOriginLedger::initial(Back::Red, &roster).expect("initial roster");
 		identical.record_standard_offers([Some(old)]);
-		let birth = identical.take_standard_offer(0, 1, Some(old)).expect("exact public selected slot");
-		identical.acquired_standard(old, birth, &[old]).expect("two known but indistinguishable appearances");
-		let tied = [Occurrence { appearance: old, sorted: [None; 2] }; 2];
-		assert_eq!(identical.pair_support((suit, rank), tied).expect("two possible public assignments").len(), 2);
-		assert!(checked_high(&[Birth { origin: Suit::Clubs, proto_age: 0 }, birth]).is_err());
+		let birth = identical
+			.take_standard_offer(0, 1, Some(old))
+			.expect("exact public selected slot");
+		identical
+			.acquired_witnessed(old, birth, &[old])
+			.expect("two known but indistinguishable appearances");
+		let tied = [Occurrence {
+			appearance: old,
+			sorted: [None; 2],
+		}; 2];
+		assert_eq!(
+			identical
+				.pair_support((suit, rank), tied)
+				.expect("two possible public assignments")
+				.len(),
+			2
+		);
+		assert!(
+			checked_high(&[
+				Birth {
+					origin: Suit::Clubs,
+					proto_age: 0
+				},
+				birth
+			])
+			.is_err()
+		);
 	}
 
 

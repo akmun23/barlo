@@ -4,7 +4,7 @@
 use super::packs;
 use super::state::{BOOSTER_SLOTS, PackSlot, Rate, Shop, ShopEvent, UsedCard};
 use super::voucher::redeem;
-use crate::card::{AnyCard, Card, CardLike, CardMask, Consumable, Kind};
+use crate::card::{AnyCard, Card, CardFace, CardLike, CardMask, Consumable, Kind};
 use crate::data::{BlindKind, Booster, Edition, Enhancement, Tarot, Voucher};
 use crate::event::{Blocks, EditionTiming, Event, EventQueue, Trigger};
 use crate::flow::Pricing;
@@ -34,6 +34,7 @@ pub(crate) fn update_shop(
 		if !shop_exists {
 			shop.open = true;
 			areas.shop_jokers.clear();
+			areas.public_origins.clear_shop_offers();
 			areas.shop_vouchers.clear();
 			areas.shop_boosters.clear();
 			// G.UIDEF.shop()'s shop-sign event
@@ -89,7 +90,17 @@ fn fill_shop_jokers(g: &mut Game) {
 	let n = num::trunc(g.shop.joker_max).saturating_sub(g.areas.shop_jokers.len());
 	for _ in 0..n {
 		let c = create_card_for_shop(g);
+		let appearance = shop_offer_face(&c);
+		g.areas.public_origins.push_shop_offer(g.areas.shop_jokers.len(), appearance);
 		g.areas.shop_jokers.push(c);
+	}
+}
+
+/// Only a face-up non-Stone playing offer reveals its birth pips.
+fn shop_offer_face(c: &AnyCard) -> Option<CardFace> {
+	match c {
+		AnyCard::Playing(c) if !c.core.face_down && !c.is_stone() => Some(CardFace::of(c)),
+		_ => None,
 	}
 }
 
@@ -187,6 +198,8 @@ fn change_shop_size(g: &mut Game, m: f64) {
 				let Some(c) = g.areas.shop_jokers.pop() else {
 					break;
 				};
+				let remaining = g.areas.shop_jokers.len();
+				g.areas.public_origins.take_shop_offer(remaining, remaining + 1, shop_offer_face(&c));
 				flow::unmark_used(&g.areas, &mut g.history, &c);
 			}
 		}
@@ -253,6 +266,8 @@ pub(crate) fn do_buy(
 fn buy_run(g: &mut Game, id: u32, use_on: Option<CardMask>) {
 	let i = areas::position_of(&g.areas.shop_jokers, id)
 		.expect("nothing takes a shop card between the buy and its event");
+	let appearance = shop_offer_face(&g.areas.shop_jokers[i]);
+	let witness = g.areas.public_origins.take_shop_offer(i, g.areas.shop_jokers.len(), appearance);
 	let mut c = g.areas.shop_jokers.remove(i);
 	assert!(
 		use_on.is_none() || c.is_consumable(),
@@ -262,7 +277,7 @@ fn buy_run(g: &mut Game, id: u32, use_on: Option<CardMask>) {
 	let cost = c.core().cost;
 	let to_use = match c {
 		AnyCard::Playing(mut c) => {
-			crate::belief::transition::forget_new_origin(&mut g.areas, &c);
+			crate::belief::transition::acquire_witnessed_origin(&mut g.areas, &c, witness);
 			c.core.face_down = true;
 			g.areas.deck.insert(0, c);
 			joker::calc_jokers(g, LifecycleCtx::PlayingCardAdded { n: 1 });
@@ -328,7 +343,7 @@ pub(crate) fn use_card(g: &mut Game, card: AnyCard, area: Option<Area>, highligh
 	let mut used = UsedCard::Consumed;
 	match card {
 		AnyCard::Playing(mut c) => {
-			crate::belief::transition::acquire_standard_origin(&mut g.areas, &c, standard_birth);
+			crate::belief::transition::acquire_witnessed_origin(&mut g.areas, &c, standard_birth);
 			c.core.face_down = true;
 			joker::calc_jokers(g, LifecycleCtx::PlayingCardAdded { n: 1 });
 			flow::add_to_deck(g, &mut c);
@@ -455,6 +470,7 @@ pub(crate) fn run_event(g: &mut Game, e: ShopEvent) {
 				g.shop.reroll_cost_increase += 1.0;
 			}
 			calculate_reroll_cost(&mut g.shop);
+			g.areas.public_origins.clear_shop_offers();
 			while let Some(c) = g.areas.shop_jokers.pop() {
 				flow::unmark_used(&g.areas, &mut g.history, &c);
 			}
@@ -532,6 +548,7 @@ fn close_shop(flow: &mut Flow, areas: &mut Areas, history: &mut History, shop: &
 		flow::unmark_used(areas, history, c);
 	}
 	areas.shop_jokers.clear();
+	areas.public_origins.clear_shop_offers();
 	areas.shop_vouchers.clear();
 	areas.shop_boosters.clear();
 	flow.state_complete = false;
@@ -553,5 +570,30 @@ fn sell_run(areas: &Areas, blind: &Blind, events: &mut EventQueue, card: u32, ar
 		.is_some_and(|c| matches!(c.kind, Kind::Joker(_)));
 	if is_joker && blind.kind == Some(BlindKind::FinalLeaf) {
 		events.push(Event::Shop(ShopEvent::VerdantDisable));
+	}
+}
+
+#[cfg(test)]
+mod witnessed_shop_tests {
+	use super::*;
+	use crate::data::Back;
+	use crate::Stake;
+
+	#[test]
+	fn witnessed_magic_trick_purchase_preserves_public_births() {
+		let mut g = Game::new_run("BIRTHSHOP", Back::Red, Stake::White);
+		g.shop.joker_rate = 0.0;
+		g.shop.tarot_rate = 0.0;
+		g.shop.planet_rate = 0.0;
+		g.shop.spectral_rate = 0.0;
+		g.shop.playing_card_rate = 1.0;
+		g.shop.joker_max = 2.0;
+		fill_shop_jokers(&mut g);
+		let AnyCard::Playing(offered) = g.areas.shop_jokers[1] else { panic!("playing offer") };
+		let pips = CardFace::of(&offered).pips.expect("visible offered face");
+		buy_run(&mut g, offered.core.id, None);
+		let births = g.areas.public_origins.births(pips).expect("public shop birth chronology");
+		assert_eq!(births.len(), 2);
+		assert!(births[0].proto_age() < 52 && births[1].proto_age() >= 52);
 	}
 }

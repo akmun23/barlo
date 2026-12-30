@@ -14,6 +14,7 @@ fn constrained(p: &Place) -> bool {
 
 fn matches(p: &Place, c: &PlayingCard) -> bool {
 	p.marks.matches(c)
+		&& p.origin_forbidden & (1 << face(c)) == 0
 		&& (!p.known_face_card || is_face_card(face(c)))
 		&& p.edition.is_none_or(|e| e == c.core.edition.is_some())
 }
@@ -288,7 +289,9 @@ impl<'a> Ordered<'a> {
 			if sorted[self.e.sort.index()].is_some() {
 				let f = face(&pool[i]);
 				tied[f] += 1;
-				tie /= num::float(tied[f]);
+				if self.e.places[p].origin_exact & (1 << f) == 0 {
+					tie /= num::float(tied[f]);
+				}
 				shown.push(Shown {
 					sorted,
 					face: f,

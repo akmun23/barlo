@@ -477,6 +477,15 @@ challenges, which are not simulated.
   and running existing published models. Internal experiments must record the
   schema tuple in every eval result/`run.json` and never compare win rates
   across old/fixed simulator schemas.
+- **Candidate public-origin correction (2026-12-30, UNRELEASED):** visible
+  spectral card generation, Certificate, DNA copies and visible shop offers
+  preserve observed creation order
+  for supported public origin classes. Known heterogeneous pairs condition
+  face-down sort likelihoods from public acquisition history; no physical
+  hidden IDs are used. Hidden-world replay/sort semantics
+  change; qualify a distinct simulator commit and wheel hash before use,
+  and coordinate its environment/schema identity and client support. The
+  released simulator pin and installed wheels remain unchanged.
 
 ## C6 — Model artifact format (v1, `barlo-safetensors-v1`)
 
