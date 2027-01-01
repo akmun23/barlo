@@ -341,6 +341,8 @@ pub(super) fn debuff_hand(
 /// `Blind:drawn_to_hand()`.
 pub(crate) fn drawn_to_hand(g: &mut Game) {
 	if !g.blind.disabled {
+		// After the setting-blind jokers: Chicot has disabled the blind by now.
+		areas::withhold_guessed_pillar(&mut g.areas, &g.blind);
 		if g.blind.kind == Some(BlindKind::FinalBell) && !g.areas.hand.cards.is_empty() {
 			let any = g.areas.hand.cards.iter().any(|c| c.forced.is_flagged());
 			if !any { g.areas.require_creation_order(crate::game::Area::Hand); }

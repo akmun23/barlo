@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use crate::actions::{self, Action, ActionError};
 pub use crate::areas::{Area, Areas, Hand, Limit, Limits};
+use crate::areas::withhold_guessed_pillar;
 use crate::belief::HiddenPosterior;
 use crate::card::CardMask;
 pub use crate::card::HandSort;
@@ -290,17 +291,13 @@ impl Game {
 	/// Use only when comparing or importing snapshots without action history.
 	pub fn reset_public_target_history(&mut self) {
 		self.areas.copy_history = Default::default();
-		self.areas.hidden_transition = None;
-		self.areas.hidden_sort_anchors.clear();
-		self.areas.known_origin_suits = 0;
-		self.areas.public_origins = Default::default();
-		self.areas.origin_exchangeable.clear();
-		self.areas.hypothetical_ui_seed = None;
-		self.areas.hypothetical_birth_anchor = None;
 		self.areas.hypothetical_sort_error = false;
 		self.areas.hypothetical_approx_rng_used = false;
 		self.areas.hypothetical_approx_ui_sort_used = false;
 		for c in self.areas.playing_cards_mut() {
+			// A standalone dump includes the game's physical base, not whether
+			// the player ever witnessed a Stone card's underlying front.
+			c.front_shown = false;
 			c.hidden_marks = crate::card::HiddenSlotMarks::default();
 			c.hypothetical_ui_key = None;
 			c.hypothetical_origin_valid = false;
@@ -309,6 +306,7 @@ impl Game {
 		}
         for offer in self.areas.shop_jokers.iter_mut().chain(&mut self.areas.pack_cards) {
             if let crate::card::AnyCard::Playing(c)=offer {
+                c.front_shown=false;
                 c.hidden_marks=crate::card::HiddenSlotMarks::default();
                 c.hypothetical_ui_key=None;
                 c.hypothetical_origin_valid=false;
@@ -316,6 +314,8 @@ impl Game {
                 c.hypothetical_rng_order=None;
             }
         }
+		let record = crate::belief::history::Record::imported(&mut self.areas);
+		self.areas.record = Some(std::sync::Arc::new(record));
 		self.round.init_loaded_targets(&self.areas);
 		self.round.observe_targets(&self.areas, self.shop.open, self.pack.open.is_some());
 	}
@@ -352,10 +352,15 @@ impl Game {
 			self.round.target_knowledge = old_knowledge;
 			return Err(error);
 		}
+		// The flag is about the world, which is new.
+		self.areas.hypothetical_sort_error = false;
+		self.areas.hypothetical_approx_rng_used = false;
+		self.areas.hypothetical_approx_ui_sort_used = false;
         self.round.resample_targets(&mut self.rng);
 		let pillar = self.blind.active(crate::data::BlindKind::Pillar).then_some(self.run.round);
 		let public_seed = self.rng.hashed_seed().to_bits();
 		crate::areas::resample_copy_history(&mut self.areas, pillar, public_seed);
+		withhold_guessed_pillar(&mut self.areas, &self.blind);
 		if self.joker_belief.deals(&self.areas.jokers) {
 			let at = self.rng.random(&Key::new_with("resample_joker_row"));
 			self.joker_belief
@@ -364,8 +369,9 @@ impl Game {
 		Ok(())
 	}
 
-	/// A sampled trajectory encountered a sorting tie not identified by public evidence.
-	/// Never treat such a continuation as a valid terminal outcome.
+	/// A sampled trajectory depends on something public evidence does not
+	/// identify (a sorting tie, a creation order, or a guessed play mark The
+	/// Pillar read). Never treat such a continuation as a valid terminal outcome.
 	#[must_use]
 	pub fn hypothetical_sort_error(&self) -> bool {
 		self.areas.hypothetical_sort_error
@@ -390,12 +396,22 @@ impl Game {
 
 
 	/// What the player can know of the face-down hand cards, the cards
-	/// discarded unseen and the next card drawn: exact probabilities that
-	/// read visible state only. [`Game::resample_hidden`] deals the worlds
-	/// they count.
+	/// discarded unseen and the next card drawn: probabilities counted exactly
+	/// under a bounded public-information appearance model. Original-suit and
+	/// creation-order ties may be exchangeable rather than reconstructed.
+	/// [`Game::resample_hidden`] deals worlds from this approximate public law,
+	/// never from privileged knowledge of the hidden card in the source game.
 	#[must_use]
 	pub fn hidden_posterior(&self) -> HiddenPosterior {
 		HiddenPosterior::of(&self.areas)
+	}
+
+	/// How many orders seen between cards that show the same the law of the
+	/// unseen cards leaves out, where an effect had changed what one of them
+	/// shows. Above 0 the law is wider there than what was seen. This count
+	/// does not measure all uncertainty introduced by exchangeable identity ties.
+	pub fn hidden_law_quality(&self) -> Result<u32, crate::belief::HiddenWorldError> {
+		crate::belief::history::dropped_orders(&self.areas)
 	}
 
 	/// Score `Play(mask)` would make, computed on `self`, which is left
@@ -533,9 +549,9 @@ impl Scratch {
 
 	/// Like [`copy`](Self::copy), for previews and tried-out actions, which
 	/// run the rules alone: what the player has learned of the cards, which no
-	/// rule reads, is left out unless an unsettled transition needs it.
+	/// rule reads, is left out.
 	pub(crate) fn trial(&mut self, source: &Game, rng: &PseudoRandom) -> &mut Game {
-		self.fill(source, rng, source.areas.hidden_transition.is_some())
+		self.fill(source, rng, false)
 	}
 
 	fn fill(&mut self, source: &Game, rng: &PseudoRandom, records: bool) -> &mut Game {
@@ -548,4 +564,32 @@ impl Scratch {
 			self.0.insert(first)
 		}
 	}
+}
+
+#[cfg(test)]
+#[test]
+fn standalone_import_forgets_witnessed_stone_front_not_the_physical_card() {
+	use crate::{card::Consumable, data::{Enhancement, Tarot}};
+	let mut g = Game::new_run("IMPORT-STONE", Back::Red, Stake::White);
+	g.step_observed(Action::SelectBlind).unwrap();
+	g.inject(Inject::Consumable { card: Consumable::Tarot(Tarot::Tower), edition: None });
+	g.step_observed(Action::UseConsumable { index: 0, targets: CardMask::first(1) }).unwrap();
+	let before = g.areas.hand.cards[0];
+	assert!(before.is_stone() && before.front_shown && !before.core.face_down);
+	let phys = (before.core.id, before.rank, before.suit, before.orig_suit, before.enhancement);
+	let witnessed = |g: &Game| g.areas.record.as_ref().unwrap().stone_front_witness(g.areas.hand.cards[0].public_occ);
+	assert_eq!(witnessed(&g), Some((before.suit,before.rank)));
+	let dump = g.to_dump();
+	let imported = Game::from_dump(&dump).unwrap();
+	let mut forgotten = g.clone();
+	forgotten.reset_public_target_history();
+	for snapshot in [&imported,&forgotten] {
+		let c = &snapshot.areas.hand.cards[0];
+		assert_eq!((c.core.id,c.rank,c.suit,c.orig_suit,c.enhancement), phys);
+		assert_eq!(c.enhancement, Enhancement::Stone);
+		assert!(!c.front_shown);
+		assert_eq!(witnessed(snapshot), None);
+		assert_eq!(crate::canon::from_sim(snapshot), crate::canon::from_sim(&g));
+	}
+	assert_eq!(witnessed(&g), Some((before.suit,before.rank)), "the followed source retains its witnessed front");
 }

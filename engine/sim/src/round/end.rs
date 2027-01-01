@@ -189,7 +189,9 @@ pub(crate) fn end_round_final(g: &mut Game) {
 		g.shop.voucher_seen = false;
 		for c in g.areas.playing_cards_mut() {
 			c.played_this_ante = false;
+			c.mark_guessed = false;
 		}
+		g.areas.copy_history.clear_marks();
 	}
 	if let Some(t) = g.round.temp_handsize.take() {
 		flow::change_hand_size(&mut g.events, -t);
@@ -275,6 +277,7 @@ fn dollar_bonus(c: &Card, areas: &Areas, planets_used: PlanetSet, round: &Round)
 pub(crate) fn do_cash_out(g: &mut Game) {
 	let k = g.run.key_ante("cashout");
 	g.areas.require_creation_order(crate::game::Area::Deck);
+	g.areas.commit_record();
 	flow::shuffle_area(&mut g.areas.deck, &mut g.rng, &k);
 	g.events.delay(0.3);
 	g.events.push(Event::Flow(FlowEvent::CashOutFinish));

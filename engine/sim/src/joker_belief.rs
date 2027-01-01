@@ -259,12 +259,13 @@ pub(crate) fn step_observed(g: &mut Game, a: Action) -> Result<(), ActionError> 
 		actions::run(g, a);
 		return Ok(());
 	}
+	let mark_rules = public_copy_mark_rules(g);
 	let belief = mem::take(&mut g.joker_belief);
 	let starts = a == Action::SelectBlind && g.blind_select.boss == BlindKind::FinalAcorn;
 	let lost = matches!(belief, JokerBelief::Lost { .. });
 	let down = g.areas.jokers.iter().any(|c| c.core.face_down);
 	let before = (starts || down && !lost).then(|| g.clone());
-	actions::run(g, a);
+	actions::run_with_mark_rules(g, a, mark_rules);
 	let hidden =
 		g.flow.phase == Phase::Round && g.areas.jokers.iter().any(|c| c.core.face_down);
 	g.joker_belief = match (belief, before) {
@@ -370,6 +371,21 @@ pub fn public_joker_active(g: &Game, joker: Joker) -> Option<bool> {
 			if !active(&pool) { Some(false) } else { None }
 		}
 	}
+}
+
+/// Reset-capable effects that may be active from the player's public evidence.
+/// Unlike the legacy active-Joker helper, a loaded/untracked concealed row is
+/// NOT a known physical roster. Unknown is conservative possible, never false.
+pub(crate) fn public_copy_mark_rules(g: &Game) -> [bool; 3] {
+	let possible = |joker| {
+		if g.areas.jokers.iter().any(|c| !c.core.face_down && c.is_active_joker(joker)) { return true; }
+		if !g.areas.jokers.iter().any(|c| c.core.face_down) { return false; }
+		if joker == Joker::Pareidolia || matches!(g.joker_belief, JokerBelief::Tracked { .. }) {
+			return public_joker_active(g, joker).unwrap_or(true);
+		}
+		true
+	};
+	[Joker::MidasMask, Joker::Vampire, Joker::Pareidolia].map(possible)
 }
 
 /// Availability followed by the expected count of each hidden Joker in
@@ -1235,6 +1251,20 @@ mod tests {
 		});
 		let row = vec![kept, sold, Slot::of(&shown), sold, kept, sold];
 		Prior::new(row, down).expect("the jokers fit the slots")
+	}
+
+	#[test]
+	fn public_copy_mark_rules_known_roster_and_unknown_swap() {
+		let mut g = Game::new_run("MARKRULES", crate::data::Back::Red, crate::Stake::White);
+		g.areas.jokers = vec![card(101, Joker::DietCola, false), card(102, Joker::Joker, false)];
+		let prior = Prior::new(slots(&g.areas.jokers), g.areas.jokers.clone()).unwrap();
+		g.joker_belief = JokerBelief::Tracked { posterior: Arc::new(Posterior::new(prior)), places: vec![0, 1] };
+		assert_eq!(public_copy_mark_rules(&g), [false; 3]);
+		g.joker_belief = JokerBelief::Untracked;
+		let unknown = public_copy_mark_rules(&g);
+		assert!(unknown[0] && unknown[1]);
+		g.areas.jokers[0].kind = Kind::Joker(Joker::MidasMask);
+		assert_eq!(public_copy_mark_rules(&g), unknown);
 	}
 
 	#[test]

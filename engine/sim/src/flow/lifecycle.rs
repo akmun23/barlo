@@ -116,6 +116,7 @@ fn reset_ability(c: &mut Card, hands_played: f64) {
 /// `played_this_ante` is lost).
 fn reset_playing_ability(c: &mut PlayingCard, hands_played: f64) {
 	c.played_this_ante = false;
+	c.mark_guessed = false;
 	c.wheel_flipped = false;
 	reset_core(&mut c.core, hands_played, 1.0);
 }
@@ -215,7 +216,6 @@ pub(crate) fn make_playing_card(
 ) -> PlayingCard {
 	let mut c = PlayingCard::new(areas.next_id(), suit, rank);
 	c.enhancement = enh;
-	crate::belief::transition::initialize_hypothetical_birth(areas, &mut c);
 	reset_playing_ability(&mut c, hands_played);
 	Pricing::new(discount_percent, &areas.jokers).set_cost(&mut c, None);
 	c
@@ -225,6 +225,9 @@ pub(crate) fn make_playing_card(
 pub(crate) fn set_enhancement(
 	c: &mut PlayingCard, hands_played: f64, debuff: CardDebuff, e: Enhancement,
 ) {
+	if e == Enhancement::Stone && !c.is_stone() {
+		c.front_shown = !c.core.face_down;
+	}
 	c.enhancement = e;
 	c.forget_evidence();
 	reset_playing_ability(c, hands_played);

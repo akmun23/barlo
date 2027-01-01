@@ -183,6 +183,7 @@ pub(crate) fn do_play(
 		c.times_played += 1;
 		if !steamodded {
 			c.played_this_ante = true;
+			c.mark_guessed = false;
 		}
 		let id = c.core.id;
 		events.draw(Draw::card(Pile::Hand, Pile::Play, id), 0.1);

@@ -3,7 +3,7 @@
 
 use super::state::Shop;
 use crate::areas::Pile;
-use crate::card::{AnyCard, CardFace, Kind, PlayingCard};
+use crate::card::{AnyCard, Kind, PlayingCard};
 use crate::data::{Booster, HandType, PackKind, Planet, Seal, Voucher};
 use crate::event::{Blocks, Draw, EditionTiming, Event, EventQueue, GAMESPEED, Trigger};
 use crate::flow::Pricing;
@@ -92,6 +92,7 @@ pub(crate) fn run_event(g: &mut Game, e: PackEvent) {
 			g.events.delay(0.2 * delay_factor);
 		}
 		PackEvent::EndInner => {
+			g.areas.commit_record();
 			let pack = g
 				.pack
 				.open
@@ -105,7 +106,6 @@ pub(crate) fn run_event(g: &mut Game, e: PackEvent) {
 				flow::unmark_used(&g.areas, &mut g.history, c);
 			}
 			g.areas.pack_cards.clear();
-			g.areas.public_origins.clear_standard_offers();
 		}
 	}
 }
@@ -200,15 +200,6 @@ fn pack_create(g: &mut Game) {
 		g.events.materialize(1.5 * GAMESPEED);
 		g.areas.pack_cards.push(c);
 	}
-	if pack.kind == PackKind::Standard {
-		let visible = g.areas.pack_cards.iter().map(|c| match c {
-			AnyCard::Playing(c) if !c.core.face_down => Some(CardFace::of(c)),
-			_ => None,
-		});
-		g.areas.public_origins.record_standard_offers(visible);
-	} else {
-		g.areas.public_origins.clear_standard_offers();
-	}
 }
 
 /// A Standard pack's card: a playing card with a polled edition and,
@@ -278,80 +269,4 @@ pub(super) fn end_consumeable(events: &mut EventQueue, delay_factor: f64) {
 		0.2 * delay_factor,
 		Event::Pack(PackEvent::End { delay_factor }),
 	);
-}
-
-#[cfg(test)]
-mod witnessed_standard_tests {
-    use super::*;
-    use crate::actions::Action;
-    use crate::card::CardMask;
-    use crate::data::{Back, Enhancement};
-    use crate::game::Phase;
-    use crate::Stake;
-
-    fn visible_offer() -> (Game, usize, CardFace) {
-        // Real pack-generation rules, distinct displayed appearance from
-        // the initial base card; no hidden original suit or raw sort_id read.
-        for seed in ["STD0", "STD1", "STD2", "STD3", "STD4", "STD5", "STD6", "STD7"] {
-            let mut g = Game::new_run(seed, Back::Red, Stake::White);
-            g.flow.phase = Phase::Pack;
-            g.flow.state = State::StandardPack;
-            g.flow.state_complete = true;
-            g.pack.open = Some(OpenPack { kind: PackKind::Standard, interrupted: State::BlindSelect });
-            g.pack.size = 3;
-            g.pack.choices = Some(1);
-            pack_create(&mut g);
-            if let Some((i, face)) = g.areas.pack_cards.iter().enumerate().find_map(|(i, c)| match c {
-                AnyCard::Playing(c) if !c.is_stone() && !c.core.face_down && (c.enhancement != Enhancement::Base || c.core.edition.is_some() || c.seal.is_some()) => Some((i, CardFace::of(c))),
-                _ => None,
-            }) { return (g, i, face); }
-        }
-        panic!("expected a visibly distinct Standard offer");
-    }
-
-    #[test]
-    fn witnessed_standard_pick_preserves_exact_owned_birth_order_and_refuses_changed_face() {
-        let (g, i, face) = visible_offer();
-        let pips = face.pips.expect("visible pips");
-        let pick = Action::PickPackCard { index: u8::try_from(i).expect("small pack"), targets: CardMask::EMPTY };
-        let mut valid = g.clone();
-        valid.step_observed(pick).expect("actual visible Standard pick");
-        let births = valid.areas.public_origins.births(pips).expect("initial singleton and new witnessed birth");
-        assert_eq!(births.len(), 2);
-        assert!(births[0].proto_age() < births[1].proto_age());
-        // A public certificate must not depend on route-specific raw IDs or
-        // private original suit values, including after a real blind shuffle.
-        use crate::card::CardLike;
-        let mut relabelled=valid.clone();
-        let ids=relabelled.areas.deck.iter().rev().map(|c|c.core.id).collect::<Vec<_>>();
-        for (c,id) in relabelled.areas.deck.iter_mut().zip(ids) { c.core.id=id; c.orig_suit=crate::data::Suit::Clubs; }
-        let layout=|g:&Game| g.areas.deck.iter().chain(&g.areas.hand.cards).map(|c|(CardFace::of(c),c.creation_order(),c.hypothetical_birth_order)).collect::<Vec<_>>();
-        for seed in ["STD-WORLD","STD-WORLD2","STD-WORLD3","STD-WORLD4"] {
-            let mut first=valid.clone(); let mut second=relabelled.clone();
-            for g in [&mut first,&mut second] {
-                g.resample_hidden(seed).expect("conditioned public world");
-                g.areas.require_creation_order(Area::Deck);
-                assert!(!g.hypothetical_sort_error() && !g.hypothetical_rng_order_approximate());
-            }
-            assert_eq!(layout(&first),layout(&second));
-            for g in [&mut first,&mut second] { g.step_observed(Action::SelectBlind).unwrap(); }
-            assert_eq!(layout(&first),layout(&second));
-            assert_eq!(first.hypothetical_rng_order_approximate(),second.hypothetical_rng_order_approximate());
-        }
-
-        let mut changed = g.clone();
-        let AnyCard::Playing(card) = &mut changed.areas.pack_cards[i] else { panic!("playing offer"); };
-        card.enhancement = if card.enhancement == Enhancement::Bonus { Enhancement::Mult } else { Enhancement::Bonus };
-        changed.step_observed(pick).expect("synthetic changed visible offer");
-        assert!(changed.areas.public_origins.births(pips).is_err());
-        changed.resample_hidden("STD-WORLD").expect("public world without offer certificate");
-        changed.areas.require_creation_order(Area::Deck);
-        assert!(changed.hypothetical_rng_order_approximate());
-
-        let mut concealed = g;
-        let AnyCard::Playing(card) = &mut concealed.areas.pack_cards[i] else { panic!("playing offer"); };
-        card.core.face_down = true;
-        concealed.step_observed(pick).expect("synthetic concealed offer");
-        assert!(concealed.areas.public_origins.births(pips).is_err());
-    }
 }

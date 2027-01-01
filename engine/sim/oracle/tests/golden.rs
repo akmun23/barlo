@@ -144,7 +144,28 @@ fn check(part: Part, games: &[Vec<Fingerprint>], bless: Bless) -> Vec<String> {
 #[test]
 fn golden_trajectories() {
 	let bless = Bless::from_env();
-	let games: Vec<Vec<Fingerprint>> = (0..GAMES).map(play).collect();
+	// Each trajectory is a separate native Game and seeded Policy. Work can
+	// be scheduled independently; retain the literal fixture's game order.
+	let next = std::sync::atomic::AtomicU64::new(0);
+	let workers = std::thread::available_parallelism().map_or(1, usize::from).min(8);
+	let mut indexed = std::thread::scope(|scope| {
+		let mut jobs = Vec::with_capacity(workers);
+		for _ in 0..workers {
+			jobs.push(scope.spawn(|| {
+				let mut finished = Vec::new();
+				loop {
+					let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+					if n >= GAMES { break; }
+					finished.push((n, play(n)));
+				}
+				finished
+			}));
+		}
+		jobs.into_iter().flat_map(|job| job.join().expect("golden worker")).collect::<Vec<_>>()
+	});
+	indexed.sort_unstable_by_key(|(n, _)| *n);
+	assert!(indexed.iter().map(|(n, _)| *n).eq(0..GAMES));
+	let games: Vec<Vec<Fingerprint>> = indexed.into_iter().map(|(_, game)| game).collect();
 	let mut bad = check(Part::Sim, &games, bless);
 	bad.extend(check(Part::Obs, &games, bless));
 	assert!(

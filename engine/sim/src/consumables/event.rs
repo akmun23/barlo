@@ -151,11 +151,16 @@ pub(crate) fn run_event(g: &mut Game, e: ConsumableEvent) {
 			place,
 		} => death(&mut g.areas, g.shop.discount_percent, target, source, place),
 		E::Strength { target } => rebase(&mut g.areas, &g.blind, target, PublicRebase::Strength),
-		E::SuitConversion { target, suit } | E::SigilSet { target, suit } => {
+		E::SuitConversion { target, suit } => {
+			rebase(&mut g.areas, &g.blind, target, PublicRebase::Suit(suit));
+		}
+		E::SigilSet { target, suit } => {
+			hide_roll(&mut g.areas, target);
 			rebase(&mut g.areas, &g.blind, target, PublicRebase::Suit(suit));
 		}
 		E::OuijaSet { target, rank } => {
-			rebase(&mut g.areas, &g.blind, target, PublicRebase::Rank(rank))
+			hide_roll(&mut g.areas, target);
+			rebase(&mut g.areas, &g.blind, target, PublicRebase::Rank(rank));
 		}
 		E::Enhance {
 			target,
@@ -401,6 +406,185 @@ enum PublicRebase {
 	Rank(Rank),
 }
 
+/// The deck view exposes aggregate remaining appearances, not the identity of
+/// a concealed target. Capture it once per action (never between callbacks).
+pub(crate) struct RebaseEvidence {
+	change: PublicRebase,
+	random_suit: Option<bool>,
+	before: std::collections::BTreeMap<crate::card::CardFace, i32>,
+	targets: Vec<(usize, u16, crate::card::HiddenSlotMarks, [Option<u8>; 2], bool)>,
+}
+
+fn rebase_census(areas: &Areas) -> std::collections::BTreeMap<crate::card::CardFace, i32> {
+	let mut counts = std::collections::BTreeMap::new();
+	for c in crate::obs::unseen_pool(areas) {
+		*counts.entry(crate::card::CardFace::of(c)).or_default() += 1;
+	}
+	counts
+}
+
+impl RebaseEvidence {
+	pub(crate) fn capture(g: &Game, action: crate::actions::Action) -> Option<Self> {
+		use crate::data::Tarot as T;
+		let (kind, targets) = crate::belief::history::use_kind(g, action)?;
+		use crate::data::Spectral as S;
+		let random_suit = match kind {
+			Kind::Spectral(S::Sigil) => Some(true),
+			Kind::Spectral(S::Ouija) => Some(false),
+			_ => None,
+		};
+		let change = match kind {
+			Kind::Tarot(T::Strength) => PublicRebase::Strength,
+			Kind::Tarot(T::Star) => PublicRebase::Suit(Suit::Diamonds),
+			Kind::Tarot(T::Moon) => PublicRebase::Suit(Suit::Clubs),
+			Kind::Tarot(T::Sun) => PublicRebase::Suit(Suit::Hearts),
+			Kind::Tarot(T::World) => PublicRebase::Suit(Suit::Spades),
+			// Placeholder only; the roll is resolved from public settlement.
+			Kind::Spectral(S::Sigil) => PublicRebase::Suit(Suit::Spades),
+			Kind::Spectral(S::Ouija) => PublicRebase::Rank(Rank::Two),
+			_ => return None,
+		};
+		let targets = g.areas.hand.cards.iter().enumerate()
+			.filter(|(i, c)| c.core.face_down && (random_suit.is_some() || targets.contains(*i)))
+			.map(|(i, c)| (i, c.public_occ, c.hidden_marks, c.sort_places, c.known_face_card))
+			.collect::<Vec<_>>();
+		if targets.is_empty() { return None; }
+		Some(Self { change, random_suit, before: rebase_census(&g.areas), targets })
+	}
+
+	pub(crate) fn settle(mut self, areas: &mut Areas) {
+		use crate::card::{CardFace, HiddenSlotMarks};
+		let after = rebase_census(areas);
+		let removed = self.before.iter().filter_map(|(&f, &n)| {
+			let d = n - after.get(&f).copied().unwrap_or(0);
+			(d > 0).then_some((f, d))
+		}).collect::<Vec<_>>();
+		let added = after.iter().filter_map(|(&f, &n)| {
+			let d = n - self.before.get(&f).copied().unwrap_or(0);
+			(d > 0).then_some((f, d))
+		}).collect::<Vec<_>>();
+		let unchanged = self.before == after;
+		if let Some(suit_roll) = self.random_suit {
+			// Every newly listed non-Stone face from a uniform roll shares
+			// its rolled suit/rank. A still-visible affected face is also a
+			// witness. No-delta all-hidden rolls need not identify the roll.
+			let shown = areas.hand.cards.iter().filter(|c| !c.core.face_down && !c.is_stone())
+				.map(|c| (c.suit, c.rank));
+			let listed = added.iter().filter_map(|(f, _)| f.pips);
+			let mut values = shown.chain(listed).map(|(s, r)| if suit_roll { s.index() } else { r.index() });
+			let witnessed = values.next().filter(|&first| values.all(|x| x == first));
+			if let Some(value) = witnessed {
+				self.change = if suit_roll { PublicRebase::Suit(Suit::ALL[value]) } else { PublicRebase::Rank(Rank::ALL[value]) };
+			} else {
+				for (i, occ, old, sorted, known_face) in self.targets {
+					let Some(c) = areas.hand.cards.get_mut(i).filter(|c| c.core.face_down && c.public_occ == occ) else { continue; };
+					// A uniform fixed rank or suit cannot cancel another change
+					// in the same action. If the public census is identical,
+					// every non-Stone kept its old appearance, irrespective of
+					// the private roll or whether this slot is a Stone.
+					c.hidden_marks = old;
+					c.known_face_card = known_face && unchanged;
+					let nonstone = self.before.keys().all(|f| f.pips.is_some()) || known_face
+						|| old.enhancement.is_some_and(|e| e != Enhancement::Stone);
+					if unchanged && nonstone {
+						c.sort_places = sorted;
+					} else {
+						c.hidden_marks.suit = None;
+						c.hidden_marks.ranks = 0;
+						c.hidden_marks.allowed_faces = None;
+						c.hidden_marks.relation = 0;
+						c.hidden_marks.unsupported = !unchanged || old.unsupported || sorted.iter().any(Option::is_some);
+					}
+				}
+				return;
+			}
+		}
+		let transform = |mut f: CardFace| {
+			if let Some((s, r)) = f.pips {
+				f.pips = Some(match self.change {
+					PublicRebase::Strength => (s, r.raised()),
+					PublicRebase::Suit(suit) => (suit, r),
+					PublicRebase::Rank(rank) => (s, rank),
+				});
+			}
+			f
+		};
+		let unique = match (&removed[..], &added[..]) {
+			([(a, 1)], [(b, 1)]) if self.targets.len() == 1 && a.pips.is_some() && transform(*a) == *b => Some((*a, *b)),
+			_ => None,
+		};
+		let noop = unchanged && matches!(self.change, PublicRebase::Suit(_) | PublicRebase::Rank(_));
+		let all_nonstone = self.before.keys().all(|f| f.pips.is_some());
+		for (i, occ, old, sorted, known_face) in self.targets {
+			let Some(c) = areas.hand.cards.get_mut(i).filter(|c| c.core.face_down && c.public_occ == occ) else { continue; };
+			let nonstone = all_nonstone || known_face || old.enhancement.is_some_and(|e| e != Enhancement::Stone);
+			if self.random_suit.is_some() {
+				// Write the public witness, not the physical callback's roll.
+				match self.change {
+					PublicRebase::Suit(s) => c.hidden_marks.suit = Some(s),
+					PublicRebase::Rank(r) => {
+						c.hidden_marks.ranks = 1 << r.index();
+						c.known_face_card = nonstone && r.is_face();
+					}
+					PublicRebase::Strength => unreachable!(),
+				}
+			}
+			if !old.history_known || old.unsupported { continue; }
+			if let Some((a, b)) = unique {
+				let (suit, rank) = b.pips.expect("non-Stone public delta");
+				c.hidden_marks = HiddenSlotMarks {
+					history_known: true,
+					suit: Some(suit), ranks: 1 << rank.index(),
+					enhancement: Some(b.enhancement), edition: Some(b.edition), seal: Some(b.seal),
+					perma_bonus: Some(b.perma_bonus.to_bits()),
+					..HiddenSlotMarks::default()
+				};
+				c.known_face_card = rank.is_face();
+				// The old equality group is still evidence for the other members.
+				crate::belief::witness_relation(areas, old.relation, a);
+			} else if nonstone && noop {
+				// A fixed-suit conversion cannot cancel another conversion. No
+				// net change proves every targeted non-Stone kept its old pips.
+				c.hidden_marks.unsupported = false;
+				c.hidden_marks.relation = old.relation;
+				c.sort_places = sorted;
+			} else if nonstone {
+				// The record/solver retains the joint sort and effect law;
+				// the actor's slot marks are only local projections, not a
+				// second solver. Equality of the old fronts is no longer an
+				// equality of the transformed fronts, so detach this member.
+				c.hidden_marks.unsupported = false;
+				c.hidden_marks.relation = 0;
+				c.hidden_marks.allowed_faces = old.allowed_faces.map(|mask| {
+					let mut out = mask & (1u64 << crate::belief::STONE);
+					for suit in Suit::ALL {
+						for rank in Rank::ALL {
+							let n = suit.index() * Rank::ALL.len() + rank.index();
+							if mask & (1 << n) == 0 { continue; }
+							let (s, r) = match self.change {
+								PublicRebase::Strength => (suit, rank.raised()),
+								PublicRebase::Suit(s) => (s, rank),
+								PublicRebase::Rank(r) => (suit, r),
+							};
+							out |= 1 << (s.index() * Rank::ALL.len() + r.index());
+						}
+					}
+					out
+				});
+			}
+		}
+	}
+}
+
+/// Sigil and Ouija roll: the new front of a Stone card shows only on a card of
+/// the hand that has its rank and suit in view.
+fn hide_roll(areas: &mut Areas, target: u32) {
+	let shown = areas.hand.cards.iter().any(|c| !c.core.face_down && !c.is_stone());
+	if !shown && let Some(i) = position_of(&areas.hand.cards, target) {
+		areas.hand.cards[i].front_shown = false;
+	}
+}
+
 /// `Card:set_base` on the hand card, preserving only transformed public facts.
 fn rebase(areas: &mut Areas, blind: &Blind, target: u32, change: PublicRebase) {
 	if let Some(i) = position_of(&areas.hand.cards, target) {
@@ -436,6 +620,8 @@ fn rebase(areas: &mut Areas, blind: &Blind, target: u32, change: PublicRebase) {
 			}
 		}
 		c.set_base(suit, rank);
+		// A change out of sight leaves no front the player knows.
+		c.front_shown &= !c.core.face_down;
 		if c.core.face_down {
 			let nonstone = all_unseen_nonstone
 				|| old_face
@@ -514,7 +700,6 @@ fn create_spectral_cards(g: &mut Game, which: SpectralCreate) {
 		// unlike a purchased playing card or Cryptid copy it never calls
 		// Card:add_to_deck. Keep the actual flag false without changing ownership.
 		g.events.materialize(1.0);
-		crate::belief::transition::acquire_generated_origin(&mut g.areas, &c);
 		g.areas.hand.cards.push(c);
 	}
 	joker::calc_jokers(g, LifecycleCtx::PlayingCardAdded { n: usize::from(n) });
@@ -569,13 +754,14 @@ fn copy_into(areas: &mut Areas, discount_percent: f64, si: usize, ti: usize, pla
 	let target_hidden = t.core.face_down;
 	let source_display = CardFace::of(&c);
 	let target_display = CardFace::of(&t);
+	// The copied displayed Stone does not reveal the source's underlying
+	// pips. A physical front_shown flag says its front once was witnessed,
+	// not that its concealed/current occurrence owns that public front.
+	c.front_shown = flow::copy_front_shown(areas, &c);
 	// Death changes exactly one card. Equality or the changed displayed face
 	// is visible from the public deck before/after, or the visible copy.
 	let same = source_display == target_display;
 	let same_pips = source_display.pips == target_display.pips;
-	if !same_pips {
-		crate::belief::remember_sort_anchor(areas, t.sort_places, target_display);
-	}
 	let source_relation = c.hidden_marks.relation;
 	let target_relation = t.hidden_marks.relation;
 	let mut source_marks = c.hidden_marks;
@@ -646,6 +832,7 @@ fn copy_into(areas: &mut Areas, discount_percent: f64, si: usize, ti: usize, pla
 
 	let source_face = c.known_face_card || same && t.known_face_card;
 	c.core.id = t.core.id;
+	c.public_occ = t.public_occ;
 	c.orig_suit = t.orig_suit;
 	c.hypothetical_ui_key = t.hypothetical_ui_key;
 	c.hypothetical_origin_valid = t.hypothetical_origin_valid;
@@ -697,5 +884,347 @@ fn copy_into(areas: &mut Areas, discount_percent: f64, si: usize, ti: usize, pla
 		&& target_relation != source_marks.relation
 	{
 		crate::belief::witness_relation(areas, target_relation, target_display);
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn death_stone_retains_target_origin_and_copies_source_play_mark() {
+	use crate::{card::PlayingCard, data::{Rank, Suit}};
+	let mut a = Areas::default();
+	let mut s = PlayingCard::new(0, Suit::Diamonds, Rank::Three);
+	s.enhancement = Enhancement::Stone;
+	s.played_this_ante = true;
+	let mut t = PlayingCard::new(1, Suit::Clubs, Rank::Two);
+	t.played_this_ante = false;
+	a.hand.cards.extend([s, t]);
+	copy_into(&mut a, 0.0, 0, 1, 0);
+	let c = &a.hand.cards[1];
+	assert!(c.is_stone() && c.played_this_ante);
+	assert_eq!((c.suit, c.rank, c.orig_suit), (Suit::Diamonds, Rank::Three, Suit::Clubs));
+	assert_eq!(c.core.id, 1);
+}
+
+#[cfg(test)]
+#[test]
+fn sorted_concealed_rebase_public_delta_and_noop_marks() {
+	use crate::{card::{CardFace, HiddenSlotMarks}, data::{Back, Tarot}, inject::Inject, Stake};
+	use crate::actions::Action;
+	use crate::card::{CardMask, Consumable};
+	for (tarot, suit) in [(Tarot::Star, Some(Suit::Diamonds)), (Tarot::Moon, Some(Suit::Clubs)),
+		(Tarot::Sun, Some(Suit::Hearts)), (Tarot::World, Some(Suit::Spades)), (Tarot::Strength, None)] {
+		let mut g = Game::new_run("TRANS1", Back::Red, Stake::White);
+		// Construct a small public-equivalent table rather than asserting the
+		// hidden actual assignment is the evidence. Both deck and hidden slot
+		// participate in the public remaining appearance census.
+		for (old_suit, rank) in [(Suit::Spades, Rank::Seven), (suit.unwrap_or(Suit::Hearts), Rank::King)] {
+			let mut a = Areas::default();
+			let mut c = PlayingCard::new(0, old_suit, rank);
+			c.core.face_down = true;
+			c.public_occ = 1;
+			c.hidden_marks = HiddenSlotMarks::fresh();
+			c.sort_places = [Some(0), Some(0)];
+			a.hand.cards.push(c);
+			a.deck.push(PlayingCard::new(1, Suit::Hearts, Rank::Three));
+			g.areas = a;
+			g.inject(Inject::Consumable { card: Consumable::Tarot(tarot), edition: None });
+			let ev = RebaseEvidence::capture(&g, Action::UseConsumable { index: 0, targets: CardMask::first(1) }).unwrap();
+			let ch = ev.change;
+			rebase(&mut g.areas, &g.blind, 0, ch);
+			assert!(g.areas.hand.cards[0].hidden_marks.unsupported, "old event alone marked sorted slot unsupported");
+			ev.settle(&mut g.areas);
+			assert!(crate::belief::public_hidden_marks_available(&g));
+			let c = &g.areas.hand.cards[0];
+			let expected = CardFace::of(c);
+			if suit == Some(old_suit) {
+				assert_eq!(c.sort_places, [Some(0), Some(0)]);
+				assert_eq!(c.hidden_marks.suit, suit);
+			} else {
+				assert_eq!(c.hidden_marks.suit, expected.pips.map(|p| p.0));
+				assert_eq!(c.hidden_marks.ranks, 1 << c.rank.index());
+			}
+		}
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn concealed_multi_rebase_preserves_ambiguity_and_old_unsupported() {
+	use crate::{card::{CardMask, Consumable, HiddenSlotMarks}, data::{Back, Tarot}, inject::Inject, Stake};
+	use crate::actions::Action;
+	for tarot in [Tarot::Strength, Tarot::Star, Tarot::Moon, Tarot::Sun, Tarot::World] {
+		let outcomes = [false, true].map(|swap| {
+			let mut g = Game::new_run("TRANS1", Back::Red, Stake::White);
+			let mut a = Areas::default();
+			// Same complete public census, same hidden slot marks, opposite
+			// private assignment. Neither slot may inherit the actual rank.
+			let cards = [(Suit::Hearts, Rank::Seven), (Suit::Clubs, Rank::Eight)];
+			for i in 0..2 {
+				let (suit, rank) = cards[i ^ usize::from(swap)];
+				let mut c = PlayingCard::new(i as u32, suit, rank);
+				c.public_occ = i as u16 + 1;
+				c.core.face_down = true;
+				c.hidden_marks = HiddenSlotMarks::fresh();
+				c.sort_places = [Some(i as u8), None];
+				a.hand.cards.push(c);
+			}
+			g.areas = a;
+			g.inject(Inject::Consumable { card: Consumable::Tarot(tarot), edition: None });
+			let e = RebaseEvidence::capture(&g, Action::UseConsumable { index: 0, targets: CardMask::first(2) }).unwrap();
+			for i in 0..2 { rebase(&mut g.areas, &g.blind, i, e.change); }
+			e.settle(&mut g.areas);
+			assert!(crate::belief::public_hidden_marks_available(&g));
+			assert!(g.areas.hand.cards.iter().all(|c| c.hidden_marks.ranks == 0));
+			crate::belief::public_hidden_slot_marks(&g)
+		});
+		assert_eq!(outcomes[0], outcomes[1]);
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn actual_sorted_house_rebase_marks_reconcile_at_action_boundary() {
+	use crate::{card::{CardMask, Consumable}, data::{Back, BlindKind, Tarot}, inject::Inject, Stake};
+	use crate::actions::Action;
+	let mut start = Game::new_run("TRANS1", Back::Red, Stake::White);
+	start.blind_select.boss = BlindKind::House;
+	while start.blind_select.on_deck != Some(crate::round::BlindSlot::Boss) {
+		start.step_observed(Action::SkipBlind).unwrap();
+		while start.pack.open.is_some() { start.step_observed(Action::SkipPack).unwrap(); }
+	}
+	start.step_observed(Action::SelectBlind).unwrap();
+	let slot = start.areas.hand.cards.iter().position(|c| c.core.face_down).unwrap();
+	assert!(start.areas.hand.cards[slot].sort_places.iter().any(Option::is_some));
+	let cards = [Tarot::Strength, Tarot::Star, Tarot::Moon, Tarot::Sun, Tarot::World]
+		.into_iter().map(Consumable::Tarot).chain([crate::data::Spectral::Sigil, crate::data::Spectral::Ouija].into_iter().map(Consumable::Spectral));
+	for card in cards {
+		let mut g = start.clone();
+		let mut mask = CardMask::default();
+		if matches!(card, Consumable::Tarot(_)) { mask.insert(slot); }
+		g.inject(Inject::Consumable { card, edition: None });
+		g.step_observed(Action::UseConsumable { index: 0, targets: mask }).unwrap();
+		assert!(crate::belief::public_hidden_marks_available(&g), "{card:?}");
+		let observed = crate::belief::public_hidden_slot_marks(&g);
+		for seed in ["T0", "T1"] {
+			let mut v = g.clone();
+			v.resample_hidden(seed).unwrap();
+			assert_eq!(crate::belief::public_hidden_slot_marks(&v), observed, "{card:?}");
+			assert!(v.areas.hand.cards[slot].hidden_marks.matches(&v.areas.hand.cards[slot]));
+		}
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn random_rebase_noop_and_stone_do_not_disclose_the_roll() {
+	use crate::{card::{CardMask, Consumable, HiddenSlotMarks}, data::{Back, Spectral}, inject::Inject, Stake};
+	use crate::actions::Action;
+	for (kind, changes) in [
+		(Spectral::Sigil, [PublicRebase::Suit(Suit::Hearts), PublicRebase::Suit(Suit::Clubs)]),
+		(Spectral::Ouija, [PublicRebase::Rank(Rank::Seven), PublicRebase::Rank(Rank::Eight)]),
+	] {
+		for stone in [false, true] {
+			let marks = [0, 1].map(|i| {
+				let mut g = Game::new_run("TRANS1", Back::Red, Stake::White);
+				let mut a = Areas::default();
+				let cards = [(Suit::Hearts, Rank::Seven), (Suit::Clubs, Rank::Eight)];
+				let mut c = PlayingCard::new(0, cards[i].0, cards[i].1);
+				c.public_occ = 1;
+				c.core.face_down = true;
+				c.hidden_marks = HiddenSlotMarks::fresh();
+				c.sort_places = [Some(0), Some(0)];
+				if stone { c.enhancement = Enhancement::Stone; }
+				a.hand.cards.push(c);
+				let mut other = PlayingCard::new(1, cards[1-i].0, cards[1-i].1);
+				if stone { other.enhancement = Enhancement::Stone; }
+				a.deck.push(other);
+				g.areas = a;
+				g.inject(Inject::Consumable { card: Consumable::Spectral(kind), edition: None });
+				let e = RebaseEvidence::capture(&g, Action::UseConsumable { index: 0, targets: CardMask::default() }).unwrap();
+				rebase(&mut g.areas, &g.blind, 0, changes[i]);
+				e.settle(&mut g.areas);
+				let m = g.areas.hand.cards[0].hidden_marks;
+				assert_eq!((m.suit, m.ranks), (None, 0));
+				assert_eq!(m.unsupported, stone);
+				crate::belief::public_hidden_slot_marks(&g)
+			});
+			assert_eq!(marks[0], marks[1]);
+		}
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn random_rebase_known_from_visible_or_public_delta() {
+	use crate::{card::{CardMask, Consumable, HiddenSlotMarks}, data::{Back, Spectral}, inject::Inject, Stake};
+	use crate::actions::Action;
+	for (kind, change) in [(Spectral::Sigil, PublicRebase::Suit(Suit::Diamonds)), (Spectral::Ouija, PublicRebase::Rank(Rank::Queen))] {
+		for visible in [false, true] {
+			let mut g = Game::new_run("TRANS1", Back::Red, Stake::White);
+			let mut a = Areas::default();
+			let mut c = PlayingCard::new(0, Suit::Hearts, Rank::Seven);
+			c.public_occ = 1;
+			c.core.face_down = true;
+			c.hidden_marks = HiddenSlotMarks::fresh();
+			c.sort_places = [Some(0), Some(0)];
+			if visible {
+				// Hidden card already has the eventual roll: only the visible
+				// card reveals it. No positive hidden-deck delta.
+				match change { PublicRebase::Suit(s) => c.suit = s, PublicRebase::Rank(r) => c.rank = r, _ => unreachable!() }
+				let mut v = PlayingCard::new(1, Suit::Spades, Rank::Three);
+				v.public_occ = 2;
+				a.hand.cards.push(v);
+			}
+			a.hand.cards.insert(0, c);
+			a.deck.push(PlayingCard::new(2, Suit::Clubs, Rank::Eight));
+			g.areas = a;
+			g.inject(Inject::Consumable { card: Consumable::Spectral(kind), edition: None });
+			let e = RebaseEvidence::capture(&g, Action::UseConsumable { index: 0, targets: CardMask::default() }).unwrap();
+			rebase(&mut g.areas, &g.blind, 0, change);
+			if visible { rebase(&mut g.areas, &g.blind, 1, change); }
+			e.settle(&mut g.areas);
+			let m = g.areas.hand.cards[0].hidden_marks;
+			assert!(!m.unsupported);
+			match change { PublicRebase::Suit(s) => assert_eq!(m.suit, Some(s)), PublicRebase::Rank(r) => assert_eq!(m.ranks, 1 << r.index()), _ => unreachable!() }
+		}
+	}
+}
+
+#[cfg(test)]
+fn concealed_stone_copy_pair() -> ([Game; 2], usize, usize) {
+	use crate::{data::{Back, BlindKind}, Stake};
+	use crate::actions::Action;
+	let mut pair = None;
+	for n in 0..80 {
+		let mut g = Game::new_run(&format!("COPY-STONE-{n}"), Back::Red, Stake::White);
+		// Known public roster: two identical displayed Stones, with distinct
+		// fronts witnessed when they were made. Their draw positions are private.
+		g.areas.deck.truncate(15);
+		for c in &mut g.areas.deck[..2] { c.enhancement = Enhancement::Stone; c.front_shown = true; }
+		assert_ne!((g.areas.deck[0].suit,g.areas.deck[0].rank), (g.areas.deck[1].suit,g.areas.deck[1].rank));
+		g.blind_select.boss = BlindKind::Wheel;
+		while g.blind_select.on_deck != Some(crate::round::BlindSlot::Boss) {
+			g.step_observed(Action::SkipBlind).unwrap();
+			while g.pack.open.is_some() { g.step_observed(Action::SkipPack).unwrap(); }
+		}
+		g.step_observed(Action::SelectBlind).unwrap();
+		let Some(source) = g.areas.hand.cards.iter().position(|c| c.core.face_down && c.is_stone()) else { continue; };
+		let Some(target) = g.areas.hand.cards[..source].iter().position(|c| !c.core.face_down && !c.is_stone()) else { continue; };
+		if g.areas.hand.cards.iter().filter(|c| c.is_stone()).count() != 1 { continue; }
+		let mut first: Option<Game> = None;
+		for w in 0..32 {
+			let mut v = g.clone();
+			v.resample_hidden(&format!("COPY-STONE-W{w}")).unwrap();
+			let c = &v.areas.hand.cards[source];
+			if !c.is_stone() || !c.front_shown { continue; }
+			if let Some(a) = &first {
+				let other = &a.areas.hand.cards[source];
+				if (other.suit, other.rank) != (c.suit, c.rank) { pair = Some(([a.clone(), v], target, source)); break; }
+			} else { first = Some(v); }
+		}
+		if pair.is_some() { break; }
+	}
+	pair.expect("same legal hidden slot admits either public Stone birth")
+}
+
+#[cfg(test)]
+#[test]
+fn a_concealed_stone_death_source_does_not_disclose_front() {
+	use crate::{card::{CardMask, Consumable}, data::Tarot, inject::Inject};
+	use crate::actions::Action;
+	let (mut worlds,target,source) = concealed_stone_copy_pair();
+	let mut mask = CardMask::default(); mask.insert(target); mask.insert(source);
+	for g in &mut worlds {
+		g.inject(Inject::Consumable { card: Consumable::Tarot(Tarot::Death), edition: None });
+		g.step_observed(Action::UseConsumable { index: 0, targets: mask }).unwrap();
+		let c = &g.areas.hand.cards[target];
+		assert!(c.is_stone() && !c.core.face_down);
+		assert!(!c.front_shown, "the visible copy did not disclose the source's private Stone front");
+	}
+	assert_eq!(worlds[0].hidden_posterior(), worlds[1].hidden_posterior());
+	for w in 0..16 {
+		let sampled = worlds.each_ref().map(|g| {
+			let mut v = g.clone(); v.resample_hidden(&format!("COPY-STONE-CHECK{w}")).unwrap();
+			let c = &v.areas.hand.cards[target]; (c.suit,c.rank,c.front_shown)
+		});
+		assert_eq!(sampled[0], sampled[1]);
+		assert!(!sampled[0].2);
+	}
+	// The subsequent actual full-deck commit must not publish the latent
+	// source choice as a known copied Stone front.
+	let mut one = CardMask::default(); one.insert(target);
+	for g in &mut worlds {
+		g.blind.chips = 1.0;
+		g.step_observed(Action::Play(one)).unwrap();
+		g.step_observed(Action::CashOut).unwrap();
+	}
+	for w in 0..16 {
+		let sampled = worlds.each_ref().map(|g| {
+			let mut v = g.clone(); v.resample_hidden(&format!("COPY-STONE-COMMIT{w}")).unwrap();
+			let mut fronts = v.areas.playing_cards().filter(|c| c.is_stone()).map(|c| (c.suit,c.rank,c.front_shown)).collect::<Vec<_>>();
+			fronts.sort(); fronts
+		});
+		assert_eq!(sampled[0],sampled[1], "same public commit, sample {w}");
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn a_publicly_witnessed_visible_stone_death_keeps_its_front() {
+	use crate::{card::{CardMask, Consumable}, data::{Back, Tarot}, inject::Inject, Stake};
+	use crate::actions::Action;
+	let mut g = Game::new_run("COPY-KNOWN-STONE", Back::Red, Stake::White);
+	g.step_observed(Action::SelectBlind).unwrap();
+	let (target,source) = (0,1);
+	let src = g.areas.hand.cards[source];
+	assert!(!src.core.face_down);
+	let mut mask = CardMask::default(); mask.insert(source);
+	g.inject(Inject::Consumable { card: Consumable::Tarot(Tarot::Tower), edition: None });
+	g.step_observed(Action::UseConsumable { index: 0, targets: mask }).unwrap();
+	assert!(g.areas.hand.cards[source].front_shown);
+	mask.insert(target);
+	g.inject(Inject::Consumable { card: Consumable::Tarot(Tarot::Death), edition: None });
+	g.step_observed(Action::UseConsumable { index: 0, targets: mask }).unwrap();
+	let c = &g.areas.hand.cards[target];
+	assert!(c.is_stone() && c.front_shown && !c.core.face_down);
+	assert_eq!((c.suit,c.rank),(src.suit,src.rank));
+	for w in 0..8 {
+		let mut v = g.clone(); v.resample_hidden(&format!("COPY-KNOWN-STONE-{w}")).unwrap();
+		let c = &v.areas.hand.cards[target];
+		assert_eq!((c.suit,c.rank,c.front_shown),(src.suit,src.rank,true));
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn a_concealed_stone_cryptid_and_dna_do_not_disclose_front() {
+	use crate::{card::{CardMask, Consumable}, data::{Joker, Spectral}, inject::Inject};
+	use crate::actions::Action;
+	let (roots,_,source) = concealed_stone_copy_pair();
+	for dna in [false,true] {
+		let mut worlds = roots.clone();
+		let mut one = CardMask::default(); one.insert(source);
+		for g in &mut worlds {
+			let prior = g.areas.playing_cards().map(|c| c.core.id).collect::<std::collections::BTreeSet<_>>();
+			if dna {
+				g.inject(Inject::joker(Joker::Dna));
+				g.blind.chips = 1e9;
+				g.step_observed(Action::Play(one)).unwrap();
+			} else {
+				g.inject(Inject::Consumable { card: Consumable::Spectral(Spectral::Cryptid), edition: None });
+				g.step_observed(Action::UseConsumable { index: 0, targets: one }).unwrap();
+			}
+			let made = g.areas.playing_cards().filter(|c| !prior.contains(&c.core.id)).collect::<Vec<_>>();
+			assert_eq!(made.len(), if dna { 1 } else { 2 });
+			assert!(made.iter().all(|c| c.is_stone() && !c.front_shown), "public copy does not reveal the latent Stone front");
+		}
+		for w in 0..8 {
+			let sampled = worlds.each_ref().map(|g| {
+				let mut v = g.clone(); v.resample_hidden(&format!("COPY-MADE-CHECK{w}")).unwrap();
+				let mut fronts = v.areas.playing_cards().filter(|c| c.is_stone()).map(|c| (c.suit,c.rank,c.front_shown)).collect::<Vec<_>>();
+				fronts.sort(); fronts
+			});
+			assert_eq!(sampled[0],sampled[1], "DNA={dna}, sample={w}");
+		}
 	}
 }

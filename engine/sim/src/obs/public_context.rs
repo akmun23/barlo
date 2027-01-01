@@ -83,8 +83,11 @@ pub const PUBLIC_COPY_CONTEXT_V1_COLUMNS: usize = 2 * 24 + 2;
 
 #[must_use]
 pub fn public_copy_context_v1(g: &Game) -> [f32; PUBLIC_COPY_CONTEXT_V1_COLUMNS] {
+	use crate::areas::LooseSeen;
 	use crate::card::CardFace;
 	use crate::data::BlindKind;
+	use crate::num::{feat, float};
+	use std::collections::BTreeMap;
 	let mut out = [0.0; PUBLIC_COPY_CONTEXT_V1_COLUMNS];
 	let pillar = g.blind.active(BlindKind::Pillar);
 	let of = |c: &crate::card::PlayingCard, visible: bool| {
@@ -103,14 +106,32 @@ pub fn public_copy_context_v1(g: &Game) -> [f32; PUBLIC_COPY_CONTEXT_V1_COLUMNS]
 		.chain(g.areas.hand.cards.iter().map(|c| (c, !c.core.face_down)))
 		.chain(g.areas.play.iter().map(|c| (c, !c.core.face_down)))
 		.chain(g.areas.discard.iter().map(|c| (c, !c.wheel_flipped)));
-	let mut groups = std::collections::BTreeMap::<_, (usize, usize, usize)>::new();
+	let mut groups = BTreeMap::<_, (usize, usize, usize)>::new();
+	// What the history cannot tell apart, which its law is over, and the
+	// debuffs of the cards it can.
+	let mut loose = LooseSeen::new();
+	let mut debuffs = BTreeMap::new();
 	for (c, visible) in cards {
 		n += 1;
-		let (count, seen, marked) = groups.entry(CardFace::of(c)).or_default();
+		let face = CardFace::of(c);
+		let (count, seen, marked) = groups.entry(face).or_default();
 		*count += 1;
 		*seen += usize::from(visible);
 		*marked += usize::from(visible && c.core.debuff);
+		let unnamed = loose.entry(face).or_default();
+		if !g.areas.copy_history.identified(c.core.id) {
+			unnamed[0] += 1;
+			unnamed[1] += usize::from(visible);
+			unnamed[2] += usize::from(visible && c.core.debuff);
+		} else if visible {
+			debuffs.insert(c.core.id, c.core.debuff);
+		}
 	}
+	let unseen = if pillar {
+		g.areas.copy_history.pillar_unseen(&loose, &debuffs)
+	} else {
+		BTreeMap::new()
+	};
 	// Added up by face: a sum in deck order would round differently for each
 	// order of the hidden deck.
 	for (face, (count, seen, marked)) in groups {
@@ -120,12 +141,10 @@ pub fn public_copy_context_v1(g: &Game) -> [f32; PUBLIC_COPY_CONTEXT_V1_COLUMNS]
 			out[49] += if known { crate::num::feat(crate::num::float(count)) } else { 0.0 };
 			continue;
 		}
-		let (expected, known) = g.areas.copy_history.pillar_prior(face, count, seen, marked, g.run.round)
-			.map_or((0.5 * crate::num::float(count-seen), false), |weights| {
-				(weights.iter().enumerate().map(|(i, p)| crate::num::float(i) * p).sum::<f64>(), true)
-			});
-		out[48] += crate::num::feat(crate::num::float(marked) + expected);
-		out[49] += crate::num::feat(crate::num::float(if known { count } else { seen }));
+		let (expected, known) = unseen[&face]
+			.map_or((0.5 * float(count-seen), false), |e| (e, true));
+		out[48] += feat(float(marked) + expected);
+		out[49] += feat(float(if known { count } else { seen }));
 	}
 	out[49] /= crate::num::feat(crate::num::float(n.max(1)));
 	out

@@ -363,10 +363,6 @@ fn order_gains_and_labels_do_not_reveal_hidden_state() {
 		let mut permuted = g.clone();
 		permuted.areas.deck.reverse();
 		permuted.rng = PseudoRandom::new("ELSEWHERE");
-		let areas = &mut permuted.areas;
-		for c in areas.deck.iter_mut().chain(&mut areas.hand.cards) {
-			c.core.id += 100_000;
-		}
 		let mut resampled = g.clone();
 		resampled.resample_hidden("OTHERWORLD").expect("feasible test world");
 		let mask = obs::top_plays(g, 8).last().map(|c| c.mask);

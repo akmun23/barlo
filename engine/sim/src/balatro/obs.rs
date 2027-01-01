@@ -348,7 +348,9 @@ fn playing_card_features(c: &PlayingCard, f: &mut [f32; CARD_F], x: &ObsCtx, zon
 	if c.enhancement == Enhancement::Glass {
 		f[17] = 4.0;
 	}
-	// Per-copy play counters are not visible after indistinguishable cards shuffle.
+	// A card in view carries its own play count. The real game does not show it,
+	// but the pinned model was trained with it; it says nothing of unseen cards,
+	// and a redraw leaves it with the card in view.
 	f[19] = if x.hide_stone { 0.0 } else { num::feat(f64::from(c.times_played)) };
 	let stone = c.is_stone();
 	let ranked = !stone || (!x.hide_stone && c.vampired);
@@ -989,4 +991,18 @@ pub(super) fn write_hand_ctx(core: Option<&CoreCtx>, out: &mut [i32]) {
 	out[25] = i32::from(core.jokers.four_fingers) | (i32::from(core.jokers.shortcut) << 1);
 	out[28] = num::id(core.lo);
 	out[29] = num::id(core.hi);
+}
+
+/// The bits of the observation a policy sees of `g`.
+#[cfg(test)]
+pub(crate) fn observation_bits(g: &Game) -> Vec<u32> {
+	let mut out = vec![0.0; OBS_SIZE];
+	write_obs(
+		&mut g.clone(),
+		true,
+		None,
+		&mut DeckRows::default(),
+		&mut out,
+	);
+	out.into_iter().map(f32::to_bits).collect()
 }

@@ -113,11 +113,14 @@ fn face_down_candidates_do_not_reveal_identity() {
 		let mut g = first_round(seed);
 		g.areas.hand.cards[0].core.face_down = true;
 		g.areas.hand.cards[3].core.face_down = true;
+		// Staged cards: the public history tells nothing of them.
+		g.reset_public_target_history();
 		let a = obs::top_plays(&g, 8);
 		assert!(!a.is_empty(), "no candidates with face-down cards ({seed})");
 		let k = g.areas.deck.len() / 2;
 		swap_hand_deck(&mut g.areas, 0, k);
 		g.areas.deck.reverse();
+		g.reset_public_target_history();
 		let b = obs::top_plays(&g, 8);
 		assert_eq!(a, b, "candidates reveal a face-down card ({seed})");
 	}
@@ -291,6 +294,7 @@ fn computed_candidates_never_include_unaddressable_cards() {
 		let card = g.areas.deck.pop().expect("a full deck has enough cards");
 		g.areas.hand.cards.push(card);
 	}
+	g.reset_public_target_history();
 	let top = obs::top_plays_limited(&g, 16, sim::balatro::MAX_HAND);
 	assert!(!top.is_empty());
 	assert!(top.iter().all(|c| c.mask.fits(sim::balatro::MAX_HAND) && g.check(Action::Play(c.mask)).is_ok()));

@@ -3,12 +3,12 @@
 //! `create_playing_card`). Useful for curricula, unit tests and the oracle
 //! differential tests, which apply identical injections to the real game.
 
-use std::fmt;
+use std::{fmt, mem};
 use std::str::FromStr;
 
 use crate::actions::{Operands, ParseError};
 pub use crate::card::Consumable;
-use crate::card::{Card, CardLike, Kind};
+use crate::card::{Card, CardFace, CardLike, Kind};
 use crate::data::{
 	ALL_JOKERS, ALL_PLANETS, ALL_SPECTRALS, ALL_TAROTS, ALL_VOUCHERS, Edition, Enhancement, Joker,
 	Rank, Seal, Suit, Voucher,
@@ -91,6 +91,7 @@ impl Inject {
 /// See [`Game::inject`].
 pub(crate) fn inject(g: &mut Game, i: Inject) {
 	event::begin_action(&mut g.rng, &mut g.events);
+	let mut injected_face = None;
 	match i {
 		Inject::Joker {
 			joker,
@@ -135,7 +136,7 @@ pub(crate) fn inject(g: &mut Game, i: Inject) {
 				Pricing::new(g.shop.discount_percent, &g.areas.jokers)
 					.set_cost(&mut c, Some(Area::Deck));
 			}
-			crate::belief::transition::forget_new_origin(&mut g.areas, &c);
+			injected_face = Some(CardFace::of(&c));
 			g.areas.deck.insert(0, c);
 		}
 		Inject::Dollars(amount) => {
@@ -149,6 +150,11 @@ pub(crate) fn inject(g: &mut Game, i: Inject) {
 		}
 	}
 	event::run_queue(g);
+	if let Some(face) = injected_face {
+		let mut history = mem::take(&mut g.areas.copy_history);
+		history.injected_unplayed(&g.areas, g.run.ante, face);
+		g.areas.copy_history = history;
+	}
 }
 
 /// An injected joker or consumable: made, materialized and added to the

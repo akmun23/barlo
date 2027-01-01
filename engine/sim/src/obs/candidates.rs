@@ -6,6 +6,7 @@ use std::mem;
 
 use super::layout::shown_hand;
 use crate::actions::{Action, forced_mask};
+use crate::belief::HiddenWorldError;
 use crate::card::{CardFace, CardMask, PlayingCard};
 use crate::data::{HandType, Joker};
 use crate::game::{Areas, Blind, Game, Hand, HandLevels, Phase, Scratch};
@@ -41,16 +42,24 @@ pub fn hidden_scoring_state(areas: &Areas) -> bool {
 	face_down_hand(areas) || face_down_jokers(areas)
 }
 
-/// A preview must not score a Stone's unknown original pips after Vampire
-/// strips its enhancement. This is a property of the sampled world, not a
-/// restriction on the player's legal play.
+/// A preview must not score a Stone's unknown original pips after a Joker
+/// strips its enhancement (Vampire, or Midas Mask with Pareidolia).
+/// This is not a restriction on the player's legal play.
 #[must_use]
 pub fn reveals_stone_pips(areas: &Areas, mask: CardMask) -> bool {
 	!(mask & unknown_stone_mask(areas)).is_empty()
 }
 
+/// Future blind previews must include currently debuffed owned Jokers,
+/// since a new blind may activate them again. Immediate plays use active
+/// Jokers. The caller separately handles concealed Joker identities.
+pub(super) fn stone_revealing_jokers(areas: &Areas, future: bool) -> bool {
+	let has = |j| if future { areas.owns_joker(j) } else { areas.has_joker(j) };
+	has(Joker::Vampire) || (has(Joker::MidasMask) && has(Joker::Pareidolia))
+}
+
 fn unknown_stone_mask(areas: &Areas) -> CardMask {
-	if !areas.has_joker(Joker::Vampire) { return CardMask::EMPTY; }
+	if !stone_revealing_jokers(areas, false) { return CardMask::EMPTY; }
 	areas.hand.cards.iter().take(CardMask::CAPACITY).enumerate()
 		.filter(|(_, c)| c.is_stone() && !c.core.debuff).map(|(i, _)| i).collect()
 }
@@ -77,8 +86,10 @@ pub fn preview_score(
 
 /// The preview of playing `mask` in `copy`, which is spent on it.
 pub(super) fn preview_in(copy: &mut Game, mask: CardMask) -> Option<PlayPreview> {
+	if copy.hypothetical_sort_error() { return None; }
 	let before = copy.rng.draws();
 	let score = copy.preview_play(mask).ok()?;
+	if copy.hypothetical_sort_error() { return None; }
 	Some(PlayPreview {
 		score,
 		chance: copy.rng.draws() != before,
@@ -336,6 +347,14 @@ impl<'game> Scenarios<'game> {
 					} else {
 						g.clone()
 					};
+					if shuffled {
+						// Remember the text visible in the actual public roster, not the
+						// sampled one. Unseen targets draw independently of physical RNG
+						// and are common to every candidate in this scenario.
+						v.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
+						let mut target_rng = PseudoRandom::new_untraced(&format!("{base}~TARGET~{i}"));
+						v.round.resample_targets(&mut target_rng);
+					}
 					if hidden_hand {
 						// A world consistent with what the player sees, independent of the
 						// hidden assignment.
@@ -351,6 +370,9 @@ impl<'game> Scenarios<'game> {
 						// nevertheless must not use a raw latent debuff in a preview.
 						if pillar.is_some() {
 							areas::resample_copy_history(&mut v.areas, pillar, seed);
+							if areas::withhold_guessed_pillar(&mut v.areas, &v.blind) {
+								return Err(HiddenWorldError::UnsupportedTransitionTie);
+							}
 						}
 					}
 					if hook {
@@ -359,6 +381,7 @@ impl<'game> Scenarios<'game> {
 							c.hypothetical_rng_order = Some(u64::from(slot));
 						}
 					}
+					if v.hypothetical_sort_error() { return Err(HiddenWorldError::UnsupportedTransitionTie); }
 					Ok(v)
 				})
 				.collect::<Result<Vec<_>, _>>()?
@@ -571,17 +594,17 @@ pub fn top_plays_limited(g: &Game, k: usize, hand_limit: usize) -> Vec<Candidate
 	first.retain(|f| !f.preview.chance || refined.contains(&f.mask));
 	let mut out: Vec<Candidate> = first
 		.iter()
-		.map(|&FirstPreview { mask, preview }| {
+		.filter_map(|&FirstPreview { mask, preview }| {
 			let (mut scores, mut sampled) = ([preview.score; PREVIEW_SAMPLES], 1);
 			if preview.chance {
 				for (i, alt) in scenarios.alts.iter().enumerate().skip(1) {
-					if let Some(p) = preview_in(scratch.trial(scenarios.view(i), alt), mask) {
-						scores[sampled] = p.score;
-						sampled += 1;
-					}
+					// A score on only the successful worlds would bias the estimate.
+					let p = preview_in(scratch.trial(scenarios.view(i), alt), mask)?;
+					scores[sampled] = p.score;
+					sampled += 1;
 				}
 			}
-			Candidate::of(mask, &scores[..sampled], need)
+			Some(Candidate::of(mask, &scores[..sampled], need))
 		})
 		.collect();
 	out.sort_by(|a, b| {
@@ -613,6 +636,43 @@ mod ordered_play_preview_tests {
             OrderedPlayPreview::Estimated {score, deterministic, samples} =>
                 (score.mean, score.p_clear, deterministic, samples),
             other => panic!("unexpected preview {other:?}"),
+        }
+    }
+
+    #[test]
+    fn concealed_joker_target_previews_use_only_public_target_knowledge() {
+        use crate::round::{IdolCard, MailRank};
+        for back in [Back::Red, Back::Checkered, Back::Erratic, Back::Ghost] {
+            let mut g = Game::new_run("JOKERTARGETVIEW", back, Stake::White);
+            g.step(Action::SelectBlind).unwrap();
+            for joker in [Joker::Idol, Joker::Mail, Joker::Ancient, Joker::Castle] {
+                g.inject(Inject::joker(joker));
+            }
+            for c in &mut g.areas.jokers { c.core.face_down = true; }
+            g.reset_public_target_history();
+            let mut other = g.clone();
+            other.round.idol_card = IdolCard { rank: Rank::Jack, suit: Suit::Clubs, id: Some(Rank::Jack) };
+            other.round.mail_rank = MailRank { rank: Rank::Jack, id: Some(Rank::Jack) };
+            other.round.ancient_suit = Suit::Clubs;
+            other.round.castle_suit = Suit::Diamonds;
+            let key = |w: &Game| (w.round.idol_card, w.round.mail_rank, w.round.ancient_suit, w.round.castle_suit);
+            let a = Scenarios::new(&g, 32).unwrap();
+            let b = Scenarios::new(&other, 32).unwrap();
+            let mut varied = false;
+            for i in 0..32 {
+                assert_eq!(key(a.view(i)), key(b.view(i)));
+                varied |= key(a.view(i)) != key(&g);
+            }
+            assert!(varied, "unknown targets must receive public-sampled values");
+            // Scoring output and candidate identities are invariant, not merely the stored targets.
+            assert_eq!(top_plays(&g, 8), top_plays(&other, 8));
+            // Once the text has been visible, the target remains known even if the Joker is hidden again.
+            for c in &mut g.areas.jokers { c.core.face_down = false; }
+            g.round.observe_targets(&g.areas, false, false);
+            let seen = key(&g);
+            for c in &mut g.areas.jokers { c.core.face_down = true; }
+            let known = Scenarios::new(&g, 8).unwrap();
+            for i in 0..8 { assert_eq!(key(known.view(i)), seen); }
         }
     }
 
@@ -669,6 +729,15 @@ mod ordered_play_preview_tests {
         g.areas.hand.cards[0].enhancement = Enhancement::Stone;
         g.inject(Inject::joker(Joker::Vampire));
         assert_eq!(ordered_play_preview(&g, &[0]), OrderedPlayPreview::Hidden);
+        let mut midas = game();
+        midas.areas.hand.cards[0].enhancement = Enhancement::Stone;
+        midas.inject(Inject::joker(Joker::MidasMask));
+        assert!(!reveals_stone_pips(&midas.areas, CardMask::first(1)));
+        midas.inject(Inject::joker(Joker::Pareidolia));
+        assert_eq!(ordered_play_preview(&midas, &[0]), OrderedPlayPreview::Hidden);
+        let mut private = midas.clone();
+        private.areas.hand.cards[0].rank = Rank::Ace;
+        assert_eq!(ordered_play_preview(&private, &[0]), OrderedPlayPreview::Hidden);
 
         let mut hook = game();
         hook.blind.kind = Some(BlindKind::Hook);

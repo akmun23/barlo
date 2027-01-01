@@ -31,16 +31,77 @@ fn assert_preview_in_range(log_ratio: f32, ratio: f32, p_clear: f32, what: &str)
 
 #[test]
 fn stone_build_preview_only_withholds_affected_vampire_capacity() {
-	let mut a = first_shop("STONEBUILD", 0);
+	// The Stone exists before the run's first play: a face that changes later
+	// without a witnessed action leaves the play history unknown.
+	let mut a = Game::new_run("STONEBUILD0", Back::Red, Stake::White);
 	a.areas.deck[0].enhancement = Enhancement::Stone;
+	a.step(sim::Action::SelectBlind).unwrap();
+	while matches!(a.flow.phase, Phase::Round | Phase::RoundEval) {
+		let next = if a.flow.phase == Phase::Round {
+			crate::best_round_play(&a).expect("a round has a scored candidate")
+		} else {
+			sim::Action::CashOut
+		};
+		a.step(next).unwrap();
+	}
+	assert_eq!(a.flow.phase, Phase::Shop);
+	let at = a.areas.deck.iter().position(|c| c.enhancement == Enhancement::Stone).unwrap();
 	let mut b = a.clone();
-	(b.areas.deck[0].rank, b.areas.deck[0].suit) = (Rank::Ace, Suit::Diamonds);
+	(b.areas.deck[at].rank, b.areas.deck[at].suit, b.areas.deck[at].orig_suit) = (Rank::Ace, Suit::Diamonds, Suit::Clubs);
 	let base_a = obs::build_preview(&a, &mut Vec::new()).expect("ordinary Stone build").cap_boss;
 	let base_b = obs::build_preview(&b, &mut Vec::new()).expect("ordinary Stone build").cap_boss;
 	assert_eq!(base_a, base_b);
 	for g in [&mut a, &mut b] { g.inject(Inject::joker(Joker::Vampire)); }
 	assert!(obs::build_preview(&a, &mut Vec::new()).is_none());
 	assert!(obs::build_preview(&b, &mut Vec::new()).is_none());
+	assert!(!obs::capacity(&a, BlindKind::Small, &[1,2]).available);
+}
+
+#[test]
+fn stone_capacity_withholds_midas_face_conversion_and_unresolved_comparator() {
+	let mut a=first_shop("STONEMID",0);
+	a.areas.deck[0].enhancement=Enhancement::Stone;
+	let mut b=a.clone();
+	(b.areas.deck[0].rank,b.areas.deck[0].suit,b.areas.deck[0].orig_suit)=(Rank::King,Suit::Hearts,Suit::Clubs);
+	for g in [&mut a,&mut b] {g.reset_public_target_history(); g.inject(Inject::joker(Joker::MidasMask));}
+	let ca=obs::build_preview(&a,&mut Vec::new()).expect("Midas alone cannot turn a Stone Gold").cap_boss;
+	let cb=obs::build_preview(&b,&mut Vec::new()).expect("Midas alone cannot turn a Stone Gold").cap_boss;
+	assert_eq!(ca,cb);
+	for g in [&mut a,&mut b] {
+		g.inject(Inject::joker(Joker::Pareidolia));
+		assert!(obs::build_preview(g,&mut Vec::new()).is_none());
+		assert!(!obs::capacity(g,BlindKind::Small,&[1,2]).available);
+	}
+	// A sampled hand containing multiple uncertified, unequal Stones may
+	// have a different ordered score. Never certify the placeholder order.
+	let mut mixed=first_shop("STONETIE",0);
+	for (i,c) in mixed.areas.deck.iter_mut().enumerate() {
+		c.enhancement=Enhancement::Stone;
+		c.core.edition=(i%2==0).then_some(sim::data::Edition::Polychrome);
+	}
+	mixed.reset_public_target_history();
+	assert!(obs::virtual_worlds(mixed.clone(),BlindKind::Small,1).iter().all(Game::hypothetical_sort_error));
+	assert!(!obs::capacity(&mixed,BlindKind::Small,&[1,2]).available);
+	// The same latent ambiguity is harmless if the entire dealt class is
+	// genuinely identical. Establish a fresh, public unplayed inventory
+	// through an ordinary blind-select action before the scalar preview.
+	let mut equal=Game::new_run("STONEALL",Back::Red,Stake::White);
+	for c in &mut equal.areas.deck { c.enhancement=Enhancement::Stone; }
+	equal.step_observed(sim::Action::SkipBlind).unwrap();
+	// Staged before the first action, which is where the history begins.
+	let mut private=Game::new_run("STONEALL",Back::Red,Stake::White);
+	for c in &mut private.areas.deck { c.enhancement=Enhancement::Stone; }
+	private.areas.deck.reverse();
+	for c in &mut private.areas.deck {
+		c.rank=Rank::Ace;c.suit=Suit::Diamonds;c.orig_suit=Suit::Clubs;
+		c.core.id=c.core.id.wrapping_mul(0x9e37_79b1)^0x5bd1_e995;
+	}
+	private.step_observed(sim::Action::SkipBlind).unwrap();
+	let ca=obs::capacity(&equal,BlindKind::Small,&[1,2]);
+	let cb=obs::capacity(&private,BlindKind::Small,&[1,2]);
+	assert!(ca.available);
+	assert_eq!(ca,cb);
+	assert!(obs::virtual_worlds(equal,BlindKind::Small,1).iter().all(|w|w.hypothetical_rng_order_reasons().1));
 }
 
 #[test]

@@ -225,6 +225,7 @@ fn gild_faces(
 	for i in sc.scoring() {
 		if areas.play[i].is_face(par) {
 			any = true;
+			areas.copy_history.note_visible_scoring_reset(areas.play[i].core.id);
 			flow::set_enhancement(&mut areas.play[i], hands_played, debuff, Enhancement::Gold);
 			events.push(Event::Wait);
 		}
@@ -246,6 +247,7 @@ fn drain_enhancements(
 			c.vampired = true;
 			flow::set_enhancement(c, hands_played, debuff, Enhancement::Base);
 			let id = c.core.id;
+			areas.copy_history.note_visible_scoring_reset(id);
 			events.push(Event::Joker(JokerEvent::Unvampire { id }));
 		}
 	}

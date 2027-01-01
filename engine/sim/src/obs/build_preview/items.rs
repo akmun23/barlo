@@ -6,13 +6,12 @@
 use std::hash::{Hash, Hasher};
 use std::{array, iter};
 
-use super::super::candidates::face_down_jokers;
 use super::capacity::{
 	Capacity, PREVIEW_HANDS, PREVIEW_LOG_MAX, Sample, capacity, capacity_samples, clamped_feat,
-	certified_preview_worlds, score_worlds, settle,
+	certified_preview_worlds, score_worlds, settle, unknown_stone_build,
 };
 use super::digest::{SipHasher13, blinds_done, card_hash, reads_money, state_key};
-use crate::card::{AnyCard, Card, Kind, PlayingCard};
+use crate::card::{AnyCard, Card, Kind};
 use crate::data::{BlindKind, HandType, Joker, Spectral};
 use crate::game::{Areas, Game, Phase, Scratch};
 use crate::joker::LifecycleCtx;
@@ -78,13 +77,6 @@ pub struct BuildPreview {
 	/// single hands, are put on the same scale.
 	round_share: f64,
 	items: Vec<(u64, Option<ItemPreview>)>,
-}
-
-/// A future blind can clear Vampire's current debuff. Its Stone scores
-/// depend on original pips, which the public state does not establish.
-fn unknown_stone_build(g: &Game) -> bool {
-	(g.areas.owns_joker(Joker::Vampire) || face_down_jokers(&g.areas))
-		&& g.areas.playing_cards().any(PlayingCard::is_stone)
 }
 
 /// Makes the preview of `g` the front of `cache` (this env's recent
@@ -327,8 +319,10 @@ impl BuildPreview {
 			};
 			hands = world.round.hands_left;
 			chips = world.blind.chips;
-			let (best, cleared) =
-				score_worlds(&mut scratch, &worlds, &sample.plays, sample.digest, share);
+			let Some((best, cleared)) = score_worlds(&mut scratch, &worlds, &sample.plays, sample.digest, share) else {
+				self.items.push((item_key, None));
+				return None;
+			};
 			sum += best;
 			base += sample.best;
 			clear += cleared;

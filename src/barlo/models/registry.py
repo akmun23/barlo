@@ -169,11 +169,6 @@ def default_model_for(deck: str, stake: int) -> str:
     raise SystemExit("No unambiguous default model; specify --model explicitly.")
 
 
-def validate_entry_supported(entry: ModelEntry) -> None:
-    """Fail closed when the local runner cannot execute the entry's contract."""
-    ensure_supported_contract(entry.contract)
-
-
 def cache_dir() -> Path:
     env = os.environ.get("BARLO_CACHE")
     if env:

@@ -477,15 +477,17 @@ challenges, which are not simulated.
   and running existing published models. Internal experiments must record the
   schema tuple in every eval result/`run.json` and never compare win rates
   across old/fixed simulator schemas.
-- **Candidate public-origin correction (2026-12-30, UNRELEASED):** visible
-  spectral card generation, Certificate, DNA copies and visible shop offers
-  preserve observed creation order
-  for supported public origin classes. Known heterogeneous pairs condition
-  face-down sort likelihoods from public acquisition history; no physical
-  hidden IDs are used. Hidden-world replay/sort semantics
-  change; qualify a distinct simulator commit and wheel hash before use,
-  and coordinate its environment/schema identity and client support. The
-  released simulator pin and installed wheels remain unchanged.
+- **Round-local public-world estimator (2027-01-01, UNRELEASED):**
+  estimates hidden card appearances from public inventory, current rank/suit
+  evidence and observable changes. Equal primary-sort ties use a bounded
+  exchangeable model; it does not reconstruct every possible original-suit or
+  physical birth association. After a hidden change, unknown identity is not
+  evidence. Known played marks and publicly witnessed Stone fronts are retained;
+  unobservable fronts remain estimated. Exact terminal replay means the physical
+  simulation under a sampled world, not an exact posterior on every unseen
+  detail. The label pipeline records visible/estimated classes and order evidence
+  separately. Qualify a distinct native hash and coordinate client/schema support
+  before publication. Released pins and wheels are unchanged.
 
 ## C6 — Model artifact format (v1, `barlo-safetensors-v1`)
 
@@ -531,3 +533,5 @@ challenges, which are not simulated.
 | 2026-12-26 | C1, C2, C3, C5, C6 | `barlo-safetensors-v4`, `entity-policy/1`, `candle-entity-v1` | Added entity-token/factored-op model family support for third-party AnteZero v0.2.0 (community model by namecallfilter), with `barlo-obs-entity-v1`, `barlo-actions-factored-v1`, `barlo-env-entity-v1`, client 1.4.0, and full attribution/format conversion. Existing flat-policy formats unchanged; old clients reject v4 before download. | `barlo-client` v1.4.0; `barlo` exporter/contracts/registry; community mirror `nickzltk/barlo-client-community@244b68a…`. |
 | 2026-12-26 | C1, C5, C6 | candidate fixed simulator (unreleased) | Vendor + fix 12 public-information simulator issues in `barlo-internal/AnteZero-Simulator`; same obs/action lengths but changed obs values/masks, preview/determinization and replay semantics. Needs new obs/env schema ids, sim_commit/wheel hash, format/client support before publish; existing `4475dad` sim remains authoritative for published v1/v2/v3 models. | `barlo-internal` `AnteZero-Simulator/` + `docs/SIM-FIX-PLAN-2026-12-26.md`; no client/model release yet; run metadata fields added to `eval_master_canonical.py`. |
 | 2026-12-26 | C1, C2, C3, C5, C6 | v4 → v5 (unreleased) | Ordered successor, public run evidence, computed previews and new simulator semantics. | Coordinated barlo-client working tree, no release or registry entry. |
+| 2026-12-31 | C1, C5 | origin-sort-v3 (research only) | Joint public face/played-mark posterior, original-suit and birth-order evidence, visible scoring witnesses, and exact blind-clear-prefix receipts; observation and action dimensions unchanged, semantics differ. Unqualified evidence is withheld. | Internal candidate/native hash and versioned factual/archival receipts required before data generation; no client or registry release. |
+| 2027-01-01 | C1, C5, C6 | exchangeable public-world candidate (research only) | Round-local public rank/suit evidence, exchangeable look-alike histories after reshuffle, known Stone/played-mark and visible target evidence retained; estimated card classes and qualified uniform-order evidence reported separately. Native research helper surface changed; no published compatibility or release claimed. | New native hash and full G1 qualification required; model/registry publication still requires coordinated client support and contract versioning. |

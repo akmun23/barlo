@@ -9,15 +9,14 @@
 //! * stay equal to the game for the rest of the game under the same
 //!   commands.
 //!
-//! There the game is also dumped by the mod's own writer (`mod/src/state.lua`,
-//! which the bot imports in the real game), and both dumps must be the same;
+//! There the game is also dumped by the historical AnteZero bridge writer,
+//! and both dumps must be the same;
 //! and the simulator's own dump of the same point must read as the same
 //! canonical state.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fmt::{self, Debug};
-use std::path::Path;
 
 use serde_json::{Map, Value};
 use sim::actions::ActionError;
@@ -32,7 +31,7 @@ use crate::command::Command;
 use crate::difftest::GameSpec;
 use crate::fingerprint::obs_fingerprint;
 use crate::policy::Policy;
-use crate::{LuaError, Oracle, lua_path};
+use crate::{LuaError, Oracle, lua_path, reference_bridge_src};
 
 /// What a checked game covered.
 #[derive(Clone, Debug, Default)]
@@ -500,7 +499,7 @@ impl Check<'_> {
 /// it takes from the rest of the mod as the mod has it in a game without
 /// Steamodded.
 fn load_mod_writer(o: &mut Oracle) -> Result<(), LuaError> {
-	let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mod/src");
+	let dir = reference_bridge_src();
 	o.exec(&format!(
 		"SMODS = {{}}
 		AZB = {{json = dofile({json})}}

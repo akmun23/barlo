@@ -2,15 +2,19 @@
 import json
 import antezero_sim as sim
 import pytest
+import numpy as np
 
 
-def start(boss):
+def start(boss, joker=None):
     g = sim.Game('TRANS1', 'b_red', 8, True)
     d = json.loads(g.state_json())
     d.update(ante=8, blind_on_deck='Boss')
     d['blind_choices']['Boss'] = boss
     d['blind_states'] = {'Small': 'Skipped', 'Big': 'Skipped', 'Boss': 'Upcoming'}
     g.load_state(json.dumps(d))
+    if joker is not None:
+        keys = [c[0] for c in sim.centers()]
+        g.inject(f'inject_joker {keys.index(joker)} 0 0')
     g.step_observed('select')
     return g
 
@@ -70,3 +74,21 @@ def test_hidden_whole_hand_transform(index,field):
         v = g.clone()
         v.resample_hidden(f'COMPOSE{i}')
         assert [c[other_field] for c in json.loads(v.state_json())['hand']] == expected
+
+
+
+def test_mark_does_not_infer_faces_when_pareidolia_is_sold():
+    g = start('bl_mark', 'j_pareidolia')
+    hand = json.loads(g.state_json())['hand']
+    assert all(c['facing'] == 'back' for c in hand)
+    nonface = np.array([f < 52 and f % 13 not in (9, 10, 11) for f in range(53)])
+    before = g.hidden_posterior()
+    assert before['available'] and before['hand'][:, nonface].sum() > 1
+    assert 'sell_joker 0' in g.legal_codes()
+    g.step_observed('sell_joker 0')
+    after = g.hidden_posterior()
+    assert after['available']
+    np.testing.assert_allclose(after['hand'], before['hand'], atol=1e-12)
+    plain = start('bl_mark').hidden_posterior()
+    assert plain['available'] and len(plain['hand'])
+    assert not plain['hand'][:, nonface].any()

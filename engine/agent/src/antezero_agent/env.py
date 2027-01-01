@@ -31,7 +31,6 @@ DECKS = [
     "b_red", "b_blue", "b_yellow", "b_green", "b_black", "b_magic", "b_nebula", "b_ghost",
     "b_abandoned", "b_checkered", "b_zodiac", "b_painted", "b_anaglyph", "b_plasma", "b_erratic",
 ]
-COUNT_NAMES = ["hand", "jokers", "consumables", "shop", "vouchers", "boosters", "pack", "deck", "tags", "discard"]
 N_HAND = 24
 HS_CTX = 32
 SELECTION_LIMITS = tuple(antezero_sim.balatro_selection_limits())
@@ -44,20 +43,7 @@ def _layout():
     return antezero_sim.balatro_obs_layout()
 
 
-JOKER_KEYS = list(antezero_sim.balatro_joker_keys())
-JOKER_INDEX = {k: i for i, k in enumerate(JOKER_KEYS)}
-VOUCHER_KEYS = list(antezero_sim.balatro_voucher_keys())
 HANDS = list(antezero_sim.balatro_hands())
-HAND_INDEX = {h: k for k, h in enumerate(HANDS)}
-ROUND_CTX_FEATURES = (
-    ["last_score", "last_chips", "last_mult", "last_blind_share"]  # blind share: ln(1 + score) - ln(blind chips)
-    + [f"last_{h}" for h in HANDS]
-    + [f"played_{h}" for h in HANDS]
-    + [f"forbid_{h}" for h in HANDS]
-    + ["chips_small", "chips_big", "chips_boss", "dollars_small", "dollars_big", "dollars_boss"]
-    + [f"voucher_{v}" for v in VOUCHER_KEYS]
-    + ["best_score"]  # ln(1 + the episode's best hand score), reward_mode=best_score only
-)
 SEL_FEATURES = (
     ["n_selected", "poker_hand", "level", "chips", "mult", "n_scoring", "boss_disallows", "chips_needed"]
     + [f"contains_{i}" for i in range(12)]
@@ -87,7 +73,6 @@ SEL_VERBS = (
     + PLAY_HAND_ACTIONS
     + ["REORDER_HAND"]
 )
-N_SEL_VERBS = len(SEL_VERBS)
 
 
 def _split(buf, groups):

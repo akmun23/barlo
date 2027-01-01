@@ -211,9 +211,18 @@ pub(super) fn state_key(g: &Game) -> u64 {
 		.map(|c| playing_card_hash(c, false));
 	multiset_hash(unseen.chain(seen)).hash(&mut h);
 	g.areas.copy_history.public_digest(&mut h);
-	crate::belief::transition::public_origin_mask(&g.areas).hash(&mut h);
-	g.areas.public_origins.hash(&mut h);
-	g.areas.origin_exchangeable.hash(&mut h);
+	crate::belief::history::digest(&g.areas, &mut h);
+	// Fast-path worlds do not sample the history. Include which *visible
+	// faces* have unresolved birth order, never their actual identity.
+	let mut ambiguous = crate::belief::history::capacity_ambiguous_births(&g.areas);
+	if !ambiguous.is_empty() {
+		ambiguous.sort_unstable();
+		let mut marked: Vec<_> = g.areas.playing_cards()
+			.filter(|c| ambiguous.binary_search(&c.core.id).is_ok())
+			.map(CardFace::of).collect();
+		marked.sort_unstable();
+		marked.hash(&mut h);
+	}
 	h.finish()
 }
 

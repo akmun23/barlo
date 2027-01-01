@@ -217,3 +217,203 @@ def test_invalid_recorded_starts_are_refused( recording, steps, error):
     with pytest.raises(ValueError, match=error):
         pool.add(recording, steps)
     assert len(pool) == 0
+
+
+@pytest.mark.parametrize("deck", ["b_red", "b_black", "b_checkered", "b_ghost"])
+def test_outcome_tables_refuse_uncertified_pillar_worlds(deck):
+    game = sim.Game("ORDERPILLAR", deck, 8)
+    state = json.loads(game.state_json())
+    state["blind_choices"]["Boss"] = "bl_pillar"
+    state["blind_tags"] = {"Small": "tag_investment", "Big": "tag_handy"}
+    game.load_state(json.dumps(state))
+    for action in ("skip", "skip", "select"):
+        game.step(action)
+    # Imported raw states do not certify prior played marks; preserve legal play.
+    raw = sim.Game("ORDERPILLAR", deck, 8)
+    raw.load_state(game.state_json())
+    assert any(c.startswith("play ") for c in raw.legal_codes())
+    with pytest.raises(ValueError, match="hidden sort order"):
+        raw.hidden_play_outcomes("PILLAR", 3)
+    world = raw.clone()
+    world.resample_hidden("PILLAR")
+    assert world.hypothetical_sort_error()
+    with pytest.raises(ValueError, match="hidden sort order"):
+        world.exact_play_outcomes()
+    with pytest.raises(ValueError, match="hidden sort order"):
+        world.exact_ordered_play_outcomes([[]], [([], 1)], False)
+    # The same public-state import during a normal round has no Pillar dependency.
+    normal = sim.Game("ORDERPILLAR", deck, 8)
+    normal.step("select")
+    copy = sim.Game("ORDERPILLAR", deck, 8)
+    copy.load_state(normal.state_json())
+    masks, gains, clears = copy.hidden_play_outcomes("ORDINARY", 2)
+    assert masks.size and gains.shape == clears.shape == (2, masks.size)
+
+
+
+def test_hidden_outcomes_match_each_independent_world():
+    g = sim.Game("PREVIEW", "b_red", 8, True)
+    d = json.loads(g.state_json())
+    d["blind_choices"]["Boss"] = "bl_wheel"
+    d["blind_on_deck"] = "Boss"
+    d["blind_states"] = {"Small": "Skipped", "Big": "Skipped", "Boss": "Upcoming"}
+    g.load_state(json.dumps(d))
+    g.step_observed("select")
+    assert any(c["facing"] == "back" for c in json.loads(g.state_json())["hand"])
+    before = g.state_json()
+    masks, gains, clears = g.hidden_play_outcomes("Q", 5)
+    assert masks.size and gains.shape == clears.shape == (5, masks.size)
+    for i in range(5):
+        world = g.clone()
+        world.resample_hidden(f"Q~{i}")
+        one = world.exact_play_outcomes()
+        assert [m for m, _, _ in one] == masks.tolist()
+        assert [x for _, x, _ in one] == gains[i].tolist()
+        assert [x for _, _, x in one] == clears[i].tolist()
+    empty = g.hidden_play_outcomes("Q", 0)
+    assert tuple(x.shape for x in empty) == ((0,), (0, 0), (0, 0))
+    assert g.state_json() == before
+
+
+def actor_buffers(n):
+    return [np.zeros((n, sim.balatro_obs_layout()[1]), np.float32),
+            np.zeros((n, 44), np.float32),
+            np.zeros((n, len(sim.balatro_action_names())), np.uint8),
+            np.zeros((n, 33, 3), np.int32), np.zeros((n, 32), np.int32)]
+
+
+def test_seen_discard_histogram_excludes_concealed_cards():
+    first = sim.Game("MOREALIASES", "b_red", 8, True)
+    first.step_observed("select")
+    hand = json.loads(first.state_json())["hand"]
+    i = next(i for i, card in enumerate(hand) if card["card"] != hand[0]["card"])
+    states = []
+    for slot in (0, i):
+        g = first.clone()
+        move = f"discard {1 << slot}"
+        assert move in g.legal_codes()
+        g.step_observed(move)
+        state = json.loads(g.state_json())
+        assert len(state["discard"]) == 1
+        states.append(state)
+    hidden = sim.Game("MOREALIASES", "b_red", 8, True)
+    d = json.loads(hidden.state_json())
+    d["blind_choices"]["Boss"] = "bl_house"
+    d["blind_on_deck"] = "Boss"
+    d["blind_states"] = {"Small": "Skipped", "Big": "Skipped", "Boss": "Upcoming"}
+    hidden.load_state(json.dumps(d))
+    hidden.step_observed("select")
+    assert all(c["facing"] == "back" for c in json.loads(hidden.state_json())["hand"])
+    hidden.step_observed("discard 1")
+    states.append(json.loads(hidden.state_json()))
+    pool = sim.StartPool()
+    core = sim.BalatroCoreVecEnv(3, 1, obs_hide_face_down=True)
+    for lane, state in enumerate(states):
+        sid = pool.add_state(json.dumps(state), allow_history_loss=True)
+        core.set_start(lane, pool, sid, False)
+    core.reset_all(np.ones(3, np.uint64), *actor_buffers(3))
+    counts = np.asarray(core.public_discard_contexts_v1([0, 1, 2]))
+    assert counts.shape == (3, 53)
+    assert counts[:2].sum(axis=1).tolist() == [1, 1]
+    assert np.count_nonzero(counts[0] != counts[1]) == 2
+    assert not counts[2].any(), "concealed discard identity leaked"
+
+
+@pytest.mark.parametrize("mode", ["active", "all", "automatic"])
+def test_preview_cache_reset_isolation(mode):
+    width = max(sim.balatro_selection_limits())
+    active = np.ones(1, np.uint8)
+    seed = np.array([85550114], np.uint64)
+
+    def core():
+        env = sim.BalatroCoreVecEnv(1, 1, max_steps=1, obs_hide_face_down=True)
+        return env, actor_buffers(1)
+
+    def observe(env, out):
+        computed = [np.zeros((1, 34), np.float32), np.zeros((1, 78, 4), np.float32),
+                    np.zeros((1, 64), np.int32), np.zeros((1, 64, 2), np.float32)]
+        env.computed(active, *computed)
+        return [v.copy() for v in out] + computed
+
+    fresh, fo = core()
+    fresh.set_deck(0, "b_plasma", 8)
+    fresh.reset_active(seed, active, *fo)
+    expected = observe(fresh, fo)
+    warm, wo = core()
+    warm.set_deck(0, "b_yellow", 8)
+    warm.reset_active(seed, active, *wo)
+    prior = observe(warm, wo)
+    assert not np.array_equal(prior[5], expected[5]), "fixture has no meaningful capacity difference"
+    if mode == "automatic":
+        # The explicit deck change affects the next reset, not the current action.
+        action = int(np.flatnonzero(wo[2][0])[0])
+    warm.set_deck(0, "b_plasma", 8)
+    if mode == "active":
+        warm.reset_active(seed, active, *wo)
+    elif mode == "all":
+        warm.reset_all(seed, *wo)
+    else:
+        info = warm.step_all(np.array([action], np.int32),
+                             np.full((1, width), -1, np.int32), seed, *wo)
+        assert info["truncated"][0] and not info["illegal"][0]
+    for a, b in zip(observe(warm, wo), expected, strict=True):
+        np.testing.assert_array_equal(a, b, err_msg=mode)
+
+
+def test_preview_cache_load_state_isolation():
+    for raw in ("CACHE0", "CACHE1", "CACHE2"):
+        yellow, plasma = sim.Game(raw, "b_yellow", 8), sim.Game(raw, "b_plasma", 8)
+        yellow.encode()
+        yellow.load_state(plasma.state_json())
+        a, b = yellow.encode(), plasma.encode()
+        for k in a:
+            np.testing.assert_array_equal(a[k], b[k], err_msg=k)
+
+
+
+def test_extra_public_history_fields_are_not_lost():
+    g = sim.Game("HISTORYPY", "b_red", 8, True)
+    base = json.loads(g.state_json())
+    altered = json.loads(g.state_json())
+    altered.update(temp_handsize=3, boss_rerolled=True, gros_michel_extinct=True)
+    altered["consumeable_usage_total"]["tarot"] = 5
+    pool = sim.StartPool()
+    core = sim.BalatroCoreVecEnv(2, 1, obs_hide_face_down=True)
+    for lane, d in enumerate((base, altered)):
+        core.set_start(lane, pool, pool.add_state(json.dumps(d), allow_history_loss=True), False)
+    core.reset_all(np.ones(2, np.uint64), *actor_buffers(2))
+    history = np.asarray(core.public_history_contexts_v1([0, 1]))
+    np.testing.assert_array_equal(history[0, :-4], history[1, :-4])
+    np.testing.assert_array_equal(history[1, -4:], [3, 1, 1, 5])
+
+
+def test_concealed_discard_worlds_have_identical_actor_previews():
+    g = sim.Game("HOUSE", "b_red", 8, True)
+    d = json.loads(g.state_json())
+    d["blind_choices"]["Boss"] = "bl_house"
+    d["blind_on_deck"] = "Boss"
+    d["blind_states"] = {"Small": "Skipped", "Big": "Skipped", "Boss": "Upcoming"}
+    g.load_state(json.dumps(d))
+    g.step_observed("select")
+    g.step_observed("discard 31")
+    assert len(json.loads(g.state_json())["discard"]) == 5
+    n = 8
+    pool = sim.StartPool()
+    core = sim.BalatroCoreVecEnv(n, 1, obs_hide_face_down=True)
+    hidden_faces = set()
+    for i in range(n):
+        world = g.clone()
+        world.resample_hidden(f"UNSEEN{i}")
+        d = json.loads(world.state_json())
+        hidden_faces.add(tuple(c["card"] for c in d["discard"]))
+        sid = pool.add_state(world.state_json(), allow_history_loss=True)
+        core.set_start(i, pool, sid, False)
+    assert len(hidden_faces) > 1, "fixture did not vary concealed discard identities"
+    out = actor_buffers(n)
+    core.reset_all(np.ones(n, np.uint64), *out)
+    assert len(set(core.policy_fingerprints(np.arange(n, dtype=np.int64), *out))) == 1
+    computed = [np.zeros((n, 34), np.float32), np.zeros((n, 78, 4), np.float32),
+                np.zeros((n, 64), np.int32), np.zeros((n, 64, 2), np.float32)]
+    core.computed(np.ones(n, np.uint8), *computed)
+    assert (computed[0][:, 0] == 1).all(), "fixture has no play previews"
+    assert all((arr == arr[:1]).all() for arr in computed), "concealed discards changed public previews"

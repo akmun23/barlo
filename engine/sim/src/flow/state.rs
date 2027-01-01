@@ -291,6 +291,7 @@ pub(crate) fn run_event(g: &mut Game, e: FlowEvent) {
 			g.flow.state = State::DrawToHand;
 			let key = g.run.key_ante("nr");
 			g.areas.require_creation_order(crate::game::Area::Deck);
+			g.areas.commit_record();
 			shuffle_area(&mut g.areas.deck, &mut g.rng, &key);
 			g.flow.state_complete = false;
 		}

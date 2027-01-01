@@ -537,27 +537,25 @@ impl BalEnv {
 		{
 			return false;
 		}
-		let before = hand.cards.clone();
 		let other = match last {
 			HandSort::Rank => HandSort::Suit,
 			HandSort::Suit => HandSort::Rank,
 		};
+		let first = hand.sort_permutation(other);
 		self.reorder(Action::SortHand(other));
 		// Last, so that cards drawn later still sort in as they would have.
+		let mut slots = self.g.areas.hand.sort_permutation(last).into_iter()
+			.map(|i| first[i]).collect::<Vec<_>>();
 		self.reorder(Action::SortHand(last));
-		for (to, card) in before.iter().enumerate() {
-			// By the whole card: a resumed game can hold two cards with one id.
-			let same = |c: &PlayingCard| {
-				let sort_places = card.sort_places;
-				PlayingCard { sort_places, ..*c } == *card
-			};
-			let from = self.g.areas.hand.cards[to..].iter().position(same);
-			let from = to + from.expect("sorting keeps every card in the hand");
+		for to in 0..slots.len() {
+			let from = to + slots[to..].iter().position(|&slot| slot == to)
+				.expect("sorting is a permutation of the observed slots");
 			if from != to {
 				self.reorder(Action::MoveHand {
 					from: num::byte(from),
 					to: num::byte(to),
 				});
+				slots[to..=from].rotate_right(1);
 			}
 		}
 		true
@@ -807,31 +805,36 @@ mod public_evidence_gate_tests {
 
     #[test]
     fn exact_blind_clear_prefix_does_not_certify_later_approximation() {
-        use crate::data::{Rank, Suit};
-        let mut env = BalEnv::try_new(BalConfig::default()).expect("config");
-        env.reset("PREFIX").expect("actual root");
-        let first = env.step_select(2, &[]);
-        assert!(!first.illegal && env.g.flow.state == State::SelectingHand);
-        env.g.areas.public_origins.invalidate((Suit::Spades, Rank::Two));
-        env.g.resample_hidden("PREFIXWORLD").expect("public world");
-        assert!(!env.g.hypothetical_rng_order_approximate());
-        env.g.blind.chips = 1.0;
-        env.refresh_core();
-        let mut contaminated = env.g.clone();
-        contaminated.areas.hypothetical_approx_ui_sort_used = true;
-        let clear = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
-        assert!(!clear.illegal && clear.blind_clear_prefix_count == 1);
-        assert!(clear.blind_clear_prefix_exact);
-        assert!(clear.approximate_rng_order && clear.approximate_uniform_rng_order);
-        let stale = env.step_select(-1, &[]);
-        assert!(stale.illegal && stale.blind_clear_prefix_count == 0 && !stale.blind_clear_prefix_exact);
-        env.g = contaminated;
-        env.refresh_core();
-        env.legal = env.legality().mask();
-        let uncertain = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
-        assert!(!uncertain.illegal && uncertain.blind_clear_prefix_count == 1);
-        assert!(uncertain.approximate_rng_order && uncertain.approximate_ui_sort_order);
-        assert!(!uncertain.blind_clear_prefix_exact);
+        // Red's standard public birth roster is exact. Checkered's repeated
+        // appearances have genuinely uncertain creation order and exercise
+        // the original post-clear shuffle approximation path.
+        for back in [Back::Red, Back::Checkered] {
+            let mut env = BalEnv::try_new(BalConfig { back, ..BalConfig::default() }).expect("config");
+            env.reset("PREFIX").expect("actual root");
+            let first = env.step_select(2, &[]);
+            assert!(!first.illegal && env.g.flow.state == State::SelectingHand);
+            env.g.resample_hidden("PREFIXWORLD").expect("public world");
+            assert!(!env.g.hypothetical_rng_order_approximate());
+            env.g.blind.chips = 1.0;
+            env.refresh_core();
+            let mut contaminated = env.g.clone();
+            contaminated.areas.hypothetical_approx_ui_sort_used = true;
+            let clear = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
+            assert!(!clear.illegal && clear.blind_clear_prefix_count == 1);
+            assert!(clear.blind_clear_prefix_exact);
+            let ambiguous = back == Back::Checkered;
+            assert_eq!(clear.approximate_uniform_rng_order, ambiguous, "{back:?}");
+            assert_eq!(clear.approximate_rng_order, ambiguous, "{back:?}");
+            let stale = env.step_select(-1, &[]);
+            assert!(stale.illegal && stale.blind_clear_prefix_count == 0 && !stale.blind_clear_prefix_exact);
+            env.g = contaminated;
+            env.refresh_core();
+            env.legal = env.legality().mask();
+            let uncertain = env.step_select(i32::try_from(ACT_PLAY).unwrap(), &[0]);
+            assert!(!uncertain.illegal && uncertain.blind_clear_prefix_count == 1);
+            assert!(uncertain.approximate_rng_order && uncertain.approximate_ui_sort_order);
+            assert!(!uncertain.blind_clear_prefix_exact);
+        }
     }
 
     #[test]

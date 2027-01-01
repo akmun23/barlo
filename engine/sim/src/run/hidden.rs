@@ -35,7 +35,8 @@ pub(crate) fn resample(
     // them distinct public-slot diagnostic keys, never their actual hidden
     // route age. Its distinct public-world label is valid for uniform RNG,
     // not exact hidden chronology or a nominal sort comparator.
-    let mut floor=crate::belief::transition::birth_floor(areas);
+	let keys = areas.playing_cards().filter_map(|c| c.hypothetical_ui_key);
+	let mut floor = keys.min_by(f64::total_cmp).unwrap_or(0.0);
     for (i, offer) in areas.shop_jokers.iter_mut().chain(&mut areas.pack_cards).enumerate() {
         if let AnyCard::Playing(c)=offer {
             c.orig_suit=c.suit;
@@ -47,11 +48,8 @@ pub(crate) fn resample(
             c.hypothetical_rng_order=Some((2u64<<32)|i as u64);
         }
     }
-    crate::belief::transition::begin_hypothetical_births(areas);
 	let s = rng.seed_for(&Key::new_with("resample"));
 	shuffle(&mut areas.deck, s);
-    crate::areas::resample_stone_pips(areas, choices);
-	crate::areas::order_stone_pips(areas);
 	permute_face_down_jokers(&mut areas.jokers, |down| {
 		shuffle(down, rng.seed_for(&Key::new_with("resample_jokers")));
 	});
@@ -88,5 +86,22 @@ pub(crate) fn permute_face_down_jokers(jokers: &mut [Card], shuffle_down: impl F
 	for slot in jokers.iter_mut().filter(|c| c.core.face_down) {
 		*slot = if slot.ability.eternal() { eternal.next() } else { sellable.next() }
 			.expect("each face-down slot retains its sellability class");
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use crate::{Game, Stake, data::Back};
+
+	#[test]
+	fn a_refused_world_preserves_the_original_deal() {
+		let mut g = Game::new_run("ROLLBACK", Back::Red, Stake::White);
+		g.step(crate::Action::SelectBlind).expect("the small blind");
+		// A face the public record cannot explain.
+		let other = g.areas.deck[1];
+		g.areas.deck[0].set_base(other.suit, other.rank);
+		let before = g.areas.deck.clone();
+		assert_eq!(g.resample_hidden("REFUSED"), Err(crate::belief::HiddenWorldError::Unrecorded));
+		assert_eq!(g.areas.deck, before, "a refused world must not reorder the source deck");
 	}
 }

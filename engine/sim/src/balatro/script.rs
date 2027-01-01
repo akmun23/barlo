@@ -840,4 +840,98 @@ mod tests {
 		assert_eq!(replayed.areas, env.game().areas);
 		assert_eq!(replayed.flow, env.game().flow);
 	}
+
+	#[test]
+	fn acquired_sort_restores_slots_with_duplicate_ids_and_new_metadata() {
+		use crate::card::{HandSort, HiddenSlotMarks, PlayingCard};
+		let mut start = Game::new_run("SORTDUP", Back::Red, Stake::White);
+		play(&mut start, &["select"]);
+		start.blind.kind = Some(BlindKind::Mark);
+		let same = start.areas.hand.cards[0];
+		start.areas.hand.cards[1] = same; // imported exact duplicate native ID and face
+		for c in &mut start.areas.hand.cards {
+			c.core.face_down = true;
+			c.sort_places = [None;2];
+			c.hidden_marks = HiddenSlotMarks::fresh();
+		}
+		// Identical payloads may carry different public history evidence.
+		let face = crate::belief::public_face(&same);
+		start.areas.hand.cards[0].hidden_marks.allowed_faces = Some(1u64 << face);
+		start.areas.hand.cards[1].hidden_marks.allowed_faces = Some(u64::MAX);
+		start.areas.hand.cards.swap(0, 6);
+		// Verify the permutation helper itself follows the exact insertion/full
+		// stable native sort for every hand size, including duplicate ties.
+		for n in 0..=start.areas.hand.cards.len() {
+			for order in HandSort::ALL {
+				let mut h=start.areas.hand.clone();h.cards.truncate(n);h.order=order;
+				let permutation=h.sort_permutation(order);
+				let expected=permutation.iter().map(|&i|h.cards[i]).collect::<Vec<_>>();
+				h.sort();
+				let strip=|mut c:PlayingCard|{c.sort_places=[None;2];c};
+				assert_eq!(h.cards.iter().copied().map(strip).collect::<Vec<_>>(),expected.into_iter().map(strip).collect::<Vec<_>>());
+			}
+		}
+		let mut env=BalEnv::try_new(BalConfig{record:true,..BalConfig::default()}).unwrap();
+		env.set_start(Some(Arc::new(StartPoint{game:start.clone(),script:String::new(),id:None,reorder_locked:false,hand_reorder_locked:false})),false);
+		env.reset("START").unwrap();
+		let before=env.game().clone();
+		assert!(env.acquire_sort_evidence());
+		let after=env.game();
+		let physical=|mut c:PlayingCard|{c.sort_places=[None;2];c.hidden_marks=HiddenSlotMarks::default();c};
+		assert_eq!(before.areas.hand.cards.iter().copied().map(physical).collect::<Vec<_>>(),after.areas.hand.cards.iter().copied().map(physical).collect::<Vec<_>>());
+		for (a,b) in before.areas.hand.cards.iter().zip(&after.areas.hand.cards) {
+			assert_eq!(a.hidden_marks.allowed_faces,b.hidden_marks.allowed_faces,"slot-specific evidence must remain with its original slot");
+			assert!(b.sort_places.iter().all(Option::is_some));
+		}
+		assert_eq!(before.rng.draws(),after.rng.draws());
+		assert_eq!(before.rng.stream_count(),after.rng.stream_count());
+		assert_eq!(before.areas.hand.order,after.areas.hand.order);
+		let mut before_flow=before.flow.clone();before_flow.rearranges=after.flow.rearranges;
+		assert_eq!(before_flow,after.flow);
+		assert_eq!(usize::try_from(after.flow.rearranges-before.flow.rearranges).unwrap(),env.script().lines().count());
+		let mut replayed=start;
+		play(&mut replayed,&env.script().lines().collect::<Vec<_>>());
+		assert_eq!(replayed.areas,after.areas);
+		assert_eq!(replayed.flow,after.flow);
+		assert_eq!(replayed.rng.draws(),after.rng.draws());
+	}
+}
+
+#[cfg(test)]
+#[test]
+fn actual_ghost036_entire_linked_continuation_including_sigil(){
+ let tape=include_str!("../belief/ghost036-linked-tower.tape");
+ let mut p=load_starts(tape,&[437]).unwrap().pop().unwrap();
+ let mut boundaries=0;
+ for (i,line) in tape.lines().enumerate().skip(438){
+   let mut env=super::BalEnv::try_new(super::BalConfig{record:true,..Default::default()}).unwrap();
+   env.set_start(Some(std::sync::Arc::new(p.clone())),false);env.reset("STONEQA").unwrap();env.acquire_sort_evidence();
+   p.game=env.game().clone();
+   assert!(crate::belief::public_hidden_marks_available(&p.game),"root {i}");
+   for seed in 0..32 {let mut w=p.game.clone();w.resample_hidden(&format!("GHOST-FULL-{i}-{seed}")).unwrap();assert_eq!(w.hypothetical_rng_order_reasons(),(false,false),"root {i}, world {seed}");}
+   Step::parse(line).unwrap().apply(&mut p.game).unwrap();p.script.push_str(line);p.script.push('\n');boundaries+=1;
+   if p.game.is_terminal(){assert_eq!(i,620);break;}
+ }
+ assert_eq!(boundaries,183);assert!(p.game.is_terminal());
+}
+
+#[cfg(test)]
+#[test]
+fn actual_zodiac177_visible_sigil_assembly(){
+ let tape="seed XZ5DB8NL deck b_zodiac stake 8;select;discard 4 5 6 7;move_hand 2 4;move_hand 1 4;move_hand 0 4;play 0 1 2 3 4;cash_out;open 0;pick 1;end_shop;select;move_hand 2 7;move_hand 1 7;move_hand 4 7;move_hand 3 7;play 3 4 5 6 7;discard 3 4 5 6 7;move_hand 1 5;move_hand 3 5;move_hand 0 5;move_hand 0 5;play 1 2 3 4 5;cash_out;open 1;move_hand 6 7;move_hand 5 6;move_hand 4 5;move_hand 3 4;move_hand 2 3;pick 0 2 3;open 0;pick 3 0 1 2;pick 2 7;end_shop;select;sell_joker 1;move_hand 3 7;play 6 7;discard 4 6;move_hand 3 6;play 1 2 4 5 6;cash_out;buy 2;open 1;use 0 2 6;move_hand 4 5;move_hand 3 4;move_hand 2 3;move_hand 1 2;move_hand 0 1;pick 0 0 1;redeem 0;open 0;pick 1".replace(';',"\n");
+ let points=load_starts(&tape,&[53,54]).unwrap();
+ for (i,p) in points.iter().enumerate(){
+   println!("ZODIAC {} hand={:?}",53+i,p.game.areas.hand.cards.iter().map(crate::card::CardFace::of).collect::<Vec<_>>());
+   let mut moved32=0;
+   for seed in 0..512 {
+       let mut w=p.game.clone();w.resample_hidden(&format!("SIGIL-ZODIAC-{i}-{seed}")).unwrap();assert_eq!(w.hypothetical_rng_order_reasons(),(false,false),"Zodiac root {}, world {seed}",53+i);
+       use crate::data::{Suit,Rank};
+       let roles=w.areas.playing_cards().filter(|c|!c.is_stone()&&c.hypothetical_birth_order.is_some_and(|age|[19,32,45].contains(&age))).map(|c|(c.hypothetical_birth_order.unwrap(),(c.suit,c.rank,c.played_this_ante))).collect::<std::collections::BTreeMap<_,_>>();
+       assert_eq!(roles.len(),3);assert_eq!(roles[&19],(Suit::Diamonds,Rank::Eight,false));
+       assert!(roles.values().all(|(_,r,m)|*r==Rank::Eight&&!*m));
+       if i==0{assert_eq!(roles[&32].0,Suit::Spades);assert_eq!(roles[&45].0,Suit::Spades);}
+       else {assert!(matches!((roles[&32].0,roles[&45].0),(Suit::Diamonds,Suit::Spades)|(Suit::Spades,Suit::Diamonds)));moved32+=usize::from(roles[&32].0==Suit::Diamonds);}
+   }
+   if i==1{println!("Zodiac visible selected birth32={moved32}/512");assert!((190..=322).contains(&moved32));}
+ }
 }

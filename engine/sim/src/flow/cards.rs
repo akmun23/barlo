@@ -118,32 +118,16 @@ pub(crate) fn change_hand_size(events: &mut EventQueue, delta: f64) {
 /// `CardArea:emplace` for piles (deck inserts at the front). `marked` tells
 /// that The Mark deals only face cards face down.
 fn emplace(areas: &mut Areas, to: Pile, mut c: PlayingCard, stay_flipped: bool, marked: bool) {
-	crate::belief::transition::initialize_hypothetical_birth(areas, &mut c);
-	let prior_sort = c.sort_places;
-	let order_id = c.hidden_marks.order_id;
-	let keep_old_sort =
-		to == Pile::Discard && c.wheel_flipped && !areas.hidden_sort_anchors.is_empty();
-	if !areas.hidden_sort_anchors.is_empty()
-		&& ((!c.core.face_down)
-			|| to == Pile::Play && !stay_flipped
-			|| to == Pile::Discard && !c.wheel_flipped)
-	{
-		crate::belief::remember_sort_anchor(areas, prior_sort, crate::card::CardFace::of(&c));
-	}
-
+	// A linked copy that shows tells what its unseen siblings look like.
 	if c.hidden_marks.relation != 0
 		&& !c.hidden_marks.unsupported
 		&& (!c.core.face_down
 			|| to == Pile::Play && !stay_flipped
 			|| to == Pile::Discard && !c.wheel_flipped)
 	{
-		crate::belief::witness_relation(
-			areas,
-			c.hidden_marks.relation,
-			crate::card::CardFace::of(&c),
-		);
+		crate::belief::witness_relation(areas, c.hidden_marks.relation, crate::card::CardFace::of(&c));
 	}
-
+	let order_id = c.hidden_marks.order_id;
 	// A card discarded unseen is still known to be a face card; its places in
 	// the hand are gone.
 	let known_face_card = match to {
@@ -158,9 +142,6 @@ fn emplace(areas: &mut Areas, to: Pile, mut c: PlayingCard, stay_flipped: bool, 
 		_ => crate::card::HiddenSlotMarks::default(),
 	};
 	c.forget_evidence();
-	if keep_old_sort {
-		c.sort_places = prior_sort;
-	}
 	c.known_face_card = known_face_card;
 	c.hidden_marks = marks;
 	c.hidden_marks.order_id = if to == Pile::Deck { 0 } else { order_id };
@@ -189,6 +170,24 @@ fn emplace(areas: &mut Areas, to: Pile, mut c: PlayingCard, stay_flipped: bool, 
 			}
 		}
 	}
+	if let Some(record) = &mut areas.record {
+		let (card, shows) = match to {
+			Pile::Deck => (areas.deck.first_mut(), false),
+			Pile::Discard => {
+				let card = areas.discard.last_mut();
+				let shows = card.as_ref().is_some_and(|c| !c.wheel_flipped);
+				(card, shows)
+			}
+			Pile::Hand | Pile::Play => {
+				let card = if to == Pile::Hand { areas.hand.cards.last_mut() } else { areas.play.last_mut() };
+				let shows = card.as_ref().is_some_and(|c| !c.core.face_down);
+				(card, shows)
+			}
+		};
+		if let Some(card) = card {
+			std::sync::Arc::make_mut(record).moved(card, to == Pile::Deck, shows, marked);
+		}
+	}
 }
 
 /// The body of `draw_card`'s event.
@@ -202,7 +201,6 @@ pub(crate) fn draw_card(
 		card,
 		sort,
 	} = draw;
-	crate::belief::transition::before_draw(areas);
 	let taken = if let Some(id) = card {
 		let src = areas.pile_mut(from);
 		areas::position_of(src, id).map(|i| src.remove(i))
@@ -218,11 +216,10 @@ pub(crate) fn draw_card(
 			Some(src.remove(0))
 		}
 	};
-	let Some(mut c) = taken else { return };
+	let Some(c) = taken else { return };
 	let stay = round::stay_flipped(areas, probabilities, round, blind, rng, to, &c);
 	trace!(rng, "draw {} {}", to.name(), c.core.id);
 	let marked = blind.active(BlindKind::Mark) && !areas.pareidolia();
-	crate::belief::transition::moved(areas, from, to, &mut c, stay, marked);
 	emplace(areas, to, c, stay, marked);
 	if sort && to == Pile::Hand {
 		areas.sort_public_hand();
@@ -282,6 +279,7 @@ pub(crate) fn remove_card_by_id(g: &mut Game, id: u32) {
 	} else {
 		return;
 	};
+
 	if owned {
 		remove_owned(g, c);
 	} else {
@@ -314,18 +312,34 @@ pub(crate) fn copy_card(
 	copy_core(areas, discount_percent, c, strip_edition)
 }
 
+/// Whether the source's underlying front is publicly known at this
+/// occurrence. A Stone's physical flag alone does not identify it among
+/// multiple identical displayed Stones. All playing-card copies share this
+/// rule, including Death's in-place copy.
+pub(crate) fn copy_front_shown(areas: &Areas, c: &PlayingCard) -> bool {
+	if !c.is_stone() { return c.front_shown; }
+	areas.record.as_ref().and_then(|r| r.stone_front_witness(c.public_occ))
+		== Some((c.suit, c.rank))
+}
+
 /// `copy_card(other, nil, nil, playing_card)` (Cryptid, DNA).
 ///
 /// `c` is the caller's clone of the card to copy; it becomes the copy.
 pub(crate) fn copy_playing_card(
 	areas: &mut Areas, discount_percent: f64, mut c: PlayingCard,
 ) -> PlayingCard {
+	c.front_shown = copy_front_shown(areas, &c);
+	// A new card, which the public record has not met.
+	c.public_occ = 0;
 	c.shattered = false;
 	c.destroyed = false;
 	c.lucky_trigger = false;
 	c.vampired = false;
 	c.forget_evidence();
 	c.hidden_marks = crate::card::HiddenSlotMarks::default();
+    // New playing copies start face up and have no inherited concealed
+    // discard event. The original source itself is not changed.
+    c.wheel_flipped = false;
 	// set_base with a fresh card: times_played reset, suit_nominal_original
 	// from the current suit.
 	c.times_played = 0;
@@ -337,11 +351,7 @@ pub(crate) fn copy_playing_card(
 	// The copy has the original's forced_selection, but a new card is not
 	// highlighted.
 	c.forced = c.forced.min(Forced::Flagged);
-	let mut c = copy_core(areas, discount_percent, c, /* strip_edition= */ false);
-	crate::belief::transition::initialize_hypothetical_birth(areas, &mut c);
-	// The completed copy is face up, even if the source was concealed.
-	crate::belief::transition::acquire_generated_origin(areas, &c);
-	c
+	copy_core(areas, discount_percent, c, /* strip_edition= */ false)
 }
 
 /// The part of `copy_card` every card has: a new id, out of the deck, face

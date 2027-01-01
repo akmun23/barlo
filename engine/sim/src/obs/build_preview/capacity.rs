@@ -18,6 +18,7 @@
 use std::{array, slice};
 
 use super::digest::{card_hash, hand_digest};
+use crate::belief::history;
 use crate::actions::Action;
 use crate::card::{Card, CardLike, CardMask, Forced, Kind, canon_key};
 use crate::data::{BlindKind, Edition, HandSet, HandType, Joker};
@@ -27,7 +28,7 @@ use crate::game::{Areas, BlindSlot, BlindStatus, Game, Hand, Phase, Scratch, Sta
 use crate::joker::{JokerEvent, LifecycleCtx};
 use crate::obs::candidates::{
 	PREVIEW_PLAYS, PREVIEW_SAMPLES, face_down_jokers, kicker_plays, preview_in, rough_score,
-	shortlist,
+	shortlist, stone_revealing_jokers,
 };
 use crate::obs::layout::shown_hand;
 use crate::rng::{self, Key, PseudoRandom};
@@ -202,8 +203,21 @@ pub(super) fn settle(v: &mut Game) {
 }
 
 /// Gathers every playing card into the deck, face down, in the canonical
-/// order shuffled with `seed`.
+/// order shuffled with `seed`. If the player cannot know which card is which,
+/// a world is dealt from the record first.
 fn pool_into_deck(areas: &mut Areas, seed: u64) {
+	let followed = history::followed(areas);
+	let mut uncertain = if history::certain(areas) {
+		history::capacity_ambiguous_births(areas)
+	} else {
+		// In this arm tie order comes from a public-history world sampled
+		// by seed, not from the source game being previewed.
+		if history::deal(areas, seed).is_err() {
+			areas.hypothetical_sort_error = true;
+		}
+		Vec::new()
+	};
+	uncertain.sort_unstable();
 	areas.deck.append(&mut areas.hand.cards);
 	areas.deck.append(&mut areas.play);
 	areas.deck.append(&mut areas.discard);
@@ -212,21 +226,31 @@ fn pool_into_deck(areas: &mut Areas, seed: u64) {
 		c.wheel_flipped = false;
 		c.forced = Forced::No;
 		c.sort_places = [None; 2];
+		let ambiguous = uncertain.binary_search(&c.core.id).is_ok();
+		if ambiguous {
+			// A member of a formerly identical class has no public birth
+			// assignment. Sort the pool by face only within this class, and
+			// let the sampled hand qualify both remaining comparator orders
+			// (when invariant) or withhold the numeric preview.
+			c.hypothetical_ui_key = None;
+			c.orig_suit = c.suit;
+		} else {
+			c.hypothetical_ui_key = Some(c.hypothetical_ui_key.unwrap_or_else(|| c.unique_val()));
+		}
+		c.hypothetical_origin_valid = followed && !c.is_stone() && !ambiguous;
 	}
-	areas.deck.sort_by_key(canon_key);
+	areas.deck.sort_by_key(|c| {
+		let birth = c.hypothetical_ui_key.map(f64::to_bits);
+		(canon_key(c), c.orig_suit.index(), birth)
+	});
 	renumber(&mut areas.deck, PREVIEW_CARD_IDS);
-	// This virtual round uses a new public full-deck sample, not the
-	// preceding hand's hidden slot assignments or synthetic sort keys.
-	areas.hidden_sort_anchors.clear();
-	areas.hidden_transition = None;
-	let graph = crate::belief::ties::TieGraph::default();
-	match crate::belief::transition::key_plan(areas, &graph, seed, 0) {
-		Ok(plan) => plan.apply(areas),
-		Err(_) => areas.hypothetical_sort_error = true,
+	areas.record = None;
+	// Capacity-only worlds already use canonical public synthetic route IDs.
+	// Preserve that isolated scoring RNG order, never as a terminal birth.
+	for c in &mut areas.deck {
+		c.hypothetical_birth_order = Some(c.core.id);
+		c.hypothetical_rng_order = Some(u64::from(c.core.id));
 	}
-    // Capacity-only worlds already use canonical public synthetic route IDs.
-    // Preserve that isolated scoring RNG order, never as a terminal birth.
-    for c in &mut areas.deck { c.hypothetical_birth_order=Some(c.core.id); c.hypothetical_rng_order=Some(u64::from(c.core.id)); }
 	rng::splitmix_shuffle(&mut areas.deck, seed);
 }
 
@@ -234,22 +258,22 @@ fn pool_into_deck(areas: &mut Areas, seed: u64) {
 /// this sampled hand are interchangeable, even when their hidden original
 /// suits differ. Never apply this to actual gameplay or a terminal rollout:
 /// later transformations can make indistinguishable lineages distinct.
+fn same_score_state(a: &crate::card::PlayingCard, b: &crate::card::PlayingCard) -> bool {
+	crate::card::CardFace::of(a) == crate::card::CardFace::of(b)
+		&& a.core.debuff == b.core.debuff
+		&& a.forced == b.forced
+		&& a.played_this_ante == b.played_this_ante
+		&& a.core.face_down == b.core.face_down
+		&& a.wheel_flipped == b.wheel_flipped
+		&& a.shattered == b.shattered
+		&& a.destroyed == b.destroyed
+		&& a.lucky_trigger == b.lucky_trigger
+		&& a.vampired == b.vampired
+	// The raw per-card times_played counter has no scoring use. It
+	// is not a public identity witness and must not gate a preview.
+}
+
 fn canonicalize_equivalent_preview_ties(hand: &mut Hand) {
-	use crate::card::{CardFace, PlayingCard};
-	fn same_score_state(a: &PlayingCard, b: &PlayingCard) -> bool {
-		CardFace::of(a) == CardFace::of(b)
-			&& a.core.debuff == b.core.debuff
-			&& a.forced == b.forced
-			&& a.played_this_ante == b.played_this_ante
-			&& a.core.face_down == b.core.face_down
-			&& a.wheel_flipped == b.wheel_flipped
-			&& a.shattered == b.shattered
-			&& a.destroyed == b.destroyed
-			&& a.lucky_trigger == b.lucky_trigger
-			&& a.vampired == b.vampired
-		// The raw per-card times_played counter has no scoring use. It
-		// is not a public identity witness and must not gate a preview.
-	}
 	if hand.cards.iter().all(|c| c.hypothetical_origin_valid) {
 		return;
 	}
@@ -269,6 +293,29 @@ fn canonicalize_equivalent_preview_ties(hand: &mut Hand) {
 			}
 		}
 	}
+}
+
+/// Scalar capacity can quotient a dealt group of entirely identical Stones
+/// if no possible scoring Joker reveals their latent fronts. The synthetic
+/// representative is not a physical birth certificate: retain the sticky
+/// approximate UI reason even when its numerical score is invariant.
+fn canonicalize_inert_stone_preview(v: &mut Game, latent_sensitive: bool) {
+	if latent_sensitive { return; }
+	let mut stones = v.areas.hand.cards.iter().filter(|c| c.is_stone());
+	let Some(first) = stones.next() else { return; };
+	if stones.clone().next().is_none() || !stones.clone().all(|c| same_score_state(first,c))
+		|| (first.hypothetical_origin_valid && stones.all(|c| c.hypothetical_origin_valid)) {
+		return;
+	}
+	let slots = num::float(v.areas.hand.cards.len()+1);
+	for (i,c) in v.areas.hand.cards.iter_mut().enumerate().filter(|(_,c)| c.is_stone()) {
+		(c.suit,c.rank,c.orig_suit)=(crate::data::Suit::Spades,crate::data::Rank::Two,crate::data::Suit::Spades);
+		// Slot order in this public sample, independent even of the pool's
+		// already renumbered synthetic physical IDs.
+		c.hypothetical_ui_key=Some(1.0-num::float(i)/slots);
+		c.hypothetical_origin_valid=true; // numeric comparator equivalence only
+	}
+	v.areas.hypothetical_approx_ui_sort_used=true;
 }
 
 /// Forecast predictable expiry assuming the preceding unfinished blinds are
@@ -293,6 +340,14 @@ fn age_round_limited_jokers(v: &mut Game, blind: BlindKind) {
 		}
 		settle(v);
 	}
+}
+
+/// A future blind can activate currently debuffed Jokers. Do not compute
+/// capacity from a Stone placeholder if a scoring callback can expose the
+/// latent front, or a concealed Joker could be one of those callbacks.
+pub(super) fn unknown_stone_build(g: &Game) -> bool {
+	(stone_revealing_jokers(&g.areas, true) || face_down_jokers(&g.areas))
+		&& g.areas.playing_cards().any(crate::card::PlayingCard::is_stone)
 }
 
 /// `v` (a copy of a game) at the first decision of a round against `blind`: the
@@ -328,10 +383,11 @@ fn prepare_virtual_round(mut v: Game, blind: BlindKind, seed: u64) -> Game {
 	let pillar = v.blind.active(BlindKind::Pillar).then_some(v.run.round);
 	areas::resample_copy_history(&mut v.areas, pillar, seed);
 	pool_into_deck(&mut v.areas, seed);
-	// Sorting multiple Stones in the hypothetical dealt hand must not use
-	// their actual, concealed original pips. The same public prior is used
-	// for all paired item worlds.
-	areas::resample_stone_pips(&mut v.areas, seed);
+	// A latent Stone front can only affect the scalar capacity when a score
+	// callback reveals it, or an unresolved multiple-Stone comparator is
+	// encountered in a dealt hand. The latter remains checked after dealing.
+	let latent_sensitive = unknown_stone_build(&v);
+	v.areas.hypothetical_sort_error |= latent_sensitive;
 	// Jokers in a canonical order that ignores the player's (cached previews
 	// are keyed by the joker multiset): additive before multiplicative, a
 	// Polychrome last among the additive and a Holo first among the
@@ -391,13 +447,20 @@ fn prepare_virtual_round(mut v: Game, blind: BlindKind, seed: u64) -> Game {
 		v.areas.hand.cards.push(c);
 	}
 	canonicalize_equivalent_preview_ties(&mut v.areas.hand);
+	canonicalize_inert_stone_preview(&mut v,latent_sensitive);
 	v
 }
 
 fn finish_virtual_round(mut v: Game, seed: u64) -> Vec<Game> {
 	// A preview is one number for the player: it must hold for every order of
 	// a tie the player cannot resolve, so a sampled order does not do here.
-	v.areas.hypothetical_sort_error |= v.areas.has_uncertified_tie();
+	let hand = &v.areas.hand.cards;
+	v.areas.hypothetical_sort_error |= hand.iter().enumerate().any(|(i, c)| {
+		hand[..i].iter().any(|x| {
+			crate::belief::public_face(c) == crate::belief::public_face(x)
+				&& !(c.hypothetical_origin_valid && x.hypothetical_origin_valid)
+		})
+	});
 	v.areas.sort_public_hand();
 	if v.blind.active(BlindKind::FinalHeart) {
 		return heart_worlds(v);
@@ -480,7 +543,7 @@ pub(super) fn certified_preview_worlds(
 			}
 			let plays = rank_plays(w);
 			let digest = hand_digest(&w.areas, &w.blind, &w.hands);
-			let (best, clear) = score_worlds(scratch, worlds, &plays, digest, 1.0);
+			let (best, clear) = score_worlds(scratch, worlds, &plays, digest, 1.0)?;
 			let debuffed = w.areas.jokers.iter().filter(|c| c.core.debuff).count();
 			Some((best, clear, w.round.hands_left, w.blind.chips, w.blind.disabled, debuffed))
 		};
@@ -553,20 +616,24 @@ fn leaf_worlds(v: Game, seed: u64) -> Vec<Game> {
 		array::from_fn(|i| PseudoRandom::new_untraced(&format!("BL{seed:X}~{i}")));
 	let mut scratch = Scratch::default();
 	let mut expected = |worlds: &[Game]| {
-		let total: f64 = worlds
-			.iter()
-			.map(|w| expected_best_play(&mut scratch, w, &alts))
-			.sum();
-		total / num::float(worlds.len())
+		let mut total = 0.0;
+		for w in worlds {
+			total += expected_best_play(&mut scratch, w, &alts)?;
+		}
+		Some(total / num::float(worlds.len()))
 	};
-	let mut best = expected(slice::from_ref(&v));
+	let unavailable = |mut v: Game| {
+		v.areas.hypothetical_sort_error = true;
+		vec![v]
+	};
+	let Some(mut best) = expected(slice::from_ref(&v)) else { return unavailable(v); };
 	let mut chosen = None;
 	for i in 0..v.areas.jokers.len() {
 		if v.check(Action::SellJoker(num::byte(i))).is_err() {
 			continue;
 		}
 		let sold = sale_worlds(&v, i);
-		let score = expected(&sold);
+		let Some(score) = expected(&sold) else { return unavailable(v); };
 		if score > best {
 			best = score;
 			chosen = Some(sold);
@@ -603,22 +670,34 @@ fn sale_worlds(v: &Game, i: usize) -> Vec<Game> {
 /// The best expected score of a play of the hand of `v`, over the plays
 /// [`best_play`] tries: a play whose score depends on luck is averaged over
 /// `alts`, any other is simulated once.
-fn expected_best_play(scratch: &mut Scratch, v: &Game, alts: &[PseudoRandom]) -> f64 {
-	rank_plays(v)
-		.into_iter()
-		.filter_map(|m| {
-			let first = preview_in(scratch.trial(v, &alts[0]), m)?;
-			if !first.chance {
-				return Some(first.score);
+fn expected_best_play(scratch: &mut Scratch, v: &Game, alts: &[PseudoRandom]) -> Option<f64> {
+	if v.hypothetical_sort_error() { return None; }
+	let mut best=0.0_f64;
+	for m in rank_plays(v) {
+		let first_copy = scratch.trial(v, &alts[0]);
+		let first = preview_in(first_copy, m);
+		if first_copy.hypothetical_sort_error() { return None; }
+		let Some(first) = first else { continue; };
+		let mut total=first.score;
+		if first.chance {
+			for alt in &alts[1..] {
+				let copy = scratch.trial(v, alt);
+				let outcome = preview_in(copy, m);
+				if copy.hypothetical_sort_error() { return None; }
+				total += outcome?.score;
 			}
-			let rest: f64 = alts[1..]
-				.iter()
-				.filter_map(|alt| preview_in(scratch.trial(v, alt), m))
-				.map(|p| p.score)
-				.sum();
-			Some((first.score + rest) / num::float(alts.len()))
-		})
-		.fold(0.0, f64::max)
+			total /= num::float(alts.len());
+		}
+		best=best.max(total);
+	}
+	Some(best)
+}
+
+/// Outer None is unsupported; inner None is illegal.
+fn score_checked(copy: &mut Game, m: CardMask) -> Option<Option<f64>> {
+	if copy.hypothetical_sort_error() { return None; }
+	let score = copy.preview_play(m).ok();
+	(!copy.hypothetical_sort_error()).then_some(score)
 }
 
 /// Whether `kind` is a copy joker (Blueprint or Brainstorm).
@@ -633,45 +712,52 @@ fn is_copy_joker(kind: Kind) -> bool {
 /// best joker to stand before, each tried on the hand's two best plays.
 /// Face-down jokers stay as dealt (their order is hidden).
 fn place_copies(v: &mut Game) {
+	if place_copies_checked(v).is_none() {
+		v.areas.hypothetical_sort_error = true;
+	}
+}
+
+fn place_copies_checked(v: &mut Game) -> Option<()> {
 	if !v.areas.jokers.iter().any(|c| is_copy_joker(c.kind))
 		|| v.areas.jokers.len() < 2
 		|| face_down_jokers(&v.areas)
 	{
-		return;
+		return Some(());
 	}
 	let mut scratch = Scratch::default();
-	let mut plays: Vec<(f64, CardMask)> = rank_plays(v)
-		.into_iter()
-		.filter_map(|m| {
-			let score = scratch.trial(v, &v.rng).preview_play(m).ok()?;
-			Some((score, m))
-		})
-		.collect();
+	let mut plays = Vec::new();
+	for m in rank_plays(v) {
+		if let Some(score) = score_checked(scratch.trial(v, &v.rng), m)? {
+			plays.push((score, m));
+		}
+	}
 	plays.sort_by(|(a, _), (b, _)| b.total_cmp(a));
 	plays.truncate(2);
 	// Ids name the jokers while they move; the game breaks ties by id, so a row is scored (and left) renumbered.
 	let ids: Vec<(u32, Kind)> = v.areas.jokers.iter().map(|c| (c.core.id, c.kind)).collect();
 	let score = |scratch: &mut Scratch, v: &Game, row: &[Card]| {
-		plays
-			.iter()
-			.filter_map(|&(_, m)| {
-				let copy = scratch.trial(v, &v.rng);
-				copy.areas.jokers.clone_from_slice(row);
-				renumber(&mut copy.areas.jokers, TRIAL_JOKER_IDS);
-				copy.preview_play(m).ok()
-			})
-			.fold(0.0, f64::max)
+		let mut best = 0.0_f64;
+		for &(_, m) in &plays {
+			let copy = scratch.trial(v, &v.rng);
+			copy.areas.jokers.clone_from_slice(row);
+			renumber(&mut copy.areas.jokers, TRIAL_JOKER_IDS);
+			if let Some(score) = score_checked(copy, m)? {
+				best = best.max(score);
+			}
+		}
+		Some(best)
 	};
 	let pos = |row: &[Card], id: u32| {
 		areas::position_of(row, id).expect("every order holds the same jokers")
 	};
-	let mut best = score(&mut scratch, v, &v.areas.jokers);
+	let mut best = score(&mut scratch, v, &v.areas.jokers)?;
 	let mut keep = |row: &[Card], v: &mut Game| {
-		let s = score(&mut scratch, v, row);
+		let s = score(&mut scratch, v, row)?;
 		if s > best {
 			best = s;
 			v.areas.jokers.clone_from_slice(row);
 		}
+		Some(())
 	};
 	// The row being tried, refreshed from the current one each time.
 	let mut row: Vec<Card> = Vec::with_capacity(v.areas.jokers.len());
@@ -694,7 +780,7 @@ fn place_copies(v: &mut Game) {
 						let c = row.remove(i);
 						row.push(c);
 					}
-					keep(&row, v);
+					keep(&row, v)?;
 				}
 			}
 		}
@@ -709,10 +795,11 @@ fn place_copies(v: &mut Game) {
 			let c = row.remove(pos(&row, b));
 			let at = pos(&row, t);
 			row.insert(at, c);
-			keep(&row, v);
+			keep(&row, v)?;
 		}
 	}
 	renumber(&mut v.areas.jokers, PREVIEW_JOKER_IDS);
+	Some(())
 }
 
 fn rank_plays(v: &Game) -> Vec<CardMask> {
@@ -743,11 +830,15 @@ fn rank_plays(v: &Game) -> Vec<CardMask> {
 	out
 }
 
-fn best_of(scratch: &mut Scratch, v: &Game, plays: &[CardMask]) -> f64 {
-	plays
-		.iter()
-		.filter_map(|&m| scratch.trial(v, &v.rng).preview_play(m).ok())
-		.fold(0.0, f64::max)
+fn best_of(scratch: &mut Scratch, v: &Game, plays: &[CardMask]) -> Option<f64> {
+	if v.hypothetical_sort_error() { return None; }
+	let mut best=0.0_f64;
+	for &m in plays {
+		if let Some(score) = score_checked(scratch.trial(v, &v.rng), m)? {
+			best = best.max(score);
+		}
+	}
+	Some(best)
 }
 
 /// The mean best score of equally likely `worlds`, and the fraction of them
@@ -756,35 +847,37 @@ fn best_of(scratch: &mut Scratch, v: &Game, plays: &[CardMask]) -> f64 {
 /// ranked anew for a world where the hand differs.
 pub(super) fn score_worlds(
 	scratch: &mut Scratch, worlds: &[Game], plays: &[CardMask], digest: u64, share: f64,
-) -> (f64, f64) {
+) -> Option<(f64, f64)> {
 	// `Capacity` factors a single hands/target and round-share scalar out
 	// of the expected score. Fail qualification rather than silently choose
 	// one world's scalar if the public outcome distribution differs there.
-	let first = &worlds[0];
-	assert!(worlds.iter().all(|w| w.round.hands_left == first.round.hands_left
-		&& w.blind.chips == first.blind.chips && w.blind.disabled == first.blind.disabled),
-		"preview worlds vary in hands/target/share; require separate outcome-weighted capacity");
+	let first = worlds.first()?;
+	if !worlds.iter().all(|w| !w.hypothetical_sort_error()
+		&& w.round.hands_left == first.round.hands_left
+		&& w.blind.chips == first.blind.chips && w.blind.disabled == first.blind.disabled) {
+		return None;
+	}
 	let (mut total, mut clear) = (0.0, 0usize);
 	for w in worlds {
 		let best = if hand_digest(&w.areas, &w.blind, &w.hands) == digest {
-			best_of(scratch, w, plays)
+			best_of(scratch, w, plays)?
 		} else {
-			best_of(scratch, w, &rank_plays(w))
+			best_of(scratch, w, &rank_plays(w))?
 		};
 		total += best;
 		clear += usize::from(w.round.hands_left * best * share >= w.blind.chips);
 	}
 	let n = num::float(worlds.len());
-	(total / n, num::float(clear) / n)
+	Some((total / n, num::float(clear) / n))
 }
 
 /// The best score of the hand of `v` over the plays a build preview tries
 /// (the [`PREVIEW_PLAYS`] best by a joker-free estimate, plus the kicker plays
 /// Blackboard and Raised Fist ask for), each on a copy with the RNG of `v`;
-/// 0 if none can be played.
+/// 0 if none can be played; NaN if a trial cannot be publicly resolved.
 #[must_use]
 pub fn best_play(v: &Game) -> f64 {
-	best_of(&mut Scratch::default(), v, &rank_plays(v))
+	best_of(&mut Scratch::default(), v, &rank_plays(v)).unwrap_or(f64::NAN)
 }
 
 /// The capacity of the build of `g` against `blind`, over a
@@ -821,12 +914,16 @@ pub(super) fn capacity_samples(
 		chips = v.blind.chips;
 		if matches!(blind, BlindKind::FinalHeart | BlindKind::FinalLeaf) {
 			let metadata = (hands, chips);
-			assert!(previous_metadata.is_none_or(|old| old == metadata), "sampled boss metadata varies; require outcome-weighted capacity");
+			if previous_metadata.is_some_and(|old| old != metadata) {
+				return (Capacity::unavailable(), Vec::new());
+			}
 			previous_metadata = Some(metadata);
 		}
 		let plays = rank_plays(v);
 		let digest = hand_digest(&v.areas, &v.blind, &v.hands);
-		let (best, clear) = score_worlds(&mut scratch, &worlds, &plays, digest, 1.0);
+		let Some((best, clear)) = score_worlds(&mut scratch, &worlds, &plays, digest, 1.0) else {
+			return (Capacity::unavailable(), Vec::new());
+		};
 		samples.push(Sample {
 			best,
 			clear,
@@ -870,6 +967,7 @@ pub(super) fn capacity_samples(
 		} else {
 			mouth_round(&mut scratch, round)
 		};
+		let Some(sum) = sum else { return (Capacity::unavailable(), Vec::new()); };
 		total += sum;
 		played += round.len();
 		n_rounds += 1;
@@ -887,11 +985,12 @@ pub(super) fn capacity_samples(
 	)
 }
 
-fn best_typed(scratch: &mut Scratch, v: &Game) -> (f64, Option<HandType>) {
+fn best_typed(scratch: &mut Scratch, v: &Game) -> Option<(f64, Option<HandType>)> {
+	if v.hypothetical_sort_error() { return None; }
 	let flags = v.areas.eval_flags();
 	let mut best = (0.0, None);
 	for m in rank_plays(v) {
-		if let Ok(s) = scratch.trial(v, &v.rng).preview_play(m)
+		if let Some(s) = score_checked(scratch.trial(v, &v.rng), m)?
 			&& s > best.0
 		{
 			best = (
@@ -902,33 +1001,35 @@ fn best_typed(scratch: &mut Scratch, v: &Game) -> (f64, Option<HandType>) {
 			);
 		}
 	}
-	best
+	Some(best)
 }
 
 /// The Eye: no hand type scores twice in a round, so each sampled hand
 /// plays its best type that the earlier ones left. Returns the round's score.
-fn eye_round(scratch: &mut Scratch, rounds: &mut [Game]) -> f64 {
+fn eye_round(scratch: &mut Scratch, rounds: &mut [Game]) -> Option<f64> {
 	let mut used = HandSet::default();
 	let mut total = 0.0;
 	for v in rounds {
 		v.blind.eye_hands = used;
-		let (s, t) = best_typed(scratch, v);
+		let (s, t) = best_typed(scratch, v)?;
 		if let Some(t) = t {
 			used.insert(t);
 		}
 		total += s;
 	}
-	total
+	Some(total)
 }
 
 /// The Mouth: only the first hand's type scores all round. Each sampled
 /// hand's best type is tried as that type on every hand; returns the best
 /// round's score.
-fn mouth_round(scratch: &mut Scratch, rounds: &mut [Game]) -> f64 {
-	let mut types: Vec<HandType> = rounds
-		.iter()
-		.filter_map(|v| best_typed(scratch, v).1)
-		.collect();
+fn mouth_round(scratch: &mut Scratch, rounds: &mut [Game]) -> Option<f64> {
+	let mut types = Vec::new();
+	for v in rounds.iter() {
+		if let Some(t) = best_typed(scratch, v)?.1 {
+			types.push(t);
+		}
+	}
 	types.sort_unstable();
 	types.dedup();
 	let mut best = 0.0;
@@ -936,13 +1037,13 @@ fn mouth_round(scratch: &mut Scratch, rounds: &mut [Game]) -> f64 {
 		let mut total = 0.0;
 		for v in rounds.iter_mut() {
 			v.blind.only_hand = Some(t);
-			total += best_typed(scratch, v).0;
+			total += best_typed(scratch, v)?.0;
 		}
 		if total > best {
 			best = total;
 		}
 	}
-	best
+	Some(best)
 }
 
 
@@ -975,6 +1076,73 @@ mod invisible_sale_physical_tests {
 		g.blind_select.states[BlindSlot::Boss] = BlindStatus::Select;
 		g.step(Action::SelectBlind).unwrap();
 		g
+	}
+
+	#[test]
+	fn followed_equal_birth_twins_do_not_leak_private_tie_order() {
+		use crate::card::Consumable;
+		use crate::data::{Enhancement, Tarot};
+		for back in [Back::Red, Back::Blue, Back::Abandoned] {
+			let mut g = Game::new_run("PUBTWINS", back, Stake::White);
+			g.areas.deck.truncate(1);
+			let twin = g.areas.deck[0];
+			g.areas.record = Some(std::sync::Arc::new(history::Record::start(&mut g.areas)));
+			g.inject(Inject::Card { suit: twin.suit, rank: twin.rank, enhancement: Enhancement::Base,
+				edition: None, seal: None });
+			g.areas.deck[0].orig_suit = twin.orig_suit;
+			g.inject(Inject::joker(Joker::HangingChad));
+			g.inject(Inject::Consumable { card: Consumable::Tarot(Tarot::Empress), edition: None });
+			g.step_observed("select".parse().unwrap()).unwrap();
+			g.step_observed("use 0 1".parse().unwrap()).unwrap();
+			assert!(history::certain(&g.areas), "fixture must exercise the fast path");
+			assert_eq!(history::capacity_ambiguous_births(&g.areas).len(), 2);
+			assert_eq!(g.areas.hand.cards.len(), 2);
+			assert!(g.areas.hand.cards.iter().any(|c| c.enhancement == Enhancement::Mult));
+			let mut twin_orders = g.clone();
+			let a = &mut twin_orders.areas.hand.cards;
+			let id = a[0].core.id;
+			a[0].core.id = a[1].core.id;
+			a[1].core.id = id;
+			assert_ne!(g.to_dump(), twin_orders.to_dump());
+			let unknown = capacity(&g, BlindKind::Small, &[1, 2]);
+			let swapped = capacity(&twin_orders, BlindKind::Small, &[1, 2]);
+			assert_eq!(unknown, swapped, "private birth mapping changed {back:?}");
+			assert!(!unknown.available, "score depends on the unresolved comparator");
+			let mut raw = g.clone();
+			let mut raw_swapped = twin_orders.clone();
+			raw.areas.record = None;
+			raw_swapped.areas.record = None;
+			assert_ne!(capacity(&raw, BlindKind::Small, &[1, 2]),
+				capacity(&raw_swapped, BlindKind::Small, &[1, 2]), "physical-only control");
+			// Without the retrigger, both comparator orders agree and can be
+			// qualified. Test actual cold and warm cache outputs, not just keys.
+			for game in [&mut g, &mut twin_orders] {
+				game.areas.jokers.clear();
+				game.flow.phase = Phase::BlindSelect;
+				game.blind_select.boss = BlindKind::Water;
+			}
+			let mut cache = Vec::new();
+			let mut other = Vec::new();
+			let cold = super::super::items::build_preview(&g, &mut cache).expect("invariant preview").clone();
+			let swapped_cold = super::super::items::build_preview(&twin_orders, &mut other)
+				.expect("same invariant preview");
+			let warm = super::super::items::build_preview(&twin_orders, &mut cache)
+				.expect("same warm preview");
+			assert_eq!(&cold, swapped_cold);
+			assert_eq!(&cold, warm);
+
+		}
+	}
+
+	#[test]
+	fn unsupported_score_world_cannot_be_a_zero_or_partial_average() {
+		let mut g = Game::new_run("BADWORLDS", Back::Red, Stake::White);
+		g.step(Action::SelectBlind).unwrap();
+		let mut blocked = g.clone();
+		blocked.areas.hypothetical_sort_error = true;
+		let plays = rank_plays(&g);
+		let digest = hand_digest(&g.areas, &g.blind, &g.hands);
+		assert!(score_worlds(&mut Scratch::default(), &[g,blocked], &plays, digest, 1.0).is_none());
 	}
 
 	#[test]
@@ -1035,6 +1203,41 @@ mod invisible_sale_physical_tests {
 	}
 
 	#[test]
+	fn inert_stone_preview_quotient_requires_complete_scoring_equivalence() {
+		use crate::card::PlayingCard;
+		use crate::data::{Enhancement,Rank,Suit};
+		let mut g = Game::new_run("STONEEQ",Back::Red,Stake::White);
+		let mut a=PlayingCard::new(1,Suit::Hearts,Rank::Ace);
+		let mut b=PlayingCard::new(2,Suit::Clubs,Rank::King);
+		a.enhancement=Enhancement::Stone;
+		b.enhancement=Enhancement::Stone;
+		g.areas.hand.cards=vec![a,b];
+		let mut exact=g.clone();
+		canonicalize_inert_stone_preview(&mut exact,false);
+		assert!(exact.areas.hand.cards.iter().all(|c|c.hypothetical_origin_valid));
+		assert!(exact.hypothetical_rng_order_reasons().1);
+		let mut private=g.clone();
+		private.areas.hand.cards[0].core.id=200;
+		private.areas.hand.cards[1].core.id=100;
+		canonicalize_inert_stone_preview(&mut private,false);
+		assert_eq!(exact.areas.hand.cards.iter().map(|c|c.hypothetical_ui_key).collect::<Vec<_>>(),
+			private.areas.hand.cards.iter().map(|c|c.hypothetical_ui_key).collect::<Vec<_>>());
+		for kind in 0..5 {
+			let mut other=g.clone();
+			let c=&mut other.areas.hand.cards[1];
+			match kind {
+				0 => c.core.edition=Some(Edition::Polychrome),
+				1 => c.played_this_ante=true,
+				2 => c.core.debuff=true,
+				3 => c.forced=Forced::Flagged,
+				_ => {},
+			}
+			canonicalize_inert_stone_preview(&mut other,kind==4);
+			assert!(other.areas.hand.cards.iter().all(|c|!c.hypothetical_origin_valid));
+		}
+	}
+
+	#[test]
 	fn unsupported_virtual_sort_withholds_entire_capacity() {
 		let mut g = Game::new_run("SORTPREV", Back::Red, Stake::White);
 		// Synthetic diagnostic: same displayed pips, unequal scoring state,
@@ -1045,7 +1248,8 @@ mod invisible_sale_physical_tests {
 			c.suit = card.suit;
 			c.enhancement = if i % 2 == 0 { crate::data::Enhancement::Steel } else { crate::data::Enhancement::Base };
 		}
-		g.areas.known_origin_suits = 0;
+		// Staged cards: no birth of them is public.
+		g.reset_public_target_history();
 		assert!(virtual_worlds(g.clone(), BlindKind::Small, 1)
 			.iter().all(Game::hypothetical_sort_error));
 		let (capacity, samples) = capacity_samples(&g, BlindKind::Small, &[1, 2]);
@@ -1053,8 +1257,112 @@ mod invisible_sale_physical_tests {
 		assert!(super::super::items::build_preview(&g, &mut Vec::new()).is_none());
 	}
 
+    #[test]
+    fn archived_compound_root_preview_recovers_exact_visible_acquisition_order() {
+        use std::hash::{Hash,Hasher};
+        use crate::data::{Rank,Suit};
+        use crate::card::CardFace;
+        use super::super::digest::{SipHasher13,blinds_done};
+        let mut g=Game::new_run("XLBMIL7A",Back::Abandoned,Stake::Gold);
+        let tape="skip;pick 1 2;pick 2 0;skip;select;move_hand 4 5;move_hand 3 5;move_hand 2 5;
+play 188;use 0 4;discard 248;move_hand 6 7;move_hand 5 7;move_hand 0 7;move_hand 1 7;play 248;
+discard 241;move_hand 5 7;move_hand 4 7;move_hand 0 7;play 241;cash_out;redeem 0;open 0;
+pick 0 0;open 0;pick 1 0;buy 1;end_shop;select;discard 128;discard 107;
+move_hand 2 6;move_hand 0 6;play 240;move_hand 3 7;move_hand 3 7;move_hand 3 7;move_hand 3 7;play 248;
+cash_out;open 1;pick 1 0;buy 0;sell_joker 1;end_shop;select;discard 128;
+move_hand 2 4;play 124;discard 248;move_hand 1 2;move_hand 6 7;move_hand 5 7;play 230;cash_out;
+reroll;open 1;pick 0 0;open 0;pick 0 1;buy 1;reroll;buy 1;
+buy 0;end_shop;select;move_joker 1 0;move_joker 4 2;move_hand 3 7;move_hand 5 7;move_hand 4 7;
+play 240;move_hand 5 7;move_hand 5 7;move_hand 4 7;play 240;move_hand 4 7;move_hand 4 7;move_hand 0 7;
+move_hand 0 7;play 248;cash_out;open 0;pick 1 1;open 0;sell_joker 4;pick 1 0;
+buy 1;redeem 0;end_shop;select;discard 128;move_hand 3 6;move_hand 3 6;move_hand 0 6;
+play 120;play 24;move_joker 3 1;move_hand 5 7;move_hand 4 7;move_hand 4 7;play 248;cash_out;
+open 0;pick 1 0;open 0;pick 2 0;end_shop;select;discard 64;move_hand 6 7;
+move_hand 2 7;play 236;move_hand 3 7;move_hand 4 7;play 224;sell_joker 2;play 128;cash_out;
+open 1;pick 0 0;open 0;pick 1 0;reroll;end_shop;select;move_hand 3 7;
+move_hand 5 7;move_hand 2 7;move_hand 2 7;play 248;move_hand 4 7;move_hand 5 7;move_hand 1 7;move_hand 3 7;
+play 248;move_hand 6 7;move_hand 0 7;play 248;move_joker 2 0;move_hand 2 7;move_hand 3 7;move_hand 4 7;
+move_hand 0 7;play 248;cash_out;open 1;pick 3 0;sell_joker 2;pick 1 0;sell_joker 4;
+open 0;pick 2 0;redeem 0;reroll;buy 1;sell_joker 2;end_shop;select;
+move_hand 5 6;move_hand 4 6;play 124;move_hand 4 6;move_hand 2 6;move_hand 2 6;play 120;move_joker 1 0;
+move_joker 2 1;move_joker 3 2;discard 108;move_joker 2 0;move_joker 3 2;discard 120;move_joker 2 0;move_hand 0 5;
+move_hand 2 5;move_hand 1 5;play 62;cash_out;open 1;pick 2 0;open 0;pick 2 0;
+reroll;sell_joker 4;buy 0;end_shop;select;move_hand 2 6;move_hand 2 6;move_hand 3 6;
+move_hand 1 6;play 124;move_joker 3 0;move_joker 4 1;move_joker 3 2;move_hand 2 6;play 124;cash_out;
+open 1;sell_joker 0;pick 0 0;buy 0;open 0;pick 3 0;end_shop;select;
+move_joker 3 0;move_joker 2 1;move_joker 4 2;move_joker 4 3;move_hand 5 7;play 232;move_joker 4 1;move_joker 3 2;
+move_joker 4 3;sell_joker 4;move_hand 6 7;move_hand 2 7;move_hand 0 7;play 248;discard 232;move_hand 6 7;
+play 216;cash_out;redeem 0;reroll;open 1;skip_pack;open 0;pick 0 0;
+reroll;buy 0;buy 0;end_shop;select;move_joker 1 0;move_joker 4 1;move_joker 5 3;
+use 0 1;move_hand 5 6;move_hand 4 6;move_hand 2 6;move_hand 1 6;play 124;move_hand 4 5;move_hand 3 5;
+move_hand 2 5;move_hand 1 5;play 62;cash_out;open 0;move_joker 5 3;move_joker 5 4;pick 1 0;
+open 0;pick 2 0;buy 1;reroll;move_joker 2 1;move_joker 5 2;move_joker 5 3;end_shop;
+select;move_hand 4 5;move_hand 2 6;move_hand 2 6;play 124;discard 124;move_joker 1 0;discard 108;
+move_joker 1 0;move_joker 5 4;discard 114;move_joker 1 0;move_joker 4 1;move_joker 3 2;move_joker 4 3;move_joker 5 4;
+move_hand 4 7;move_hand 5 7;move_hand 4 7;play 240;cash_out;reroll;sell_joker 5;buy 0;
+move_joker 1 0;move_joker 4 1;move_joker 3 2;move_joker 5 3;open 1;pick 4 0;sell_joker 5;buy 0;
+reroll;buy 0;use 1 0;open 0;pick 0 0;end_shop;select;move_hand 2 7;
+move_hand 5 7;move_hand 2 7;move_hand 1 7;play 248;move_hand 4 7;move_hand 5 7;move_hand 1 7;move_hand 0 7;
+play 248;move_joker 5 4;discard 217;move_joker 4 3;discard 114;move_hand 6 7;move_hand 5 6;move_hand 4 5;
+move_hand 3 4;move_hand 2 3;move_hand 1 2;move_hand 0 1;use 0 3;move_hand 0 1;play 19;cash_out;
+use 0 0;open 1;move_joker 1 0;move_joker 2 1;move_joker 4 3;move_joker 5 4;skip_pack;reroll;
+redeem 0;reroll;open 0;pick 2 0;end_shop;select;move_hand 4 6;move_hand 2 6;
+move_hand 3 6;move_hand 2 6;play 124;move_hand 2 4;move_hand 0 4;play 92;cash_out;sell_joker 0;
+sell_joker 0;buy 1;use 0 0;reroll";
+        for (i,line) in tape.split(';').map(str::trim).enumerate() {
+            g.step_observed(line.parse::<Action>().expect("recorded root action")).unwrap_or_else(|e|panic!("{} {line} {e:?}",i+1));
+        }
+        let pips=(Suit::Hearts,Rank::Seven);
+        let mut h=SipHasher13::new();
+        (g.run.ante,g.run.round,blinds_done(g.blind_select.states),g.blind_select.boss).hash(&mut h);
+        for l in &g.hands {l.played.to_bits().hash(&mut h);}
+        let seeds: [u64;PREVIEW_HANDS]=array::from_fn(|k|rng::splitmix64(h.finish()^(num::index64(k)+1)));
+        let boss=g.blind_select.boss;
+        let next=g.blind_select.kind(g.blind_select.next_slot());
+        let mut ties=0;
+        for (blind,used) in [(boss,seeds.as_slice()),(next,&seeds[..super::super::items::PREVIEW_ITEM_HANDS])] {
+            let mut scores=Vec::new();
+            for &seed in used {
+                let worlds=virtual_worlds(g.clone(),blind,seed);
+                assert_eq!(worlds.len(),1);
+                let w=&worlds[0];assert!(!w.hypothetical_sort_error());
+                let pair=w.areas.hand.cards.iter().filter(|c|CardFace::of(c).pips==Some(pips)).collect::<Vec<_>>();
+                if pair.len()>1 {
+                    ties+=1;
+                    assert!(pair.iter().all(|c|c.hypothetical_origin_valid));
+                    let ordinal=|c:&crate::card::PlayingCard|match c.seal {None=>0,Some(crate::data::Seal::Gold)=>1,Some(crate::data::Seal::Blue)=>2,_=>panic!("unexpected H7 seal")};
+                    assert!(pair.windows(2).all(|pair|ordinal(pair[0])<ordinal(pair[1])));
+                }
+                scores.push(best_play(w));
+            }
+            let actual=capacity(&g,blind,used);
+            assert!(actual.available);
+            let direct=scores.iter().sum::<f64>()/scores.len() as f64;
+            assert_eq!(actual.mean,direct);
+        }
+        assert!(ties>0,"recorded preview seeds must expose the repaired class");
+        // The four already-spent compound receipt worlds must encode the
+        // same exact present preview; compare the fixed packet values, not
+        // the obsolete unavailable hash or future terminal outcomes.
+        use crate::obs::ItemZone;
+        let expected=[0.9982905_f32,2.7135832,1.0,1.0867146,2.9644444,1.0];
+        let item_expected=[[-1.2877887,0.61333334,0.0,1.0],[-0.667371,1.1406667,1.0,1.0],[0.0,2.2233334,1.0,1.0],[0.0,2.2233334,1.0,1.0],[-0.6931222,1.1116667,1.0,1.0],[0.0,2.2233334,1.0,1.0]];
+        for token in ["H8R8ZTXW","4ZDZ14RI","6BYGCMYN","87Y8ZYFL"] {
+            let mut world=g.clone();world.resample_hidden(token).unwrap();
+            let mut cache=Vec::new();let preview=super::super::items::build_preview(&world,&mut cache).expect("new exact build preview");
+            assert!(preview.cap_next.available && preview.cap_boss.available);
+            let boss=preview.cap_boss;let next=preview.cap_next;
+            let values=[boss.log_ratio(),boss.ratio_feat(),boss.p_clear as f32,next.log_ratio(),next.ratio_feat(),next.p_clear as f32];
+            assert!(values.iter().zip(expected).all(|(a,b)|(a-b).abs()<2e-6),"{values:?}");
+            for (i,(zone,slot)) in (0..5).map(|i|(ItemZone::Joker,i)).chain([(ItemZone::ShopCard,0)]).enumerate() {
+                let columns=preview.item_feats(&world,zone,slot).expect("qualified item").to_columns();
+                assert!(columns.iter().zip(item_expected[i]).all(|(a,b)|(a-b).abs()<2e-6),"item {i}: {columns:?}");
+            }
+        }
+    }
+
 	#[test]
-	fn natural_checkered_mixed_pair_preview_requires_both_orders_agree() {
+	fn natural_checkered_mixed_pair_preview_uses_public_two_order_posterior() {
 		use crate::data::{Enhancement, Rank, Suit};
 		use crate::obs::ItemZone;
 		let mut g = Game::new_run("NS00003", Back::Checkered, Stake::White);
@@ -1082,14 +1390,28 @@ mod invisible_sale_physical_tests {
 		swapped.areas.deck[i].orig_suit = swapped.areas.deck[j].orig_suit;
 		swapped.areas.deck[j].orig_suit = orig;
 		assert_ne!(swapped.to_dump(), before);
-		let witness = (1..=128).find(|&seed| {
-			unresolved_preview_pair(&prepare_virtual_round(g.clone(), BlindKind::Water, seed).areas.hand).is_some()
-		}).expect("natural mixed pair sampled together");
-		assert!(virtual_worlds(g.clone(), BlindKind::Water, witness).iter().all(Game::hypothetical_sort_error));
-		let a = capacity(&g, BlindKind::Water, &[witness]);
-		let b = capacity(&swapped, BlindKind::Water, &[witness]);
-		assert!(a.available);
-		assert_eq!(a,b);
+        let pips = (Suit::Hearts, Rank::Ace);
+        let slots = [i,j].map(|i|crate::card::CardFace::of(&g.areas.deck[i]));
+        let mut witnessed=std::collections::BTreeSet::new();
+        let mut paired_seeds=Vec::new();
+        for seed in 1..=128 {
+            let prepared=prepare_virtual_round(g.clone(),BlindKind::Water,seed);
+            let cards=prepared.areas.hand.cards.iter().filter(|c|c.suit==pips.0 && c.rank==pips.1).collect::<Vec<_>>();
+            if cards.len()!=2 {continue;}
+            assert!(cards.iter().all(|c|c.hypothetical_origin_valid));
+            let actual=slots.map(|slot|cards.iter().find(|c|crate::card::CardFace::of(c)==slot).unwrap().orig_suit);
+            witnessed.insert(actual);
+            paired_seeds.push(seed);
+            let expected=finish_virtual_round(prepared,seed);
+            assert!(!expected[0].hypothetical_sort_error());
+            let a=capacity(&g,BlindKind::Water,&[seed]);
+            let b=capacity(&swapped,BlindKind::Water,&[seed]);
+            assert!(a.available);
+            assert_eq!(a,b,"physical hidden origin swap cannot change public preview");
+            assert_eq!(a.mean,best_play(&expected[0]),"scored public-world witness");
+        }
+        assert!(!paired_seeds.is_empty(),"fixture must sample pair together");
+        assert_eq!(witnessed.len(),2,"both assignments must be realized");
 		let mut cache_a = Vec::new();
 		let mut cache_b = Vec::new();
 		let pa = super::super::items::build_preview(&g, &mut cache_a).expect("NS00003 invariant numeric preview");

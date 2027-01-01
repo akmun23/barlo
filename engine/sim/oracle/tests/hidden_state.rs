@@ -22,7 +22,6 @@ use sim::data::{Back, Edition, Suit};
 use sim::game::Game;
 use sim::json::ValueExt;
 use sim::obs::OpOptions;
-use sim::belief::HiddenWorldError;
 use sim::{Action, CardMask, Stake, num};
 
 const GAMES: u64 = 30;
@@ -188,7 +187,6 @@ fn resampled(mut w: Game, seed: &str) -> Value {
 fn the_observation_reads_no_hidden_state() {
 	let backs: Vec<Back> = Back::simulated().collect();
 	let (mut twinned, mut unseen_discards) = (0, 0);
-	let (mut dealt, mut withheld) = (0, 0);
 	for n in 0..GAMES {
 		let back = num::pick_of(&backs, n);
 		let stake = num::pick_of(&Stake::ALL, n / 2);
@@ -199,17 +197,8 @@ fn the_observation_reads_no_hidden_state() {
 			let seen = fingerprints(&mut imported(&dump));
 			for world in 0..2 {
 				let mut w = g.clone();
-				match w.resample_hidden(&format!("{n}_{step}_{world}")) {
-					Ok(()) => dealt += 1,
-					// What a card effect told of a card that is still face
-					// down is not always modelled: no world is dealt then,
-					// rather than a wrong one, and never without such a card.
-					Err(HiddenWorldError::UnsupportedRelation) if !unseen(&dump).is_empty() => {
-						withheld += 1;
-						continue;
-					}
-					Err(e) => panic!("game {n} step {step}: {e}"),
-				}
+				w.resample_hidden(&format!("{n}_{step}_{world}"))
+					.unwrap_or_else(|e| panic!("game {n} step {step}: {e}"));
 				let w = w.to_dump();
 				assert_eq!(
 					fingerprints(&mut imported(&w)),
@@ -249,10 +238,6 @@ fn the_observation_reads_no_hidden_state() {
 	assert!(
 		twinned > 1000 && unseen_discards > 0,
 		"{twinned} worlds, {unseen_discards} with a card discarded unseen"
-	);
-	assert!(
-		withheld * 20 < dealt,
-		"{withheld} worlds withheld, {dealt} dealt"
 	);
 }
 

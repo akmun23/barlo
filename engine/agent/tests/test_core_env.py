@@ -211,9 +211,17 @@ def test_one_env_and_a_batch_give_the_same_keys_with_bool_flags():
     actions = np.full(1, SELECT_BLIND, dtype=np.int32)
     batch = vec.step_all(actions, np.full((1, max(az.balatro_selection_limits())), -1, dtype=np.int32), np.zeros(1, dtype=np.uint64), *batch_arrays)
     assert list(one) == list(batch)
-    flags = ["terminated", "truncated", "capacity_overflow", "unsupported_public_evidence", "approximate_rng_order", "approximate_uniform_rng_order", "approximate_ui_sort_order", "won", "illegal", "dead_end", "reorder_unneeded", "round_start"]
+    flags = ["terminated", "truncated", "capacity_overflow", "unsupported_public_evidence", "approximate_rng_order", "approximate_uniform_rng_order", "approximate_ui_sort_order", "blind_clear_prefix_exact", "won", "illegal", "dead_end", "reorder_unneeded", "round_start"]
     assert [k for k, v in batch.items() if v.dtype == np.bool_] == flags
     assert all(type(one[k]) is bool for k in flags)
+    # Selecting a blind has not cleared it; the new pair is an explicit
+    # native receipt, not a reconstruction from the current ante.
+    assert type(one["blind_clear_prefix_count"]) is int
+    assert batch["blind_clear_prefix_count"].dtype == np.int32
+    assert one["blind_clear_prefix_count"] == 0
+    assert batch["blind_clear_prefix_count"].tolist() == [0]
+    assert not one["blind_clear_prefix_exact"]
+    assert not batch["blind_clear_prefix_exact"].any()
     assert one["approximate_rng_order"] == (one["approximate_uniform_rng_order"] or one["approximate_ui_sort_order"])
     assert not one["approximate_rng_order"]  # actual seed, not a determinization
     assert not batch["approximate_rng_order"].any()

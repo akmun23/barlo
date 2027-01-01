@@ -1,6 +1,7 @@
 //! `Game:start_run` / `init_game_object` / `Back:apply_to_run`.
 
 use std::error::Error;
+use std::mem;
 use std::fmt;
 use std::ops::RangeInclusive;
 
@@ -106,12 +107,9 @@ pub(crate) fn new_run(seed: &str, back: Back, stake: Stake) -> Game {
 	start_run(&mut g);
 	event::run_queue(&mut g);
 	g.areas.copy_history.fresh(g.run.ante);
-	let roster = g.areas.playing_cards().map(crate::card::CardFace::of).collect::<Vec<_>>();
-	g.areas.public_origins = crate::belief::origin::PublicOriginLedger::initial(back, &roster).unwrap_or_default();
-    g.areas.origin_exchangeable = roster.iter().filter_map(|face| {
-        let pips=face.pips?;
-        (g.areas.public_origins.births(pips).is_ok_and(|b| b.len()>=2)).then_some(pips)
-    }).collect();
+	let mut public = mem::take(&mut g.areas.copy_history);
+	public.sync(&g.areas, g.run.ante);
+	g.areas.copy_history = public;
 	g
 }
 
@@ -381,10 +379,7 @@ fn blank(seed: &str, back: Back, stake: Stake) -> Game {
 		events: EventQueue::new(),
 		setup: Setup::new(back, stake),
 		flow: Flow::default(),
-		areas: Areas {
-			known_origin_suits: 0b1111,
-			..Areas::default()
-		},
+		areas: Areas::default(),
 		run: Run::default(),
 		history: History::default(),
 		round: Round::default(),
@@ -531,8 +526,6 @@ fn apply_back(
 
 /// Checkered Deck: Clubs become Spades and Diamonds become Hearts.
 pub(crate) fn checkered_deck(areas: &mut Areas, blind: &Blind) {
-	areas.known_origin_suits &= !((1u32 << Suit::Spades.index()) | (1u32 << Suit::Hearts.index()));
-	areas.known_origin_suits |= crate::belief::transition::CHECKERED_CLASSES;
 	let debuff = CardDebuff::new(blind, &areas.jokers);
 	for c in &mut areas.deck {
 		let to = match c.suit {

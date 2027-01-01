@@ -97,7 +97,7 @@ impl Play<'_> {
 
 	/// Scenario `k`'s capped scores of the play, whose preview in the current
 	/// order is `unmoved`; `need` is the chips still needed.
-	fn scores(&mut self, k: usize, unmoved: PlayPreview, need: f64) -> Scores {
+	fn scores(&mut self, k: usize, unmoved: PlayPreview, need: f64) -> Option<Scores> {
 		let slots = self.scenarios.view(k).areas.jokers.len();
 		let mut chance = unmoved.chance;
 		let mut moved = [[0.0; ORDER_JOKERS]; ORDER_JOKERS];
@@ -106,32 +106,31 @@ impl Play<'_> {
 			moved[mv.from][mv.to] = if mv.to + 1 == mv.from {
 				moved[mv.to][mv.from]
 			} else {
-				let preview = self
-					.preview(k, Some(mv))
-					.expect("moving a joker keeps a play legal");
+				let preview = self.preview(k, Some(mv))?;
 				chance |= preview.chance;
 				preview.score.min(need)
 			};
 		}
-		Scores {
+		Some(Scores {
 			unmoved: unmoved.score.min(need),
 			moved,
 			chance,
-		}
+		})
 	}
 
 	/// What the play leaves in scenario `k` after `mv`.
-	fn side(&mut self, k: usize, mv: Option<Move>) -> Side {
+	fn side(&mut self, k: usize, mv: Option<Move>) -> Option<Side> {
 		let mask = self.mask;
 		let copy = self.world(k, mv);
-		copy.preview_hand(mask)
-			.expect("a play that was scored is legal");
-		Side {
+		if copy.hypothetical_sort_error() { return None; }
+		copy.preview_hand(mask).ok()?;
+		if copy.hypothetical_sort_error() { return None; }
+		Some(Side {
 			dollars: copy.run.dollars.to_bits(),
 			jokers: copy.areas.jokers.len(),
 			consumables: copy.areas.consumables.len(),
 			cards: copy.areas.hand.cards.len() + copy.areas.deck.len(),
-		}
+		})
 	}
 }
 
@@ -149,8 +148,9 @@ impl Sides<'_> {
 	fn clean(&mut self, mv: Move) -> bool {
 		let Sides { play, unmoved } = self;
 		unmoved.iter_mut().enumerate().all(|(k, cached)| {
-			let side = *cached.get_or_insert_with(|| play.side(k, None));
-			play.side(k, Some(mv)) == side
+			let Some(side) = cached.or_else(|| play.side(k, None)) else { return false; };
+			*cached = Some(side);
+			play.side(k, Some(mv)) == Some(side)
 		})
 	}
 }
@@ -214,11 +214,11 @@ impl<'game> Order<'game> {
 		if first.score >= need && (samples == 1 || !first.chance) {
 			return None;
 		}
-		let mut scored = vec![play.scores(0, first, need)];
+		let mut scored = vec![play.scores(0, first, need)?];
 		if scored[0].chance {
 			for k in 1..samples {
 				let unmoved = play.preview(k, None)?;
-				scored.push(play.scores(k, unmoved, need));
+				scored.push(play.scores(k, unmoved, need)?);
 			}
 		}
 		let count = num::float(scored.len());
@@ -341,7 +341,8 @@ struct Outcome { useful:f64, clear:f64, cash:f64, loss:f64, inventory:Inventory 
 /// A full actual play in a common public hypothetical world. For held order,
 /// preserve the same original selected cards AND their original scoring order;
 /// recompute slots after arranging the held cards using the actor's exact moves.
-fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool,mask:CardMask,need:f64)->Option<Vec<Outcome>> {
+fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool,mask:CardMask,need:f64,base:Option<&[Outcome]>)->Option<Vec<Outcome>> {
+    if base.is_some_and(|b| b.len() != worlds.len()) {return None;}
     // A permutation and its scoring slots are shared by all paired worlds.
     let moves: Vec<_> = ordered_front_moves(order).collect();
     let plan = if held {
@@ -350,7 +351,8 @@ fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool
     } else {
         None
     };
-    worlds.iter().map(|world| {
+    worlds.iter().enumerate().map(|(i, world)| {
+        if world.hypothetical_sort_error() {return None;}
         let q=scratch.trial(world,&world.rng);
         for &(from,to) in &moves {
             try_out(q,if held {Action::MoveHand{from,to}} else {Action::MoveJoker{from,to}}).ok()?;
@@ -361,10 +363,15 @@ fn ordered_outcomes(scratch:&mut Scratch,worlds:&[Game],order:&[usize],held:bool
         } else {mask};
         let (before,cleared,cash)=(q.round.chips,q.run.blinds_cleared,q.run.dollars);
         try_out(q,Action::Play(mask)).ok()?;
+        if q.hypothetical_sort_error() {return None;}
         let clear=q.run.blinds_cleared>cleared;
+        let inventory=inventory(&q.areas);
+        // A proposal with nonidentical physical effects is not supported.
+        // Stop at the first differing world instead of simulating the rest.
+        if base.is_some_and(|b| b[i].inventory != inventory) {return None;}
         Some(Outcome{useful:if clear {1.0}else{((q.round.chips-before)/need).clamp(0.0,1.0)},
             clear:f64::from(u8::from(clear)),cash:q.run.dollars-cash,
-            loss:f64::from(u8::from(q.is_terminal()&&!q.run_won())),inventory:inventory(&q.areas)})
+            loss:f64::from(u8::from(q.is_terminal()&&!q.run_won())),inventory})
     }).collect()
 }
 fn paired_features(base:&[Outcome],after:&[Outcome])->Option<[f32;ORDER_PROPOSAL_FEATURES]> {
@@ -418,15 +425,22 @@ fn candidate_orders(g:&Game,held:bool)->Vec<Vec<usize>> {
     result
 }
 
+/// The play sets whose score cannot expose unknown Stone pips. Keep the
+/// other sets: proposal availability is not a legal-action restriction.
+fn safe_order_masks(g: &Game, masks: &[CardMask]) -> Vec<CardMask> {
+    masks.iter().copied().filter(|&m| !reveals_stone_pips(&g.areas, m)).collect()
+}
+
 /// Complete original-slot permutations, scored by actual paired public-world
 /// plays. Missing proposals are unknown, not forbidden or worthless orders.
-/// No face-down scoring or Vampire/Stone counterfactual is exposed.
+/// No face-down scoring or counterfactual exposing unknown Stone pips.
 #[must_use]
 pub fn order_proposals(g:&Game,masks:&[CardMask],can_joker:bool,can_held:bool)->Vec<OrderProposal> {
     if g.flow.phase!=Phase::Round||hidden_scoring_state(&g.areas)||g.areas.hand.cards.len()>MAX_HAND
         ||g.areas.jokers.len()>MAX_REORDER_PICKS||masks.is_empty()||masks.len()>2
-        ||masks.iter().any(|&m|g.check(Action::Play(m)).is_err())
-        ||(g.areas.has_joker(Joker::Vampire)&&g.areas.hand.cards.iter().any(|c|c.is_stone())) {return Vec::new();}
+        ||masks.iter().any(|&m|g.check(Action::Play(m)).is_err()) {return Vec::new();}
+    let masks = safe_order_masks(g, masks);
+    if masks.is_empty() {return Vec::new();}
     // Held-order proposal screening is conservative, not the legal action gate.
     let held_add=g.areas.has_joker(Joker::RaisedFist)||g.areas.has_joker(Joker::ShootTheMoon);
     let held_mul=g.areas.has_joker(Joker::Baron)||g.areas.hand.cards.iter().any(|c|c.enhancement==Enhancement::Steel);
@@ -440,15 +454,16 @@ pub fn order_proposals(g:&Game,masks:&[CardMask],can_joker:bool,can_held:bool)->
         Ok(w)
     }).collect::<Result<Vec<_>, crate::belief::HiddenWorldError>>();
     let Ok(worlds)=worlds else {return Vec::new();};
+    if worlds.iter().any(Game::hypothetical_sort_error) {return Vec::new();}
     let need=(g.blind.chips-g.round.chips).max(1.0);
     let identity:Vec<usize>=(0..g.areas.jokers.len()).collect();
     let mut scratch = Scratch::default();
-    let bases:Vec<_>=masks.iter().filter_map(|&m|ordered_outcomes(&mut scratch,&worlds,&identity,false,m,need).map(|b|(m,b))).collect();
+    let bases:Vec<_>=masks.iter().filter_map(|&m|ordered_outcomes(&mut scratch,&worlds,&identity,false,m,need,None).map(|b|(m,b))).collect();
     let mut result=Vec::new();
     for (held,enabled,action) in [(false,can_joker,ACT_REORDER_JOKERS),(true,can_held,ACT_REORDER_HAND)] {
         if !enabled{continue;}
         let mut rows:Vec<_>=candidate_orders(g,held).into_iter().filter_map(|order| {
-            let (mask,features)=bases.iter().filter_map(|(m,b)|ordered_outcomes(&mut scratch,&worlds,&order,held,*m,need)
+            let (mask,features)=bases.iter().filter_map(|(m,b)|ordered_outcomes(&mut scratch,&worlds,&order,held,*m,need,Some(b))
                 .and_then(|a|paired_features(b,&a)).map(|f|(*m,f))).max_by(|a,b|a.1[0].total_cmp(&b.1[0]))?;
             let mut picks=[-1;MAX_PICKS];for (p,&i) in picks.iter_mut().zip(&order){*p=num::id(i);}
             Some(OrderProposal{selector:num::id(sel_verb_index(action).expect("ordered selector")),picks,mask:mask.bits(),features})
@@ -458,4 +473,121 @@ pub fn order_proposals(g:&Game,masks:&[CardMask],can_joker:bool,can_held:bool)->
         result.extend(rows);
     }
     result
+}
+
+#[cfg(test)]
+mod proposal_tests {
+    use super::*;
+    use crate::{data::Back, inject::Inject, Stake};
+
+    #[test]
+    fn paired_physical_refusal_keeps_exact_features_across_orders() {
+        use std::time::{Duration, Instant};
+        let (mut full_time, mut early_time) = (Duration::ZERO, Duration::ZERO);
+        let (mut accepted, mut refused) = (0, 0);
+        for back in [Back::Red, Back::Black, Back::Checkered, Back::Ghost] {
+            for jokers in [
+                [Joker::Joker, Joker::Cavendish, Joker::Misprint],
+                [Joker::MidasMask, Joker::Vampire, Joker::Pareidolia],
+                [Joker::Blueprint, Joker::Photograph, Joker::HangingChad],
+                [Joker::Vagabond, Joker::Dna, Joker::J8Ball],
+            ] {
+                let mut g = Game::new_run("ORDERPAIRS", back, Stake::White);
+                g.step(Action::SelectBlind).expect("new round");
+                g.areas.hand.cards[0].rank = Rank::King;
+                g.areas.hand.cards[0].enhancement = Enhancement::Lucky;
+                g.areas.hand.cards[1].enhancement = Enhancement::Glass;
+                for j in jokers { g.inject(Inject::joker(j)); }
+                let worlds: Vec<_> = (0..ORDER_REFINE_WORLDS).map(|k| {
+                    let mut w = g.clone(); w.rng.reseed(&format!("PAIR{k}")); w
+                }).collect();
+                let mut scratch = Scratch::default();
+                let need = g.blind.chips.max(1.0);
+                for mask in [CardMask::first(1), CardMask::first(2), CardMask::first(5)] {
+                    let base = ordered_outcomes(&mut scratch, &worlds, &[0, 1, 2], false, mask, need, None).expect("valid base");
+                    for order in candidate_orders(&g, false) {
+                        let start = Instant::now();
+                        let expected = ordered_outcomes(&mut scratch, &worlds, &order, false, mask, need, None).and_then(|a| paired_features(&base, &a));
+                        full_time += start.elapsed();
+                        let start = Instant::now();
+                        let actual = ordered_outcomes(&mut scratch, &worlds, &order, false, mask, need, Some(&base)).and_then(|a| paired_features(&base, &a));
+                        early_time += start.elapsed();
+                        assert_eq!(expected, actual);
+                        if actual.is_some() { accepted += 1; } else { refused += 1; }
+                    }
+                }
+            }
+        }
+        assert!(accepted > 0 && refused > 0);
+        eprintln!("{accepted} accepted, {refused} refused, full {full_time:?}, early {early_time:?}");
+    }
+
+    #[test]
+    fn order_proposals_never_score_a_world_with_guessed_pillar_marks() {
+        use crate::data::{BlindKind, TagKind};
+        for back in [Back::Red, Back::Black, Back::Checkered, Back::Ghost] {
+            for disabled in [false, true] {
+                let mut g = Game::new_run("ORDERPILLAR", back, Stake::White);
+                g.blind_select.boss = BlindKind::Pillar;
+                // Keep the fixture in blind selection rather than opening a skip-tag pack.
+                g.blind_select.skip_tags.small = Some(TagKind::Investment);
+                g.blind_select.skip_tags.big = Some(TagKind::Handy);
+                for j in [Joker::Joker, Joker::Cavendish] { g.inject(Inject::joker(j)); }
+                if disabled { g.inject(Inject::joker(Joker::Chicot)); }
+                for a in [Action::SkipBlind, Action::SkipBlind, Action::SelectBlind] {
+                    g.step(a).unwrap();
+                }
+                let mask = CardMask::first(1);
+                assert!(g.check(Action::Play(mask)).is_ok());
+                let mut known = g.clone();
+                known.resample_hidden("KNOWN").unwrap();
+                assert!(!known.hypothetical_sort_error());
+                g.reset_public_target_history();
+                let mut sampled = g.clone();
+                sampled.resample_hidden("UNKNOWN").unwrap();
+                assert_eq!(sampled.hypothetical_sort_error(), !disabled);
+                let order: Vec<_> = (0..g.areas.jokers.len()).rev().collect();
+                let need = g.blind.chips.max(1.0);
+                let mut scratch = Scratch::default();
+                assert!(ordered_outcomes(&mut scratch, &[known], &order, false, mask, need, None).is_some());
+                assert_eq!(ordered_outcomes(&mut scratch, &[sampled], &order, false, mask, need, None).is_some(), disabled);
+                if !disabled { assert!(order_proposals(&g, &[mask], true, false).is_empty()); }
+                assert!(g.check(Action::Play(mask)).is_ok(), "proposal evidence must not change legality");
+            }
+        }
+    }
+
+    #[test]
+    fn order_proposals_screen_only_plays_that_can_reveal_stone_pips() {
+        let stone = CardMask::first(1);
+        let ordinary = CardMask::from_bits(2);
+        for back in [Back::Red, Back::Black, Back::Checkered, Back::Ghost] {
+            for (jokers, reveals) in [
+                (&[][..], false),
+                (&[Joker::Vampire][..], true),
+                (&[Joker::MidasMask][..], false),
+                (&[Joker::Pareidolia][..], false),
+                (&[Joker::MidasMask, Joker::Pareidolia][..], true),
+            ] {
+                let mut g = Game::new_run("ORDERSTONE", back, Stake::White);
+                g.step(Action::SelectBlind).expect("new round");
+                g.areas.hand.cards[0].enhancement = Enhancement::Stone;
+                for &j in jokers {
+                    g.inject(Inject::joker(j));
+                }
+                let expected = if reveals { vec![ordinary] } else { vec![stone, ordinary] };
+                assert_eq!(safe_order_masks(&g, &[stone, ordinary]), expected);
+                assert_eq!(safe_order_masks(&g, &[ordinary, stone]), if reveals { vec![ordinary] } else { vec![ordinary, stone] });
+                g.areas.hand.cards[0].core.debuff = true;
+                assert_eq!(safe_order_masks(&g, &[stone, ordinary]), vec![stone, ordinary]);
+                g.areas.hand.cards[0].core.debuff = false;
+                if reveals {
+                    for j in &mut g.areas.jokers {
+                        j.core.debuff = true;
+                    }
+                    assert_eq!(safe_order_masks(&g, &[stone, ordinary]), vec![stone, ordinary]);
+                }
+            }
+        }
+    }
 }

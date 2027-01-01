@@ -112,24 +112,6 @@ impl HiddenSlotMarks {
 		}
 	}
 
-	pub(crate) fn constrained(self) -> bool {
-		self.enhancement.is_some()
-			|| self.edition.is_some()
-			|| self.seal.is_some()
-			|| self.perma_bonus.is_some()
-			|| self.allowed_faces.is_some()
-			|| self.suit.is_some()
-			|| self.ranks != 0
-			|| self.unsupported
-			|| self.relation != 0
-			|| self.transition_slot != 0
-	}
-
-	pub(crate) fn only_face_mask(mut self) -> bool {
-		let mask = self.allowed_faces.take();
-		mask.is_some() && !self.constrained()
-	}
-
 	pub(crate) fn from_shown(c: &PlayingCard) -> Self {
 		Self {
 			history_known: true,
@@ -147,6 +129,8 @@ impl HiddenSlotMarks {
 		}
 	}
 
+	/// Whether `c` is all that was witnessed of the slot's card.
+	#[cfg(test)]
 	pub(crate) fn matches(self, c: &PlayingCard) -> bool {
 		!self.unsupported
 			&& self
@@ -172,7 +156,11 @@ pub struct PlayingCard {
 	pub rank: Rank,
 	/// Suit the card had when its base was first set (`suit_nominal_original`).
 	pub orig_suit: Suit,
+	/// A Stone card whose rank and suit the player saw before it was one.
+	pub(crate) front_shown: bool,
 	pub(crate) hypothetical_ui_key: Option<f64>,
+	/// Whether the player can know this card's place among cards that sort
+	/// alike.
 	pub(crate) hypothetical_origin_valid: bool,
 	/// Exact sampled initial/future birth ordinal, not the physical route ID.
 	pub(crate) hypothetical_birth_order: Option<u32>,
@@ -184,12 +172,22 @@ pub struct PlayingCard {
 	pub perma_bonus: f64,
 	pub forced: Forced,
 	pub played_this_ante: bool,
+	/// Hypothetical worlds only: [`played_this_ante`](Self::played_this_ante)
+	/// (or, under an active Pillar, the debuff) is a coin flip, not derived
+	/// from public evidence. The mark travels with the card.
+	pub(crate) mark_guessed: bool,
 	pub wheel_flipped: bool,
 	/// The card's place in the hand when the hand was last sorted each way
 	/// (in the order of [`HandSort::ALL`]), while it stays in the hand with
 	/// the face it had: public evidence on a card that lies face down (see
 	/// [`belief`](crate::belief)). A state dump has none.
 	pub sort_places: [Option<u8>; HandSort::ALL.len()],
+	/// The name the public record follows the card by while it is out of the
+	/// deck; 0 in the deck.
+	pub(crate) public_occ: u16,
+	/// In the public record's decks only: the fronts a Stone card may hide,
+	/// one bit each, while its pips have never shown; 0 once they are known.
+	pub(crate) latent: u64,
 	/// Whether The Mark dealt the card face down with no active Pareidolia,
 	/// which tells it is a face card. A state dump does not say.
 	pub known_face_card: bool,
@@ -213,6 +211,7 @@ impl PlayingCard {
 			suit,
 			rank,
 			orig_suit: suit,
+			front_shown: false,
 			hypothetical_ui_key: None,
 			hypothetical_origin_valid: false,
 			hypothetical_birth_order: None,
@@ -222,8 +221,11 @@ impl PlayingCard {
 			perma_bonus: 0.0,
 			forced: Forced::No,
 			played_this_ante: false,
+			mark_guessed: false,
 			wheel_flipped: false,
 			sort_places: [None; HandSort::ALL.len()],
+			public_occ: 0,
+			latent: 0,
 			known_face_card: false,
 			hidden_marks: HiddenSlotMarks::default(),
 			times_played: 0,
@@ -242,6 +244,12 @@ impl PlayingCard {
 		self.rank = rank;
 		self.times_played = 0;
 		self.forget_evidence();
+	}
+
+	/// The same card in the public record's decks, hiding `fronts`.
+	pub(crate) fn with_latent(mut self, fronts: u64) -> PlayingCard {
+		self.latent = fronts;
+		self
 	}
 
 	/// Drops what was public of the card's face from where it lies: its face

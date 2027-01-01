@@ -1,15 +1,14 @@
-//! The real-game bridge's legal-action port (`mod/src/legal.lua`)
-//! run on the oracle's (vanilla) game, compared with `Game::legal_actions`
-//! after every step of differential games. Needs the game's `lua51.dll`:
-//! `cargo test -p oracle --test bridge_legal -- --include-ignored`.
+//! Historical AnteZero bridge parity against vanilla Balatro and the simulator.
+//! This exercises the original mod checkout, independent of the Barlo client.
+//! Set `BALATRO_SRC` and `BALATRO_LUA51` as documented in the oracle crate.
+//! Run with `cargo test -p oracle --test bridge_legal -- --ignored`.
 
 use std::collections::HashSet;
-use std::path::Path;
 
 use oracle::command::{Command, Start};
 use oracle::difftest::{Checks, Comparison, compare};
 use oracle::policy::Policy;
-use oracle::{Oracle, bell, lua_path};
+use oracle::{Oracle, bell, lua_path, reference_bridge_src};
 use serde_json::Value;
 use sim::actions::Action;
 use sim::data::{Back, BlindKind, Spectral, Tarot};
@@ -20,7 +19,7 @@ use sim::{CardMask, Forced, Stake, num};
 /// Loads legal.lua with stand-ins for the two helpers it takes from the
 /// mod's core.lua (vanilla has no SMODS booster state).
 fn load_legal(o: &mut Oracle) {
-	let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mod/src/legal.lua");
+	let path = reference_bridge_src().join("legal.lua");
 	o.exec(&format!(
         r"
         AZB = {{}}
@@ -84,7 +83,7 @@ fn assert_same_codes(g: &Game, o: &mut Oracle, history: &str) {
 }
 
 #[test]
-#[ignore = "needs the game's lua51.dll; run with --include-ignored"]
+#[ignore = "requires original AnteZero mod, game scripts and compatible LuaJIT"]
 fn bridge_legal_actions_match_the_sim() {
 	let mut o = Oracle::require();
 	load_legal(&mut o);
@@ -198,7 +197,7 @@ impl BellRound {
 	/// pressed: why it refuses, or the hand positions (from 1) of the
 	/// game's highlight list.
 	fn prepare(&mut self, action: &str) -> String {
-		let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mod/src/act.lua");
+		let path = reference_bridge_src().join("act.lua");
 		let prepare = format!(
 			"AZB.mark_action = function() end
 			dofile({})
@@ -226,7 +225,7 @@ fn use_on(cards: &[usize]) -> Command {
 /// the held cards are destroyed: the mod asks for the cards the simulator
 /// asks for.
 #[test]
-#[ignore = "needs the game's lua51.dll; run with --include-ignored"]
+#[ignore = "requires original AnteZero mod, game scripts and compatible LuaJIT"]
 fn bridge_legal_actions_match_the_sim_with_copies_of_the_forced_card() {
 	let mut round = BellRound::start(&[
 		Consumable::Spectral(Spectral::Cryptid),
@@ -262,7 +261,7 @@ fn bridge_legal_actions_match_the_sim_with_copies_of_the_forced_card() {
 /// selection can name: neither the simulator nor the mod lists a selection,
 /// and both do again once the card is in reach.
 #[test]
-#[ignore = "needs the game's lua51.dll; run with --include-ignored"]
+#[ignore = "requires original AnteZero mod, game scripts and compatible LuaJIT"]
 fn bridge_legal_actions_match_the_sim_with_the_held_card_out_of_reach() {
 	let mut cards = [Consumable::Spectral(Spectral::Cryptid); 15];
 	cards[14] = Consumable::Tarot(Tarot::Hermit);

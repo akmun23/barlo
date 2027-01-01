@@ -1,10 +1,9 @@
 //! Action execution and play previews.
 
 use super::parse::{Action, ActionError};
-use crate::card::{AnyCard, CardFace, CardMask};
-use crate::data::PackKind;
+use crate::card::{CardMask, Consumable, Kind};
 use crate::event::{self, Event};
-use crate::game::{Area, Game, Hand};
+use crate::game::{Area, Areas, Game, Hand};
 use crate::joker_belief::JokerBelief;
 use crate::{flow, round, shop};
 
@@ -20,20 +19,21 @@ pub(crate) fn step(g: &mut Game, a: Action) -> Result<(), ActionError> {
 /// reads that, but it costs more than the action itself.
 pub(crate) fn try_out(g: &mut Game, a: Action) -> Result<(), ActionError> {
 	g.check(a)?;
-	if g.areas.hidden_transition.is_some() {
-		// Draws update what is known of transformed face-down cards.
-		run(g, a);
-	} else {
-		execute(g, a, None);
-		crate::belief::transition::retire_settled(&mut g.areas);
-	}
+	execute(g, a, None);
 	Ok(())
 }
 
 /// [`step`] for `a` without its check: counts rearranges, queues the
 /// action's events and runs them.
 pub(crate) fn run(g: &mut Game, a: Action) {
-	run_selected_sale(g, a, None);
+	let mark_rules = crate::joker_belief::public_copy_mark_rules(g);
+	run_with_mark_rules(g, a, mark_rules);
+}
+
+/// The tracked roster is temporarily detached while an observed action runs;
+/// keep the public reset possibilities captured before that detachment.
+pub(crate) fn run_with_mark_rules(g: &mut Game, a: Action, mark_rules: [bool; 3]) {
+	run_selected_sale(g, a, None, mark_rules);
 }
 
 /// A build preview may enumerate one public Invisible copy outcome on a clone.
@@ -43,28 +43,26 @@ pub(crate) fn preview_invisible_sale(g: &mut Game, index: u8, target: usize) -> 
 	let action = Action::SellJoker(index);
 	g.check(action)?;
 	assert!(crate::joker::invisible_targets(&g.areas, usize::from(index)).contains(&target));
-	run_selected_sale(g, action, Some(target));
+	let mark_rules = crate::joker_belief::public_copy_mark_rules(g);
+	run_selected_sale(g, action, Some(target), mark_rules);
 	Ok(())
 }
 
-fn run_selected_sale(g: &mut Game, a: Action, preview_invisible_target: Option<usize>) {
+fn run_selected_sale(g: &mut Game, a: Action, preview_invisible_target: Option<usize>, mark_rules: [bool; 3]) {
 	let mut public = std::mem::take(&mut g.areas.copy_history);
 	public.sync(&g.areas, g.run.ante);
-	public.before_action(&g.areas, a, g.run.round, g.setup.unshimmed_steamodded());
+	public.before_action(&g.areas, a, g.run.round, g.setup.unshimmed_steamodded(), &g.blind, mark_rules);
 	g.areas.copy_history = public;
-    g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
-	let transition_before = crate::belief::transition::before(g, a);
-	let origin_before = crate::belief::transition::origin_before(g, a);
-	let birth_before = crate::belief::transition::birth_before(g, a);
+	g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
+	record_begin(g, a);
+	let rebase = crate::consumables::RebaseEvidence::capture(g, a);
 	execute(g, a, preview_invisible_target);
-	crate::belief::transition::origin_after(&mut g.areas, origin_before);
-	crate::belief::transition::birth_after(g, a, birth_before);
-	crate::belief::transition::after(g, a, transition_before);
-	crate::belief::transition::retire_settled(&mut g.areas);
+	record_settle(&mut g.areas);
+	if let Some(rebase) = rebase { rebase.settle(&mut g.areas); }
 	let mut public = std::mem::take(&mut g.areas.copy_history);
 	public.sync(&g.areas, g.run.ante);
 	g.areas.copy_history = public;
-    g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
+	g.round.observe_targets(&g.areas, g.shop.open, g.pack.open.is_some());
 }
 
 /// Queues the action's events and runs them: the rules alone.
@@ -143,6 +141,42 @@ fn execute(g: &mut Game, a: Action, preview_invisible_target: Option<usize>) {
 	event::run_queue(g);
 }
 
+/// Tells the public record what is about to be used or played.
+fn record_begin(g: &mut Game, a: Action) {
+	let used = match a {
+		Action::Play(cards) => Some((None, cards)),
+		_ => crate::belief::history::use_kind(g, a).and_then(|(kind, targets)| {
+			let card = match kind {
+				Kind::Tarot(t) => Consumable::Tarot(t),
+				Kind::Spectral(s) => Consumable::Spectral(s),
+				_ => return None,
+			};
+			Some((Some(card), targets))
+		}),
+	};
+	// The record begins before the first action of a run changes anything.
+	let mut record = g.areas.record.take().unwrap_or_else(|| {
+		let record = if g.run.ante == 1 && g.run.round == 0 && g.run.hands_played == 0.0
+			&& g.flow.state == crate::flow::State::BlindSelect {
+			crate::belief::history::Record::start_run(&mut g.areas, g.setup.back)
+		} else {
+			crate::belief::history::Record::start(&mut g.areas)
+		};
+		std::sync::Arc::new(record)
+	});
+	if let Some((card, targets)) = used {
+		std::sync::Arc::make_mut(&mut record).begin(&mut g.areas, card, targets);
+	}
+	g.areas.record = Some(record);
+}
+
+fn record_settle(areas: &mut Areas) {
+	if let Some(mut record) = areas.record.take() {
+		std::sync::Arc::make_mut(&mut record).settle(areas);
+		areas.record = Some(record);
+	}
+}
+
 /// [`step`] for `Action::Play(mask)` up to queueing the play.
 fn begin_play(g: &mut Game, mask: CardMask) -> Result<(), ActionError> {
 	g.check(Action::Play(mask))?;
@@ -176,15 +210,6 @@ pub(crate) fn preview_hand(g: &mut Game, mask: CardMask) -> Result<f64, ActionEr
 
 /// Uses the `i`-th card of `area` with the hand cards `targets`.
 fn use_from(g: &mut Game, area: Area, i: u8, targets: CardMask) {
-	let index = usize::from(i);
-	let standard_birth = if area == Area::PackCards && g.pack.open.is_some_and(|p| p.kind == PackKind::Standard) {
-		let row = &g.areas.pack_cards;
-		let appearance = match &row[index] {
-			AnyCard::Playing(c) if !c.core.face_down => Some(CardFace::of(c)),
-			_ => None,
-		};
-		g.areas.public_origins.take_standard_offer(index, row.len(), appearance)
-	} else { None };
-	let c = g.areas.remove(area, index);
-	shop::use_card(g, c, Some(area), targets, standard_birth);
+	let c = g.areas.remove(area, usize::from(i));
+	shop::use_card(g, c, Some(area), targets);
 }

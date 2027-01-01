@@ -11,7 +11,9 @@ use oracle::policy::{highest_scoring_play, unused_cards};
 use oracle::{Oracle, bell, dumpcheck};
 use serde_json::Value;
 use sim::actions::Action;
-use sim::data::{Back, BlindKind, Enhancement, Joker, Rank, Spectral, Suit, TagKind, Tarot};
+use sim::data::{
+	Back, BlindKind, Enhancement, HandType, Joker, Rank, Spectral, Suit, TagKind, Tarot,
+};
 use sim::game::{Game, Phase, Scratch};
 use sim::inject::{Consumable, Inject};
 use sim::{CardMask, Forced, PlayingCard, Stake};
@@ -635,4 +637,27 @@ fn the_held_cards_close_up_when_a_card_leaves_the_highlight_list() {
 	assert_eq!(highlights(&b.g.areas.hand.cards), copies);
 	act_on_highlights(&mut b, bell::use_first(&[]));
 	assert_eq!(highlights(&b.g.areas.hand.cards), copies);
+}
+
+/// Orbital Tag samples the visible subsequence of this hash traversal.
+/// Diagnose incompatible Lua runtimes without changing the game's iteration.
+#[test]
+#[ignore = "requires game scripts and a LuaJIT matching the game's hand order"]
+fn orbital_hand_iteration_matches_game_build() {
+	let mut o = Oracle::require();
+	o.command(&red_white(&quiet_seed()).to_lua())
+		.expect("the oracle starts the run");
+	let runtime = o
+		.eval("return jit.version .. ' ' .. jit.os .. '/' .. jit.arch")
+		.expect("LuaJIT identity");
+	let hands = o
+		.eval(
+			"local t = {}; for k in pairs(G.GAME.hands) do t[#t+1] = k end; return table.concat(t, '|')",
+		)
+		.expect("the game's hand order");
+	assert_eq!(
+		hands,
+		HandType::PAIRS_ORDER.map(HandType::name).join("|"),
+		"{runtime}: pairs(G.GAME.hands) differs from the game's lua51.dll; check BALATRO_LUA51"
+	);
 }

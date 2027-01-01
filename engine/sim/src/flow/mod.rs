@@ -13,7 +13,7 @@ pub(crate) use actions::{
 	do_skip_blind, reset_round_counters,
 };
 pub(crate) use cards::{
-	change_hand_size, copy_card, copy_playing_card, draw_card, draw_from_deck_to_hand,
+	change_hand_size, copy_card, copy_front_shown, copy_playing_card, draw_card, draw_from_deck_to_hand,
 	ease_discard, ease_dollars, ease_hands_played, level_up_hand, refresh_playing_debuffs,
 	remove_card_by_id, shuffle_area,
 };

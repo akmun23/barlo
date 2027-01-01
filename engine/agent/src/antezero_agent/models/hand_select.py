@@ -43,10 +43,6 @@ def straight_table(dev, modes=(0, 1, 2, 3)):
     return t
 
 
-def card_bits(dev):
-    return _const(dev)["cb"]
-
-
 def pack_allow(allow):
     """(B, 25) bool allow mask of one pick step (24 cards, stop) -> (B,) int32 bits (bit 24: stop)."""
     return (allow.long() * _const(allow.device)["w"]).sum(-1).int()

@@ -215,6 +215,9 @@ fn resample_hidden_ignores_the_hidden_arrangement() {
 			}
 			let phase = g.flow.phase;
 			let (mut a, mut b) = (g, h);
+			// Cards moved by hand: the public history tells nothing of them.
+			a.reset_public_target_history();
+			b.reset_public_target_history();
 			a.resample_hidden(&format!("W{k}")).expect("feasible test world");
 			b.resample_hidden(&format!("W{k}")).expect("feasible test world");
 			// Cards that look the same may carry each other's private id, which

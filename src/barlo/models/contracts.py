@@ -189,7 +189,6 @@ RELEASED_CLIENTS: dict[str, dict[str, Any]] = {
         "features": [],
     },
 }
-LATEST_RELEASED_CLIENT = "1.4.0"
 
 
 class ContractError(ValueError):

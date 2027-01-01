@@ -89,6 +89,7 @@ fn playing_card(c: &Value) -> Result<PlayingCard, DumpError> {
 			.ok_or_else(|| bad("suit_nominal_original", &c["suit_nominal_original"]))?,
 		hypothetical_ui_key:None,
         hypothetical_origin_valid:false,
+        front_shown:false,
         hypothetical_birth_order:None,
         hypothetical_rng_order:None,
         enhancement: named(c, "key", Enhancement::from_key)?,
@@ -100,10 +101,13 @@ fn playing_card(c: &Value) -> Result<PlayingCard, DumpError> {
 			(true, Some(place)) => Forced::Locked { place },
 		},
 		played_this_ante: raw_flag(ab, "played_this_ante")?,
+		mark_guessed: false,
 		wheel_flipped: raw_flag(ab, "wheel_flipped")?,
 		// The dump does not say whether the hand was moved since its sort, nor
 		// what dealt a card face down.
 		sort_places: [None; 2],
+		public_occ: 0,
+		latent: 0,
 		known_face_card: false,
 		hidden_marks: crate::card::HiddenSlotMarks::default(),
 		times_played: int(c, "times_played")?,

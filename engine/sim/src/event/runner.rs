@@ -455,6 +455,7 @@ fn run_event(g: &mut Game, e: Event) -> Status {
 		Event::MarkPlayed { id } => {
 			if let Some(c) = g.areas.playing_cards_mut().find(|c| c.core.id == id) {
 				c.played_this_ante = true;
+				c.mark_guessed = false;
 			}
 		}
 		Event::RemoveCard { id } => flow::remove_card_by_id(g, id),

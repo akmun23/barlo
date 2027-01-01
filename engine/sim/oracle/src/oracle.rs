@@ -36,6 +36,16 @@ fn lua_dir() -> PathBuf {
 	Path::new(env!("CARGO_MANIFEST_DIR")).join("lua")
 }
 
+/// The historical AnteZero bridge, not the current Barlo client.
+/// Both oracle comparisons use the same explicitly selected reference.
+#[must_use]
+pub fn reference_bridge_src() -> PathBuf {
+	if let Some(p) = env::var_os("ANTEZERO_BRIDGE_SRC") {
+		return PathBuf::from(p);
+	}
+	Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../.third_party/antezero/mod/src")
+}
+
 /// Whether the bare `LuaJIT` state can be created on this machine.
 #[must_use]
 pub fn dll_available() -> bool {

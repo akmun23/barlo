@@ -179,6 +179,14 @@ fn scoring_hand(areas: &Areas, history: &mut History, hands: &mut HandLevels) ->
 pub(crate) fn evaluate_play(g: &mut Game) {
 	g.update_derived();
 	let sc = scoring_hand(&g.areas, &mut g.history, &mut g.hands);
+	// The actual revealed scoring hand and visible Joker row determine
+	// Midas/Vampire resets, including unchanged Gold enhancements. A hidden
+	// Joker or a still-concealed playing card leaves the law conservative.
+	if g.areas.jokers.iter().all(|c| !c.core.face_down)
+		&& g.areas.play.iter().all(|c| !c.core.face_down)
+	{
+		g.areas.copy_history.begin_visible_scoring_resets();
+	}
 
 	// The hand text shows the selection's name unless a selected card was
 	// face down ('????').

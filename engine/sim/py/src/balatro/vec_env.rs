@@ -16,6 +16,7 @@ use std::slice;
 use sim::card::{CardMask, Kind, PlayingCard, SuitTest};
 use sim::data::{BlindKind, Enhancement, Suit};
 use sim::game::{Game, Phase};
+use sim::num;
 use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, unseen_pool};
 use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
 
@@ -25,6 +26,9 @@ use super::start_pool::{PyStartPool, start_point};
 use super::step_info::infos_vec_to_dict;
 use crate::args::{at, at_mut, parse_deck};
 use crate::rows::{borrow, slice};
+
+// Separate public-evidence sidecar; never appended to the frozen actor tensors.
+type HiddenHandPosterior = (bool, bool, Vec<i64>, Vec<Vec<f64>>);
 
 /// The values of the input array `a`, named `name` in errors.
 ///
@@ -255,7 +259,7 @@ impl PyBalatroVecEnv {
 		py.detach(|| self.pool.install(|| {
 			rows.into_par_iter().for_each(|(i, counts, row)| {
 				let g = self.envs[i].game();
-				counts.copy_from_slice(&sim::balatro::actor_zone_counts(g).map(sim::num::id));
+				counts.copy_from_slice(&sim::balatro::actor_zone_counts(g).map(num::id));
 				let known = !g.history.raw_history_unknown;
 				let mut offset = 0;
 				let mut append = |segment: &[f32]| {
@@ -819,9 +823,31 @@ impl PyBalatroVecEnv {
 	}
 
 	/// Scripts of selected slots in requested order (recording must be enabled).
-	#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts Python sequences as owned vectors")]
 	fn recorded_scripts(&self, slots: Vec<usize>) -> PyResult<Vec<String>> {
 		slots.into_iter().map(|i| at(&self.envs, i).map(|env| env.script().to_owned())).collect()
+	}
+
+	/// Public hidden-hand marginal evidence for requested lanes, in requested
+	/// order. Each tuple is (available, conditioned, physical hand slots,
+	/// 53-face probability rows). This calls the same public posterior as
+	/// `Game.hidden_posterior`, not a determinized hidden world or actor input.
+	/// Query only candidate roots that actually need concealed-card facts.
+	#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts Python sequences as owned vectors")]
+	fn public_hidden_hand_posterior_v1(&self, py: Python<'_>, slots: Vec<usize>) -> PyResult<Vec<HiddenHandPosterior>> {
+		for &i in &slots { at(&self.envs, i)?; }
+		Ok(py.detach(|| self.pool.install(|| slots.par_iter().map(|&i| {
+			let p = self.envs[i].game().hidden_posterior();
+			let slots = p.hand.iter().map(|&(i, _)| i64::from(num::id(i))).collect();
+			let rows = p.hand.iter().map(|(_, probabilities)| probabilities.to_vec()).collect();
+			(p.available, p.conditioned, slots, rows)
+		}).collect())))
+	}
+
+	/// Byte offsets in each selected recording, in requested order. Unlike
+	/// cloning every full script at every decision, this is constant time per
+	/// slot. Receipt consumers can independently replay exact public prefixes.
+	fn recorded_script_sizes(&self, slots: Vec<usize>) -> PyResult<Vec<usize>> {
+		slots.into_iter().map(|i| at(&self.envs, i).map(|env| env.script().len())).collect()
 	}
 
 	/// Sets the deck and the stake of the new runs env `i` starts from its
