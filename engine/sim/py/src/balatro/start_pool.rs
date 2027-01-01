@@ -110,6 +110,29 @@ impl PyStartPool {
 		Ok((first..self.pts.len()).map(num::id).collect())
 	}
 
+	/// Redraw one immutable recorded point without replaying its entire prefix.
+	/// The new point has the same physical transcript as `add` with one
+	/// `dbg_redeal` line appended. A refusal adds no point.
+	fn redraw(&mut self, py: Python<'_>, id: i32, seed: &str) -> PyResult<i32> {
+		if !sim::balatro::is_script_seed(seed) {
+			return Err(PyValueError::new_err("invalid redraw seed"));
+		}
+		let point = point_of(self, id)?;
+		if point.script.is_empty() {
+			return Err(PyValueError::new_err("start has no recorded public history"));
+		}
+		let mut next = (**point).clone();
+		py.detach(|| next.game.resample_hidden(seed))
+			.map_err(|e| PyValueError::new_err(e.to_string()))?;
+		next.script.push_str("dbg_redeal ");
+		next.script.push_str(seed);
+		next.script.push('\n');
+		let new_id = num::id(self.pts.len());
+		next.id = Some(new_id);
+		self.pts.push(Arc::new(next));
+		Ok(new_id)
+	}
+
 	/// Diagnostic only: adds a history-incomplete raw dump as a
 	/// start point after applying the injection codes `inject`, and returns
 	/// its id. Explicit opt-in is required. The point has no public replay

@@ -38,6 +38,30 @@ def test_recorded_clone_exact_public_and_common_world():
         assert a.state_json() == b.state_json()
 
 
+@pytest.mark.parametrize("deck", ["b_red", "b_black", "b_checkered", "b_zodiac"])
+def test_recorded_redraw_matches_independent_full_replay(deck):
+    script = (f"seed H28D9 deck {deck} stake 8\nselect\ndiscard 0 1\n"
+              "dbg_reorder_hand\nmove_hand 0 1\n")
+    pool = sim.StartPool()
+    root = pool.add(script, [4])[0]
+    before = pool.state_json(root)
+    for seed in ("DRAW1", "DRAW2", "DRAW3"):
+        sid = pool.redraw(root, seed)
+        expected = pool.add(script + f"dbg_redeal {seed}\n", [5])[0]
+        a, b = pool.clone_game(sid), pool.clone_game(expected)
+        assert pool.script(sid) == pool.script(expected)
+        assert a.state_json() == b.state_json()
+        assert a.hypothetical_rng_order_reasons() == b.hypothetical_rng_order_reasons()
+        assert_public(a, b)
+    assert pool.state_json(root) == before
+    raw = pool.add_state(before, allow_history_loss=True)
+    count = len(pool)
+    for bad_id, bad_seed in ((root, ""), (root, "A B"), (root, "A#B"), (raw, "DRAW1"), (-1, "DRAW1")):
+        with pytest.raises(ValueError):
+            pool.redraw(bad_id, bad_seed)
+        assert len(pool) == count
+
+
 def test_raw_dump_and_corrupted_history_not_clean():
     live = sim.Game("H28D9", "b_red", 8)
     live.step_observed("select")
