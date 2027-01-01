@@ -513,16 +513,42 @@ pub fn load_starts(script: &str, steps: &[usize]) -> Result<Vec<StartPoint>, Scr
 	if steps.is_empty() {
 		return Ok(Vec::new());
 	}
-	let mut lines = script
-		.lines()
-		.map(|raw| raw.split_once('#').map_or(raw, |(code, _)| code).trim())
-		.filter(|line| !line.is_empty());
+	let mut lines = code_lines(script);
 	let header_line = lines.next().ok_or(ScriptError::Empty)?;
 	let header = Header::parse(header_line)?;
 	let mut game = Game::new_run(header.seed, header.back, header.stake);
 	game.set_tracing(false);
-	let mut text = format!("{header_line}\n");
+	load_points(game, format!("{header_line}\n"), lines, steps, 0)
+}
 
+fn code_lines(script: &str) -> impl Iterator<Item = &str> {
+	script.lines()
+		.map(|raw| raw.split_once('#').map_or(raw, |(code, _)| code).trim())
+		.filter(|line| !line.is_empty())
+}
+
+impl StartPoint {
+	/// Replay a suffix from this immutable recorded point using the same
+	/// parser and action semantics as a full recording. Counts are relative
+	/// to this point; errors retain their absolute recording line number.
+	/// Raw, unrecorded points cannot be extended.
+	///
+	/// # Errors
+	/// Refuses invalid suffix commands, insufficient actions or terminal points,
+	/// as [`load_starts`] would for the full recording.
+	pub fn extend(&self, suffix: &str, steps: &[usize]) -> Result<Vec<StartPoint>, ScriptError> {
+		if steps.is_empty() {
+			return Ok(Vec::new());
+		}
+		let first = self.script.lines().count().checked_sub(1).ok_or(ScriptError::Empty)?;
+		load_points(self.game.clone(), self.script.clone(), code_lines(suffix), steps, first)
+	}
+}
+
+fn load_points<'a>(
+	mut game: Game, mut text: String, mut lines: impl Iterator<Item = &'a str>,
+	steps: &[usize], first: usize,
+) -> Result<Vec<StartPoint>, ScriptError> {
 	let mut wanted: Vec<usize> = (0..steps.len()).collect();
 	wanted.sort_unstable_by_key(|&i| steps[i]);
 	let mut wanted = wanted.into_iter().peekable();
@@ -531,7 +557,7 @@ pub fn load_starts(script: &str, steps: &[usize]) -> Result<Vec<StartPoint>, Scr
 	loop {
 		while let Some(i) = wanted.next_if(|&i| steps[i] == line) {
 			if game.is_terminal() {
-				return Err(ScriptError::Over { line });
+				return Err(ScriptError::Over { line: first + line });
 			}
 			let point = StartPoint {
 				game: game.clone(),
@@ -545,15 +571,15 @@ pub fn load_starts(script: &str, steps: &[usize]) -> Result<Vec<StartPoint>, Scr
 		if wanted.peek().is_none() {
 			break;
 		}
-		let code = lines.next().ok_or(ScriptError::TooShort { lines: line })?;
+		let code = lines.next().ok_or(ScriptError::TooShort { lines: first + line })?;
 		line += 1;
 		let step = Step::parse(code).ok_or_else(|| ScriptError::Unparseable {
-			line,
+			line: first + line,
 			text: code.to_string(),
 		})?;
 		step.apply(&mut game)
 			.map_err(|cause| ScriptError::Illegal {
-				line,
+				line: first + line,
 				text: code.to_string(),
 				cause,
 			})?;

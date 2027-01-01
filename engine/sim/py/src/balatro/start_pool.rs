@@ -68,6 +68,22 @@ pub(crate) struct PyStartPool {
 	pts: Vec<Arc<StartPoint>>,
 }
 
+fn action_counts(ks: &[i32]) -> PyResult<Vec<usize>> {
+	ks.iter().map(|&k| usize::try_from(k)).collect::<Result<_, _>>()
+		.map_err(|_| PyValueError::new_err("ks must not hold a negative action count"))
+}
+
+impl PyStartPool {
+	fn append_points(&mut self, points: Vec<StartPoint>) -> Vec<i32> {
+		let first = self.pts.len();
+		self.pts.extend(points.into_iter().zip(first..).map(|(mut point, id)| {
+			point.id = Some(num::id(id));
+			Arc::new(point)
+		}));
+		(first..self.pts.len()).map(num::id).collect()
+	}
+}
+
 #[pymethods]
 impl PyStartPool {
 	#[new]
@@ -93,21 +109,23 @@ impl PyStartPool {
 		reason = "PyO3 extracts a Python list argument as a Vec by value"
 	)]
 	fn add(&mut self, py: Python<'_>, script: &str, ks: Vec<i32>) -> PyResult<Vec<i32>> {
-		let steps: Vec<usize> = ks
-			.iter()
-			.map(|&k| usize::try_from(k))
-			.collect::<Result<_, _>>()
-			.map_err(|_| PyValueError::new_err("ks must not hold a negative action count"))?;
+		let steps = action_counts(&ks)?;
 		let points = py
 			.detach(|| load_starts(script, &steps))
 			.map_err(|e| PyValueError::new_err(e.to_string()))?;
-		let first = self.pts.len();
-		self.pts
-			.extend(points.into_iter().zip(first..).map(|(mut point, id)| {
-				point.id = Some(num::id(id));
-				Arc::new(point)
-			}));
-		Ok((first..self.pts.len()).map(num::id).collect())
+		Ok(self.append_points(points))
+	}
+
+	/// Replays suffix commands from an immutable recorded point, with relative
+	/// action counts. The same script parser applies every command. Any refusal
+	/// leaves the pool and original point unchanged.
+	#[expect(clippy::needless_pass_by_value, reason = "PyO3 extracts Python lists by value")]
+	fn extend_script(&mut self, py: Python<'_>, id: i32, suffix: &str, ks: Vec<i32>) -> PyResult<Vec<i32>> {
+		let steps = action_counts(&ks)?;
+		let point = point_of(self, id)?;
+		let points = py.detach(|| point.extend(suffix, &steps))
+			.map_err(|e| PyValueError::new_err(e.to_string()))?;
+		Ok(self.append_points(points))
 	}
 
 	/// Redraw one immutable recorded point without replaying its entire prefix.

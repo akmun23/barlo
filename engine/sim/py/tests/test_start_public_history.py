@@ -66,6 +66,33 @@ def test_recorded_redraw_matches_independent_full_replay(deck):
         assert len(pool) == count
 
 
+@pytest.mark.parametrize("deck", ["b_red", "b_black", "b_checkered", "b_zodiac"])
+def test_recorded_suffix_matches_full_replay_in_any_request_order(deck):
+    prefix = f"seed H28D9 deck {deck} stake 8\nselect\ndiscard 0 1\n"
+    suffix = "# comment\ndbg_reorder_hand\nmove_hand 0 1\n\nsort_suit\nplay 0\n"
+    pool = sim.StartPool()
+    root = pool.add(prefix, [2])[0]
+    before = pool.state_json(root)
+    for token in ("A", "B"):
+        start = pool.redraw(root, token)
+        world = prefix + f"dbg_redeal {token}\n"
+        counts = [4, 0, 1, 2, 4]
+        got = pool.extend_script(start, suffix, counts)
+        want = pool.add(world + suffix, [3 + k for k in counts])
+        for a, b in zip(got, want, strict=True):
+            assert pool.script(a) == pool.script(b)
+            assert pool.state_json(a) == pool.state_json(b)
+            assert_public(pool.clone_game(a), pool.clone_game(b))
+    assert pool.state_json(root) == before
+    raw = pool.add_state(before, allow_history_loss=True)
+    count = len(pool)
+    for sid, invalid, ks in ((root, "bad action\n", [1]), (root, "", [1]), (root, suffix, [-1]), (raw, suffix, [1])):
+        with pytest.raises(ValueError):
+            pool.extend_script(sid, invalid, ks)
+        assert len(pool) == count
+    assert pool.extend_script(root, suffix, []) == []
+
+
 def test_raw_dump_and_corrupted_history_not_clean():
     live = sim.Game("H28D9", "b_red", 8)
     live.step_observed("select")
