@@ -175,21 +175,6 @@ impl PyStartPool {
 		Ok(id)
 	}
 
-	/// Copy a point with the recorded decision's reorder gate, without altering
-	/// the original or its game. Identity reorders leave no MoveJoker script line.
-	fn with_reorder_lock(&mut self, id: i32, locked: bool) -> PyResult<i32> {
-		let point = point_of(self, id)?;
-		if point.reorder_locked == locked {
-			return Ok(id);
-		}
-		let mut point = (**point).clone();
-		let next = num::id(self.pts.len());
-		point.id = Some(next);
-		point.reorder_locked = locked;
-		self.pts.push(Arc::new(point));
-		Ok(next)
-	}
-
 	/// Publicly determined declared hand names for candidate sets. No
 	/// arbitrary hidden redeal: an unresolved selected face or ambiguous
 	/// public hand modifier leaves the action as generic PLAY.
