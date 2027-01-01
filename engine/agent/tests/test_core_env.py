@@ -345,3 +345,71 @@ def test_public_ordered_play_is_a_nonmutating_exact_macro_score():
     picks[0,0] = 0
     actual = env.step_all(actions, picks, seeds, *arrays)
     assert not actual["illegal"][0] and actual["hand_score"][0] == mean
+
+
+def test_public_voucher_pages_replay_8zkku5g5():
+    """Private regression tape stays outside the distributed repository."""
+    from pathlib import Path
+
+    evidence = (Path(__file__).resolve().parents[4] / "barlo-internal" / "artifacts"
+                / "qualified_labeling" / "results" / "held006-capacity-failure.json")
+    if not evidence.exists():
+        pytest.skip("local held006 regression tape unavailable")
+    tape = json.loads(evidence.read_text())["tape"]
+    assert tape.startswith("seed 8ZKKU5G5 ") and tape.endswith("cash_out\n")
+    pool = az.StartPool()
+    steps = len(tape.splitlines()) - 1
+    before, after = pool.add(tape, [steps - 1, steps])
+    strict = az.BalatroCoreVecEnv(1, threads=1)
+    with pytest.raises(ValueError, match="capacity overflow"):
+        strict.set_start(0, pool, after, False)
+    env = az.BalatroCoreVecEnv(1, threads=1, record=True, voucher_paging=True)
+    env.set_start(0, pool, before, False)
+    live = vec_env_arrays(1)
+    seeds = np.zeros(1, np.uint64)
+    env.reset_all(seeds, *live)
+    active = np.ones(1, np.uint8)
+    picks = np.full((1, max(az.balatro_selection_limits())), -1, np.int32)
+    names = az.balatro_action_names()
+    cash = np.array([names.index("CASH_OUT")], np.int32)
+    flags = np.empty((1, 6), np.uint8)
+    env.step_active_flags(cash, picks, active, *live, flags)
+    assert not flags.any()
+    assert env.recorded_scripts([0]) == [tape]
+    assert env.actor_zone_counts([0])[0][4] == 6
+    assert env.voucher_pages(0) == [[0, 1, 2, 3], [4, 5]]
+    rows = vec_env_arrays(2)
+    views = env.voucher_views(0, *rows)
+    assert all(a[0].tobytes() == b[0].tobytes() for a, b in zip(live, rows))
+    redeem = names.index("REDEEM_0")
+    assert rows[2][:, redeem:redeem+4].tolist() == [[1]*4, [1, 1, 0, 0]]
+    counts = np.empty((2, 9), np.int32)
+    context = np.empty((2, 3 + sum(c for _, _, c in az.balatro_public_context_schema())), np.float32)
+    views.public_contexts_into([0, 1], counts, context)
+    assert counts[:, 4].tolist() == [4, 2]
+    assert np.array_equal(context[0], context[1])
+    items = np.empty((2, 78, 4), np.float32)
+    views.computed(np.ones(2, np.uint8), np.empty((2, 34), np.float32), items,
+                   np.empty((2, 64), np.int32), np.empty((2, 64, 2), np.float32))
+    assert np.isfinite(items).all() and not items[1, 64:66].any()
+    # In this shop the sixth offer changes the preview, unlike the second.
+    assert items[1, 63, 3] == 1 and not np.array_equal(items[1, 63], items[0, 63])
+    with pytest.raises(ValueError, match="read-only"):
+        views.reset_all(np.zeros(2, np.uint64), *rows)
+    assert env.recorded_scripts([0]) == [tape]
+    info = env.step_active(np.array([redeem+1], np.int32), picks, active, *live,
+                           voucher_indices=np.array([5], np.int32))
+    assert not any(info[k][0] for k in ("illegal", "capacity_overflow", "truncated"))
+    assert env.voucher_pages(0) == [[0, 1, 2, 3], [4]]
+    remaining = vec_env_arrays(2)
+    env.voucher_views(0, *remaining)
+    recorded = tape + "redeem 5\n"
+    assert env.recorded_scripts([0]) == [recorded]
+    point, = pool.add(recorded, [steps + 1])
+    env.set_start(0, pool, point, False)
+    restored = vec_env_arrays(1)
+    env.reset_all(seeds, *restored)
+    assert all(a.tobytes() == b.tobytes() for a, b in zip(live, restored))
+    replay_pages = vec_env_arrays(2)
+    env.voucher_views(0, *replay_pages)
+    assert all(a.tobytes() == b.tobytes() for a, b in zip(remaining, replay_pages))

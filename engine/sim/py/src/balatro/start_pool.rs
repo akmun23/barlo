@@ -302,14 +302,14 @@ fn point_of(pool: &PyStartPool, id: i32) -> PyResult<&Arc<StartPoint>> {
 ///
 /// Returns a `ValueError` for any other id the pool does not hold.
 pub(super) fn start_point(
-	pool: Option<&PyStartPool>, id: i32,
+	env: &sim::balatro::BalEnv, pool: Option<&PyStartPool>, id: i32,
 ) -> PyResult<Option<Arc<StartPoint>>> {
 	let Some(pool) = pool.filter(|_| id != -1) else {
 		return Ok(None);
 	};
 	let point = point_of(pool, id)?;
-	if sim::balatro::actor_capacity_overflow(&point.game) {
-		return Err(PyValueError::new_err("actor capacity overflow at start: unsupported public Joker/hand row"));
+	if env.capacity_overflow(&point.game) {
+		return Err(PyValueError::new_err("actor capacity overflow at start: unsupported public actor zone"));
 	}
 	Ok(Some(Arc::clone(point)))
 }

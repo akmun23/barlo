@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use super::action_ids::{
-	ACT_PLAY, ACT_REORDER_HAND, ACT_REORDER_JOKERS,
+	ACT_REDEEM, ACT_REORDER_HAND, ACT_REORDER_JOKERS,
 	MAX_HAND_PICKS, MAX_HAND_REORDER_PICKS, MAX_REORDER_PICKS, N_ACTIONS, SEL_VERB_DISCARD, SEL_VERB_PICK, SEL_VERB_USE_CONS,
 	decode_non_select_action, hand_verb_target, sel_verb_index, simple_action, verb_card,
 };
@@ -11,7 +11,7 @@ use super::bal_config::{BalConfig, ConfigError};
 use super::bal_step_info::BalStepInfo;
 use super::hand_eval::{CoreCtx, MAX_HAND, Picks, core_ctx};
 use super::legal::{Legal, SelSpec};
-use super::obs::{DeckRows, write_hand_ctx, write_obs, write_obs_selection};
+use super::obs::{DeckRows, MAX_VOUCH, write_hand_ctx, write_obs, write_obs_selection};
 use super::order_mask::order_may_matter;
 use super::rewards::{Rewards, Tally, lose_partial, pay_chips, win_reward};
 use super::script::{Header, Recorder, StartPoint, Step, skip_refused};
@@ -35,8 +35,9 @@ fn seed_from_index(i: u64) -> String {
 }
 
 /// One environment: a game, and the rewards and the episode around it.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct BalEnv {
+	voucher_offset: usize,
 	cfg: BalConfig,
 	g: Game,
 	steps: i32,
@@ -58,7 +59,7 @@ pub struct BalEnv {
 }
 
 /// Where resets start, see [`BalEnv::set_start`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Start {
 	point: Arc<StartPoint>,
 	reseed: bool,
@@ -77,19 +78,66 @@ enum Move<'a> {
 	/// The action or its cards are not allowed.
 	Illegal,
 	/// An action that takes no cards.
-	Plain(usize),
+	Plain(Option<Action>),
 	/// [`ACT_REORDER_JOKERS`] with the jokers to move to the front.
 	ReorderJokers(&'a [usize]),
 	/// Full hand permutation, including held and locked cards.
 	ReorderHand(&'a [usize]),
 	/// A selection verb with its cards.
-	Select {
-		action: usize,
-		selection: Selection<'a>,
-	},
+	Select(Selection<'a>),
 }
 
 impl BalEnv {
+	/// Whether this environment can represent every public row of a start or live game.
+	pub fn capacity_overflow(&self, g: &Game) -> bool {
+		super::legal::capacity_overflow(g, self.cfg.voucher_paging)
+	}
+
+	/// Original public indices for this view. Closed shops never expose pending offers.
+	pub fn voucher_indices(&self) -> std::ops::Range<usize> {
+		let end = if self.g.shop.open { self.g.areas.shop_vouchers.len() } else { 0 };
+		self.voucher_offset..end.min(self.voucher_offset + MAX_VOUCH)
+	}
+
+	/// One empty page for a closed or empty shop. None for unsupported occupancy.
+	pub fn voucher_pages(&self) -> Option<Vec<Vec<usize>>> {
+		if !self.cfg.voucher_paging || self.capacity_overflow(&self.g) {
+			return None;
+		}
+		let n = if self.g.shop.open { self.g.areas.shop_vouchers.len() } else { 0 };
+		Some((0..n.max(1)).step_by(MAX_VOUCH)
+			.map(|i| (i..n.min(i + MAX_VOUCH)).collect()).collect())
+	}
+
+	/// Detached actor snapshots retain the entire game for preview calculations.
+	pub fn voucher_views(&self) -> Option<Vec<Self>> {
+		Some(self.voucher_pages()?.into_iter().map(|page| {
+			let mut view = self.clone();
+			view.voucher_offset = page.first().copied().unwrap_or(0);
+			view.legal = view.legality().mask();
+			view
+		}).collect())
+	}
+
+	/// -1 preserves ordinary action decoding. A mapped redemption must match
+	/// the page slot and pass the live game's check, independent of page zero.
+	pub fn step_mapped(&mut self, action: i32, cards: &[i32], index: i32) -> BalStepInfo {
+		if index == -1 {
+			return self.step_select(action, cards);
+		}
+		if let Ok(i) = u8::try_from(index)
+			&& self.cfg.voucher_paging && cards.is_empty()
+			&& usize::try_from(action) == Ok(ACT_REDEEM + usize::from(i) % MAX_VOUCH)
+			&& self.g.shop.open && self.g.flow.state == State::Shop
+			&& !self.capacity_overflow(&self.g) && !self.g.hypothetical_sort_error()
+			&& !self.legality().is_env_terminal()
+			&& self.g.check(Action::RedeemVoucher(i)).is_ok()
+		{
+			return self.finish_step(Move::Plain(Some(Action::RedeemVoucher(i))));
+		}
+		self.finish_step(Move::Illegal)
+	}
+
 	/// The actual observation and ordering flags, for clean actor provenance.
 	#[must_use]
 	pub fn actor_public_config(&self) -> (bool, bool) {
@@ -110,6 +158,7 @@ impl BalEnv {
 		g.setup.endless = cfg.endless();
 		let recorder = Recorder::new(cfg.record);
 		let mut env = BalEnv {
+			voucher_offset: 0,
 			cfg,
 			g,
 			steps: 0,
@@ -194,6 +243,7 @@ impl BalEnv {
 
 	fn legality(&self) -> Legal<'_> {
 		Legal {
+			vouchers: self.voucher_indices(),
 			g: &self.g,
 			core: self.core_cache.as_ref(),
 			cfg: &self.cfg,
@@ -348,10 +398,12 @@ impl BalEnv {
 		&mut self, obs_out: &mut [f32], sel_out: &mut [f32], mask_out: &mut [u8],
 		specs_out: &mut [i32], hctx_out: &mut [i32],
 	) {
+		let vouchers = self.voucher_indices();
 		write_obs(
 			&mut self.g,
 			self.cfg.hide_face_down,
 			self.rewards.best_score(&self.cfg),
+			vouchers,
 			&mut self.deck_rows,
 			obs_out,
 		);
@@ -385,10 +437,17 @@ impl BalEnv {
 
 	fn auto_advance(&mut self, info: &mut BalStepInfo) {
 		for _ in 0..64 {
-			if self.legality().is_env_terminal() || super::actor_capacity_overflow(&self.g) || self.g.hypothetical_sort_error() {
+			if self.legality().is_env_terminal() || self.capacity_overflow(&self.g) || self.g.hypothetical_sort_error() {
 				return;
 			}
 			if self.g.run_won() && self.g.flow.state == State::RoundEval && !self.endless {
+				return;
+			}
+			// END_SHOP is not forced if a later page has an affordable offer.
+			if self.cfg.voucher_paging && self.g.flow.state == State::Shop
+				&& (MAX_VOUCH..self.g.areas.shop_vouchers.len())
+					.any(|i| self.g.check(Action::RedeemVoucher(num::byte(i))).is_ok())
+			{
 				return;
 			}
 			let m = self.legality().live_mask();
@@ -448,11 +507,16 @@ impl BalEnv {
 		else {
 			return self.finish_step(Move::Illegal);
 		};
-		let Some(v) = sel_verb_index(a) else {
-			return self.finish_step(if cards.is_empty() { Move::Plain(a) } else { Move::Illegal });
-		};
-		let Some(spec) = self.legality().select_spec(v, &self.legal) else {
-			return self.finish_step(if cards.is_empty() { Move::Plain(a) } else { Move::Illegal });
+		let Some((v, spec)) = sel_verb_index(a)
+			.and_then(|v| self.legality().select_spec(v, &self.legal).map(|spec| (v, spec)))
+		else {
+			// A local slot alone is ambiguous when there are multiple pages.
+			if !cards.is_empty() || ((ACT_REDEEM..ACT_REDEEM + MAX_VOUCH).contains(&a)
+				&& self.g.areas.shop_vouchers.len() > MAX_VOUCH)
+			{
+				return self.finish_step(Move::Illegal);
+			}
+			return self.finish_step(Move::Plain(decode_non_select_action(a)));
 		};
 		let mut order = [0usize; MAX_HAND];
 		let mut len = 0;
@@ -498,10 +562,7 @@ impl BalEnv {
 		} else if a == ACT_REORDER_HAND {
 			Move::ReorderHand(order)
 		} else {
-			Move::Select {
-				action: a,
-				selection: Selection { verb: v, order },
-			}
+			Move::Select(Selection { verb: v, order })
 		};
 		self.finish_step(mv)
 	}
@@ -622,7 +683,7 @@ impl BalEnv {
 		info.reward -= self.cfg.step_cost;
 		match mv {
 			Move::Illegal => info.illegal = true,
-			Move::Plain(a) => self.step_valid_action(a, None, &mut info),
+			Move::Plain(act) => self.step_valid_action(act, None, &mut info),
 			Move::ReorderJokers(order) => {
 				self.jokers_reordered = true;
 				info.reorder_unneeded = !order_may_matter(&self.g);
@@ -641,8 +702,8 @@ impl BalEnv {
 				// Explicit gate distinguishes this action from sort/drag evidence and PLAY moves.
 				self.recorder.push(Step::ReorderHandGate);
 			}
-			Move::Select { action, selection } => {
-				self.step_valid_action(action, Some(selection), &mut info);
+			Move::Select(selection) => {
+				self.step_valid_action(None, Some(selection), &mut info);
 			}
 		}
 		self.show_forced_cards();
@@ -660,7 +721,7 @@ impl BalEnv {
 	}
 
 	fn step_valid_action(
-		&mut self, a: usize, selection: Option<Selection<'_>>, info: &mut BalStepInfo,
+		&mut self, plain: Option<Action>, selection: Option<Selection<'_>>, info: &mut BalStepInfo,
 	) {
 		let prev_state = self.g.flow.state;
 		let prev_chips = self.g.round.chips;
@@ -698,7 +759,7 @@ impl BalEnv {
 				})
 			}
 		} else {
-			decode_non_select_action(a)
+			plain
 		};
 
 		if sim_act.is_some_and(|act| self.exec_action(act)) {
@@ -718,7 +779,7 @@ impl BalEnv {
 			self.rewards
 				.blind_beaten(&self.cfg, &self.g.run, self.endless, info);
 		}
-		if a == ACT_PLAY || is_hand_play {
+		if is_hand_play {
 			pay_chips(&self.cfg, &self.g.round, &self.g.blind, prev_chips, info);
 		}
 		self.auto_advance(info);
@@ -739,7 +800,7 @@ impl BalEnv {
 		}
 
 		let terminal = self.legality().is_env_terminal();
-		let overflow = super::actor_capacity_overflow(&self.g);
+		let overflow = self.capacity_overflow(&self.g);
 		let unsupported = self.g.hypothetical_sort_error();
 		info.actor_hand_count = num::id(self.g.areas.hand.cards.len());
 		info.actor_joker_count = num::id(self.g.areas.jokers.len());
@@ -801,6 +862,7 @@ impl BalEnv {
 
 #[cfg(test)]
 mod public_evidence_gate_tests {
+    use super::super::ACT_PLAY;
     use super::*;
 
     #[test]

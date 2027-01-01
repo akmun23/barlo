@@ -19,7 +19,7 @@ pub(super) struct Tally {
 }
 
 /// What the rewards of an episode count across its steps.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Rewards {
 	/// The chips of the round that won the run, once it goes on in Endless
 	/// Mode.

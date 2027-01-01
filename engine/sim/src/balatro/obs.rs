@@ -285,7 +285,7 @@ impl DeckContext {
 
 /// Space for [`write_deck`] to sort the deck in: every card's row, and the
 /// cards' sort keys with the positions of their rows.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(super) struct DeckRows {
 	rows: Vec<[f32; CARD_F]>,
 	order: Vec<(u32, usize)>,
@@ -754,7 +754,7 @@ fn write_round_ctx(g: &Game, p: &mut [f32]) {
 /// `best_score` is the episode's best hand score, written as the last float
 /// with `reward_best_score` and left at 0 without.
 pub(super) fn write_obs(
-	g: &mut Game, hide_face_down: bool, best_score: Option<f64>, deck_rows: &mut DeckRows,
+	g: &mut Game, hide_face_down: bool, best_score: Option<f64>, vouchers: std::ops::Range<usize>, deck_rows: &mut DeckRows,
 	out: &mut [f32],
 ) {
 	g.update_derived();
@@ -784,6 +784,7 @@ pub(super) fn write_obs(
 	write_active_areas(
 		&g.areas,
 		&g.shop,
+		vouchers,
 		g.pack,
 		&ox,
 		&ox_open,
@@ -798,7 +799,7 @@ pub(super) fn write_obs(
 }
 
 fn write_active_areas(
-	areas: &Areas, shop: &Shop, pack: PackState, ox: &ObsCtx, ox_open: &ObsCtx,
+	areas: &Areas, shop: &Shop, vouchers: std::ops::Range<usize>, pack: PackState, ox: &ObsCtx, ox_open: &ObsCtx,
 	counts: &mut [usize; 10], out: &mut Unwritten<'_>,
 ) {
 	counts[0] = areas.hand.cards.len().min(MAX_HAND);
@@ -829,12 +830,8 @@ fn write_active_areas(
 		}
 	}
 
-	counts[4] = if shop.open {
-		areas.shop_vouchers.len().min(MAX_VOUCH)
-	} else {
-		0
-	};
-	let vouchers = areas.shop_vouchers.iter().take(counts[4]);
+	counts[4] = vouchers.len();
+	let vouchers = areas.shop_vouchers[vouchers].iter();
 	for (c, f) in vouchers.zip(out.rows(MAX_VOUCH)) {
 		non_playing_card_features(c, f, ox_open);
 	}
@@ -1001,6 +998,7 @@ pub(crate) fn observation_bits(g: &Game) -> Vec<u32> {
 		&mut g.clone(),
 		true,
 		None,
+		0..if g.shop.open { g.areas.shop_vouchers.len().min(MAX_VOUCH) } else { 0 },
 		&mut DeckRows::default(),
 		&mut out,
 	);

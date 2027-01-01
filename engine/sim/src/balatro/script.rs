@@ -382,7 +382,7 @@ impl<'a> Step<'a> {
 
 /// The script of an episode, written as it is played when recording is on
 /// ([`BalConfig::record`](super::BalConfig::record)), and empty otherwise.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Recorder {
 	on: bool,
 	text: String,

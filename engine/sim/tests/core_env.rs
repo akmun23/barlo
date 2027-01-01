@@ -870,6 +870,7 @@ fn exact_actor_capacity_covers_every_public_zone() {
     use sim::game::{OpenPack, Tag};
     use sim::{AnyCard, Card, PackKind, State};
     let normal = first_round("CAPACITY");
+    let paged = BalEnv::try_new(BalConfig { voucher_paging: true, ..BalConfig::default() }).unwrap();
     assert!(!actor_capacity_overflow(&normal));
     let card = Card::new(1000, Kind::Joker(Joker::Joker));
     let any = AnyCard::from(card);
@@ -888,6 +889,89 @@ fn exact_actor_capacity_covers_every_public_zone() {
             _ => unreachable!(),
         }
         assert_eq!(actor_zone_counts(&game)[i], limit + 1);
+        assert_eq!(paged.capacity_overflow(&game), i != 4);
         assert!(actor_capacity_overflow(&game), "{}", ACTOR_ZONE_LIMITS[i].0);
     }
+}
+
+fn voucher_shop(n: usize) -> Game {
+	let mut g = first_round("PAGES");
+	g.round.chips = g.blind.chips;
+	g.step(Action::Play([0usize].into_iter().collect())).unwrap();
+	g.step(Action::CashOut).unwrap();
+	g.run.dollars = 50.0;
+	let mut offer = g.areas.shop_vouchers[0];
+	offer.kind = Kind::Voucher(Voucher::Grabber);
+	g.areas.shop_vouchers = (0..n).map(|i| {
+		let mut c = offer;
+		c.core.id = 1000 + u32::try_from(i).unwrap();
+		c.core.cost = f64::from(num::id(i + 1));
+		c
+	}).collect();
+	g
+}
+
+#[test]
+fn voucher_pages_cover_every_public_index_and_preserve_single_page() {
+	use sim::balatro::ACT_REDEEM;
+	let cfg = BalConfig { voucher_paging: true, record: true, ..BalConfig::default() };
+	for n in [0, 1, 2, 3, 4, 5, 6, 8, 9, 16, 17, 33, 256] {
+		let g = voucher_shop(n);
+		let mut live = env_at(g.clone(), cfg.clone());
+		let indices = live.voucher_pages().unwrap();
+		assert_eq!(indices.len(), n.div_ceil(4).max(1));
+		assert!(indices.iter().flatten().copied().eq(0..n));
+		let mut views = live.voucher_views().unwrap();
+		assert!(see(&mut views[0]) == see(&mut live));
+		if n <= 4 {
+			let mut strict = env_at(g.clone(), BalConfig { record: true, ..BalConfig::default() });
+			assert!(see(&mut strict) == see(&mut live));
+			if n > 0 {
+				let a = num::id(ACT_REDEEM + n - 1);
+				assert!(!strict.step_select(a, &[]).illegal);
+				assert!(!live.step_mapped(a, &[], num::id(n - 1)).illegal);
+				assert_eq!(strict.script(), live.script());
+				assert!(see(&mut strict) == see(&mut live));
+			}
+		}
+		for (page, view) in indices.iter().zip(&mut views) {
+			let mut reference = g.clone();
+			reference.areas.shop_vouchers = page.iter().map(|&i| g.areas.shop_vouchers[i]).collect();
+			assert!(see(view) == shown(&reference, cfg.hide_face_down));
+			assert_eq!(view.game().areas.shop_vouchers.len(), n);
+		}
+	}
+	let mut closed = first_round("CLOSED");
+	closed.areas.shop_vouchers = voucher_shop(17).areas.shop_vouchers;
+	let env = env_at(closed, cfg.clone());
+	assert_eq!(env.voucher_pages().unwrap(), vec![Vec::<usize>::new()]);
+	assert!(env_at(voucher_shop(257), cfg).voucher_pages().is_none());
+}
+
+#[test]
+fn voucher_redemption_checks_the_actual_offer_and_reindexes_duplicates() {
+	use sim::balatro::ACT_REDEEM;
+	let mut g = voucher_shop(17);
+	g.run.dollars = 0.0;
+	g.areas.shop_vouchers[16].core.cost = 0.0;
+	g.areas.shop_vouchers[5].core.cost = 0.0;
+	let cfg = BalConfig { voucher_paging: true, record: true, ..BalConfig::default() };
+	let mut live = env_at(g, cfg);
+	let a = num::id(ACT_REDEEM);
+	let mut pages = live.voucher_views().unwrap();
+	assert_eq!(see(&mut pages[0]).mask[ACT_REDEEM], 0);
+	assert_eq!(see(&mut pages[4]).mask[ACT_REDEEM], 1);
+	for (action, index, picks) in [(a, 4, &[][..]), (a, 5, &[]), (a+1, 17, &[]), (a, 256, &[]), (a, 16, &[1])] {
+		assert!(live.step_mapped(action, picks, index).illegal);
+		assert_eq!(live.script(), "");
+		assert_eq!(live.game().areas.shop_vouchers.len(), 17);
+	}
+	assert!(live.step_select(a + 1, &[]).illegal);
+	let info = live.step_mapped(a + 1, &[], 5);
+	assert!(!info.illegal && !info.truncated && !info.capacity_overflow);
+	assert_eq!(live.script(), "redeem 5\n");
+	assert_eq!(live.voucher_pages().unwrap()[3], [12, 13, 14, 15]);
+	assert_eq!(live.game().areas.shop_vouchers[5].core.cost, 7.0);
+	assert!(!live.step_mapped(a + 3, &[], 15).illegal);
+	assert!(live.script().starts_with("redeem 5\nredeem 15\n"));
 }

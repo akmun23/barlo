@@ -68,7 +68,8 @@ pub(crate) struct PyBalatroVecEnv {
 	envs: Vec<BalEnv>,
 	/// Each env's recent build previews (see `sim::obs::build_preview`).
 	previews: Vec<Vec<BuildPreview>>,
-	pool: rayon::ThreadPool,
+	pool: std::sync::Arc<rayon::ThreadPool>,
+	snapshot: bool,
 }
 
 /// Columns of [`PyBalatroVecEnv::computed`]: whole-game values, rows and columns of the per-card values
@@ -150,9 +151,10 @@ fn facts(g: &Game, out: &mut [f32]) {
 /// In a round: what the plays score (face-down cards are redealt, chance is sampled). Outside: how the build
 /// measures up to the coming blinds, and what each item on offer or owned joker changes about that.
 fn compute(
-	g: &Game, cache: &mut Vec<BuildPreview>, glob: &mut [f32], items: &mut [f32], plays: &mut [i32],
+	env: &BalEnv, cache: &mut Vec<BuildPreview>, glob: &mut [f32], items: &mut [f32], plays: &mut [i32],
 	values: &mut [f32],
 ) {
+	let g = env.game();
 	glob.fill(0.0);
 	items.fill(0.0);
 	plays.fill(-1);
@@ -206,20 +208,67 @@ fn compute(
 		(24, 20, ItemZone::Joker, g.areas.jokers.len()),
 		(44, 10, ItemZone::Consumable, g.areas.consumables.len()),
 		(54, 8, ItemZone::ShopCard, g.areas.shop_jokers.len()),
-		(62, 4, ItemZone::ShopVoucher, g.areas.shop_vouchers.len()),
+		(62, 4, ItemZone::ShopVoucher, env.voucher_indices().len()),
 		(70, 8, ItemZone::Pack, g.areas.pack_cards.len()),
 	];
 	for (at, room, zone, n) in zones {
+		let offset = if matches!(zone, ItemZone::ShopVoucher) { env.voucher_indices().start } else { 0 };
 		for i in 0..n.min(room) {
-			if let Some(p) = preview.item_feats(&g, zone, i) {
+			let index = offset + i;
+			if let Some(p) = preview.item_feats(&g, zone, index) {
 				items[COMP_COLS * (at + i)..COMP_COLS * (at + i + 1)].copy_from_slice(&p.to_columns());
 			}
 		}
 	}
 }
 
+impl PyBalatroVecEnv {
+	fn require_live(&self) -> PyResult<()> {
+		if self.snapshot {
+			return Err(PyValueError::new_err("voucher views are read-only"));
+		}
+		Ok(())
+	}
+
+	fn zone_counts(&self, lane: usize) -> [usize; sim::balatro::ACTOR_ZONE_LIMITS.len()] {
+		let env = &self.envs[lane];
+		let mut counts = sim::balatro::actor_zone_counts(env.game());
+		if self.snapshot {
+			counts[4] = env.voucher_indices().len();
+		}
+		counts
+	}
+}
+
 #[pymethods]
 impl PyBalatroVecEnv {
+	/// Original public indices by page, in shop order. Requires voucher_paging=True.
+	fn voucher_pages(&self, lane: usize) -> PyResult<Vec<Vec<usize>>> {
+		self.require_live()?;
+		at(&self.envs, lane)?.voucher_pages().ok_or_else(||
+			PyValueError::new_err("voucher paging disabled or unsupported actor capacity"))
+	}
+
+	/// Fill the usual five arrays with one row per page and return a read-only
+	/// vector for computed(), public_contexts_into(), etc. Page numbers are lanes.
+	#[allow(clippy::too_many_arguments)]
+	fn voucher_views(
+		&self, py: Python<'_>, lane: usize,
+		obs: &Bound<'_, PyArrayDyn<f32>>, sel: &Bound<'_, PyArrayDyn<f32>>,
+		masks: &Bound<'_, PyArrayDyn<u8>>, specs: &Bound<'_, PyArrayDyn<i32>>,
+		hctx: &Bound<'_, PyArrayDyn<i32>>,
+	) -> PyResult<Self> {
+		self.require_live()?;
+		let mut envs = at(&self.envs, lane)?.voucher_views().ok_or_else(||
+			PyValueError::new_err("voucher paging disabled or unsupported actor capacity"))?;
+		let n = envs.len();
+		let mut out = Outputs::borrow(py, &[n], obs, sel, masks, specs, hctx)?;
+		let rows = out.buffers()?.rows();
+		self.pool.install(|| rows.zip(&mut envs).for_each(|(row, env)| row.write(env)));
+		Ok(Self { envs, previews: vec![Vec::new(); n], pool: self.pool.clone(), snapshot: true })
+	}
+
+
 	/// Only a legal singleton is trivially order-equivalent. Score equality,
 	/// especially under one secret RNG state, does not prove terminal-state
 	/// equivalence of a multi-card play. Preserve its exact ordered macro.
@@ -259,7 +308,7 @@ impl PyBalatroVecEnv {
 		py.detach(|| self.pool.install(|| {
 			rows.into_par_iter().for_each(|(i, counts, row)| {
 				let g = self.envs[i].game();
-				counts.copy_from_slice(&sim::balatro::actor_zone_counts(g).map(num::id));
+				counts.copy_from_slice(&self.zone_counts(i).map(num::id));
 				let known = !g.history.raw_history_unknown;
 				let mut offset = 0;
 				let mut append = |segment: &[f32]| {
@@ -360,7 +409,7 @@ impl PyBalatroVecEnv {
 		if lanes.iter().any(|&i| i >= self.envs.len()) {
 			return Err(PyValueError::new_err("invalid actor-zone-count lane"));
 		}
-		Ok(lanes.into_iter().map(|i| sim::balatro::actor_zone_counts(self.envs[i].game()).to_vec()).collect())
+		Ok(lanes.into_iter().map(|i| self.zone_counts(i).to_vec()).collect())
 	}
 
 	/// The public Orbital targets and active/triggered held-tag counts for
@@ -488,7 +537,7 @@ impl PyBalatroVecEnv {
 				.with_max_len(8)
 				.for_each(|((((((env, cache), &on), a), b), c), d)| {
 					if on != 0 {
-						compute(env.game(), cache, a, b, c, d);
+						compute(env, cache, a, b, c, d);
 					}
 				});
 		}));
@@ -496,9 +545,9 @@ impl PyBalatroVecEnv {
 	}
 
 	#[new]
-	#[pyo3(signature = (num_envs, threads = 16, **options))]
+	#[pyo3(signature = (num_envs, threads = 16, *, voucher_paging = false, **options))]
 	fn new(
-		num_envs: usize, threads: usize, options: Option<&Bound<'_, PyDict>>,
+		num_envs: usize, threads: usize, voucher_paging: bool, options: Option<&Bound<'_, PyDict>>,
 	) -> PyResult<PyBalatroVecEnv> {
 		if num_envs == 0 {
 			return Err(PyValueError::new_err("num_envs must be > 0"));
@@ -506,7 +555,8 @@ impl PyBalatroVecEnv {
 		if threads == 0 {
 			return Err(PyValueError::new_err("threads must be > 0"));
 		}
-		let cfg = config(options)?;
+		let mut cfg = config(options)?;
+		cfg.voucher_paging = voucher_paging;
 		let pool = rayon::ThreadPoolBuilder::new()
 			.num_threads(threads)
 			.build()
@@ -520,7 +570,8 @@ impl PyBalatroVecEnv {
 		Ok(PyBalatroVecEnv {
 			envs: envs.map_err(config_error)?,
 			previews: vec![Vec::new(); num_envs],
-			pool,
+			pool: pool.into(),
+			snapshot: false,
 		})
 	}
 
@@ -539,6 +590,7 @@ impl PyBalatroVecEnv {
 		masks: &Bound<'py, PyArrayDyn<u8>>, specs: &Bound<'py, PyArrayDyn<i32>>,
 		hctx: &Bound<'py, PyArrayDyn<i32>>,
 	) -> PyResult<()> {
+		self.require_live()?;
 		let n = self.envs.len();
 		let seeds = input(&seeds, "seeds", &[n])?;
 		let mut out = Outputs::borrow(py, &[n], obs, sel, masks, specs, hctx)?;
@@ -582,14 +634,18 @@ impl PyBalatroVecEnv {
 		clippy::needless_pass_by_value,
 		reason = "one Python call passes actions, picks, reset seeds and the five output arrays, and pyo3 extracts the three inputs as owned read guards"
 	)]
+	#[pyo3(signature = (actions, picks, reset_seeds, obs, sel, masks, specs, hctx, voucher_indices=None))]
 	fn step_all<'py>(
 		&mut self, py: Python<'py>, actions: PyReadonlyArray1<'py, i32>,
 		picks: PyReadonlyArray2<'py, i32>, reset_seeds: PyReadonlyArray1<'py, u64>,
 		obs: &Bound<'py, PyArrayDyn<f32>>, sel: &Bound<'py, PyArrayDyn<f32>>,
 		masks: &Bound<'py, PyArrayDyn<u8>>, specs: &Bound<'py, PyArrayDyn<i32>>,
 		hctx: &Bound<'py, PyArrayDyn<i32>>,
+		voucher_indices: Option<PyReadonlyArray1<'py, i32>>,
 	) -> PyResult<Bound<'py, PyDict>> {
+		self.require_live()?;
 		let n = self.envs.len();
+		let indices = voucher_indices.as_ref().map(|v| input(v, "voucher_indices", &[n])).transpose()?;
 		let actions = input(&actions, "actions", &[n])?;
 		let picks = input(&picks, "picks", &[n, MAX_PICKS])?;
 		let reset_seeds = input(&reset_seeds, "reset_seeds", &[n])?;
@@ -604,10 +660,10 @@ impl PyBalatroVecEnv {
 					.zip(picks.par_chunks(MAX_PICKS))
 					.zip(reset_seeds)
 					.zip(rows)
-					.map(|(((((env, cache), &action), picks), &seed), row)| {
+					.enumerate().map(|(i, (((((env, cache), &action), picks), &seed), row))| {
 						let k = picks.iter().take_while(|&&c| c >= 0).count();
 						let k = if picks[k..].iter().all(|&c| c == -1) { k } else { picks.len() };
-						let info = env.step_select(action, &picks[..k]);
+						let info = env.step_mapped(action, &picks[..k], indices.map_or(-1, |v| v[i]));
 						if info.terminated || info.truncated {
 							cache.clear();
 							env.reset_index(seed)?;
@@ -633,6 +689,7 @@ impl PyBalatroVecEnv {
 		sel: &Bound<'py, PyArrayDyn<f32>>, masks: &Bound<'py, PyArrayDyn<u8>>,
 		specs: &Bound<'py, PyArrayDyn<i32>>, hctx: &Bound<'py, PyArrayDyn<i32>>,
 	) -> PyResult<()> {
+		self.require_live()?;
 		let n = self.envs.len();
 		let seeds = input(&seeds, "seeds", &[n])?;
 		let active = input(&active, "active", &[n])?;
@@ -670,14 +727,18 @@ impl PyBalatroVecEnv {
 		clippy::needless_pass_by_value,
 		reason = "one Python call passes actions/picks/active inputs and five output arrays"
 	)]
+	#[pyo3(signature = (actions, picks, active, obs, sel, masks, specs, hctx, voucher_indices=None))]
 	fn step_active<'py>(
 		&mut self, py: Python<'py>, actions: PyReadonlyArray1<'py, i32>,
 		picks: PyReadonlyArray2<'py, i32>, active: PyReadonlyArray1<'py, u8>,
 		obs: &Bound<'py, PyArrayDyn<f32>>, sel: &Bound<'py, PyArrayDyn<f32>>,
 		masks: &Bound<'py, PyArrayDyn<u8>>, specs: &Bound<'py, PyArrayDyn<i32>>,
 		hctx: &Bound<'py, PyArrayDyn<i32>>,
+		voucher_indices: Option<PyReadonlyArray1<'py, i32>>,
 	) -> PyResult<Bound<'py, PyDict>> {
+		self.require_live()?;
 		let n = self.envs.len();
+		let indices = voucher_indices.as_ref().map(|v| input(v, "voucher_indices", &[n])).transpose()?;
 		let actions = input(&actions, "actions", &[n])?;
 		let picks = input(&picks, "picks", &[n, MAX_PICKS])?;
 		let active = input(&active, "active", &[n])?;
@@ -691,13 +752,13 @@ impl PyBalatroVecEnv {
 					.zip(picks.par_chunks(MAX_PICKS))
 					.zip(active)
 					.zip(rows)
-					.map(|((((env, &action), picks), &on), row)| {
+					.enumerate().map(|(i, ((((env, &action), picks), &on), row))| {
 						if on == 0 {
 							return BalStepInfo::default();
 						}
 						let k = picks.iter().take_while(|&&c| c >= 0).count();
 						let k = if picks[k..].iter().all(|&c| c == -1) { k } else { picks.len() };
-						let info = env.step_select(action, &picks[..k]);
+						let info = env.step_mapped(action, &picks[..k], indices.map_or(-1, |v| v[i]));
 						if !info.terminated && !info.truncated {
 							row.write(env);
 						}
@@ -711,14 +772,18 @@ impl PyBalatroVecEnv {
 
 	/// Active rollout step, writing [illegal, terminated, truncated, won, capacity_overflow, unsupported_public_evidence] into a caller-owned uint8 array (n,6).
 	#[expect(clippy::too_many_arguments, clippy::needless_pass_by_value, reason = "one call passes actions, picks, active and preallocated output buffers")]
+	#[pyo3(signature = (actions, picks, active, obs, sel, masks, specs, hctx, flags, voucher_indices=None))]
 	fn step_active_flags<'py>(
 		&mut self, py: Python<'py>, actions: PyReadonlyArray1<'py, i32>,
 		picks: PyReadonlyArray2<'py, i32>, active: PyReadonlyArray1<'py, u8>,
 		obs: &Bound<'py, PyArrayDyn<f32>>, sel: &Bound<'py, PyArrayDyn<f32>>,
 		masks: &Bound<'py, PyArrayDyn<u8>>, specs: &Bound<'py, PyArrayDyn<i32>>,
 		hctx: &Bound<'py, PyArrayDyn<i32>>, flags: &Bound<'py, PyArrayDyn<u8>>,
+		voucher_indices: Option<PyReadonlyArray1<'py, i32>>,
 	) -> PyResult<()> {
+		self.require_live()?;
 		let n = self.envs.len();
+		let indices = voucher_indices.as_ref().map(|v| input(v, "voucher_indices", &[n])).transpose()?;
 		let actions = input(&actions, "actions", &[n])?;
 		let picks = input(&picks, "picks", &[n, MAX_PICKS])?;
 		let active = input(&active, "active", &[n])?;
@@ -730,11 +795,11 @@ impl PyBalatroVecEnv {
 		py.detach(|| pool.install(|| {
 			envs.par_iter_mut().zip(actions).zip(picks.par_chunks(MAX_PICKS))
 				.zip(active).zip(rows).zip(flags.par_chunks_mut(6))
-				.for_each(|(((((env, &action), picks), &on), row), flags)| {
+				.enumerate().for_each(|(i, (((((env, &action), picks), &on), row), flags))| {
 					if on == 0 { flags.fill(0); return; }
 					let k = picks.iter().take_while(|&&c| c >= 0).count();
 						let k = if picks[k..].iter().all(|&c| c == -1) { k } else { picks.len() };
-					let info = env.step_select(action, &picks[..k]);
+					let info = env.step_mapped(action, &picks[..k], indices.map_or(-1, |v| v[i]));
 					if !info.terminated && !info.truncated { row.write(env); }
 					flags.copy_from_slice(&[u8::from(info.illegal),u8::from(info.terminated),u8::from(info.truncated),u8::from(info.won),u8::from(info.capacity_overflow),u8::from(info.unsupported_public_evidence)]);
 				});
@@ -813,6 +878,7 @@ impl PyBalatroVecEnv {
 	fn acquire_sort_evidence(
 		&mut self, py: Python<'_>, active: PyReadonlyArray1<'_, u8>,
 	) -> PyResult<Vec<bool>> {
+		self.require_live()?;
 		let active = input(&active, "active", &[self.envs.len()])?;
 		let (pool, envs) = (&self.pool, &mut self.envs);
 		Ok(py.detach(|| pool.install(|| {
@@ -854,6 +920,7 @@ impl PyBalatroVecEnv {
 	/// next reset on. Raises `ValueError`, and changes nothing, for an
 	/// unknown deck or stake or an `i` that is not an env.
 	fn set_deck(&mut self, i: usize, deck: &str, stake: u8) -> PyResult<()> {
+		self.require_live()?;
 		let (back, stake) = parse_deck(deck, stake)?;
 		at_mut(&mut self.envs, i)?.set_deck(back, stake);
 		Ok(())
@@ -864,7 +931,8 @@ impl PyBalatroVecEnv {
 	fn set_start(
 		&mut self, i: usize, pool: Option<&PyStartPool>, id: i32, reseed: bool,
 	) -> PyResult<()> {
-		let start = start_point(pool, id)?;
+		self.require_live()?;
+		let start = start_point(at(&self.envs, i)?, pool, id)?;
 		at_mut(&mut self.envs, i)?.set_start(start, reseed);
 		Ok(())
 	}

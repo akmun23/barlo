@@ -262,7 +262,7 @@ impl PyBalatroEnv {
 	/// until the round ends are the same under every seed. Without it the
 	/// game replays the randomness of the recorded run.
 	fn set_start(&mut self, pool: Option<&PyStartPool>, id: i32, reseed: bool) -> PyResult<()> {
-		self.env.set_start(start_point(pool, id)?, reseed);
+		self.env.set_start(start_point(&self.env, pool, id)?, reseed);
 		Ok(())
 	}
 

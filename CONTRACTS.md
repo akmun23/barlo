@@ -240,6 +240,39 @@ does not support it. Publication and registry installation remain blocked.
   shown slot for encoding. Refuse missing tags/history/discard, unavailable
   Joker memory, unsupported hidden marks and zone overflow before previews.
 
+### Public voucher paging (research only, `public-voucher-pages-v1`)
+
+This opt-in native adapter changes decision coverage. Record the adapter version
+(`antezero_sim.VOUCHER_PAGING_VERSION`) and native build hash separately from
+the frozen checkpoint schema. Do not mix results with single-view runs. No
+released client supports this adapter. Publication requires a new gated
+contract, client support and parity qualification first.
+
+- Construct `BalatroCoreVecEnv(..., voucher_paging=True, record=True)`.
+  Live counts report all visible offers. For counts above four, call
+  `pages = env.voucher_pages(lane)` and
+  `views = env.voucher_views(lane, obs, sel, masks, specs, hctx)` using the
+  standard arrays with leading dimension `len(pages)`. A closed or empty
+  shop gives `[[]]`. Each original index occurs once in shop order.
+- Run the existing `public_contexts_into` and `computed` on the read-only
+  views with page numbers as lanes. Counts, voucher rows, masks and item
+  previews correspond to that page. Other game state is complete. Evaluate
+  every page together as one decision. Live output alone shows page zero.
+- On the live vector pass `voucher_indices=` to `step_active`,
+  `step_active_flags` or `step_all` as contiguous int32 per lane. Use -1 for
+  ordinary actions. For `REDEEM_s` supply `pages[page][s]` with no picks.
+  Multi-page redemption requires this mapping even on page zero. Invalid
+  choices follow normal illegal-step semantics. Refresh maps after each step.
+  Native action and tape indices are u8, so more than 256 offers remain
+  unsupported. The default single-view mode still rejects more than four.
+- Other limits stay strict for hand (24), jokers (20), consumables (10),
+  shop cards (8), boosters (4), pack cards (8), unseen pool (120) and held
+  tags (12). Double tags can accumulate beyond twelve. Aggregate tag counts
+  cannot recover their ordered rows. Future independent zones could use
+  ordered index pages with shared full-state context and explicit coverage
+  checks across simultaneous overflows. Hands and joker permutations need a
+  joint selection contract because a legal choice can span pages.
+
 **Released-client compatibility table** (mirrored in
 `src/barlo/models/contracts.py`; update with every client release):
 
@@ -535,3 +568,4 @@ challenges, which are not simulated.
 | 2026-12-26 | C1, C2, C3, C5, C6 | v4 → v5 (unreleased) | Ordered successor, public run evidence, computed previews and new simulator semantics. | Coordinated barlo-client working tree, no release or registry entry. |
 | 2026-12-31 | C1, C5 | origin-sort-v3 (research only) | Joint public face/played-mark posterior, original-suit and birth-order evidence, visible scoring witnesses, and exact blind-clear-prefix receipts; observation and action dimensions unchanged, semantics differ. Unqualified evidence is withheld. | Internal candidate/native hash and versioned factual/archival receipts required before data generation; no client or registry release. |
 | 2027-01-01 | C1, C5, C6 | exchangeable public-world candidate (research only) | Round-local public rank/suit evidence, exchangeable look-alike histories after reshuffle, known Stone/played-mark and visible target evidence retained; estimated card classes and qualified uniform-order evidence reported separately. Native research helper surface changed; no published compatibility or release claimed. | New native hash and full G1 qualification required; model/registry publication still requires coordinated client support and contract versioning. |
+| 2027-01-01 | C1, C2, C5 | public-voucher-pages-v1 (research only) | Opt-in full public voucher coverage with four slots per view and original-index redemption. | Requires separate qualification and client gating. Published formats and pins unchanged. |

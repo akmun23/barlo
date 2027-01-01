@@ -32,6 +32,7 @@ pub struct SelSpec {
 
 /// The parts of an environment that decide what it allows.
 pub(super) struct Legal<'a> {
+	pub(super) vouchers: std::ops::Range<usize>,
 	pub(super) g: &'a Game,
 	pub(super) core: Option<&'a CoreCtx>,
 	pub(super) cfg: &'a BalConfig,
@@ -62,7 +63,14 @@ pub fn actor_zone_counts(g: &Game) -> [usize; ACTOR_ZONE_LIMITS.len()] {
 
 /// Every fixed actor row limit is explicit. Never treat unsupported overflow as a loss.
 pub fn actor_capacity_overflow(g: &Game) -> bool {
-    actor_zone_counts(g).into_iter().zip(ACTOR_ZONE_LIMITS).any(|(n, (_, limit))| n > limit)
+    capacity_overflow(g, false)
+}
+
+pub(super) fn capacity_overflow(g: &Game, voucher_paging: bool) -> bool {
+    actor_zone_counts(g).into_iter().zip(ACTOR_ZONE_LIMITS).any(|(n, (zone, limit))| {
+        // Both the native action and the script operand are u8.
+        n > limit && !(voucher_paging && zone == "voucher" && n <= usize::from(u8::MAX) + 1)
+    })
 }
 
 /// States where a full Joker reorder is an actor decision (including RoundEval).
@@ -106,7 +114,7 @@ impl Legal<'_> {
 
 	/// The legal actions: none once the episode is over.
 	pub(super) fn mask(&self) -> [u8; N_ACTIONS] {
-		if self.is_env_terminal() || actor_capacity_overflow(self.g) || self.g.hypothetical_sort_error() {
+		if self.is_env_terminal() || capacity_overflow(self.g, self.cfg.voucher_paging) || self.g.hypothetical_sort_error() {
 			[0; N_ACTIONS]
 		} else {
 			self.live_mask()
@@ -186,8 +194,8 @@ impl Legal<'_> {
 					.is_ok(),
 			);
 		}
-		for i in 0..self.g.areas.shop_vouchers.len().min(MAX_VOUCH) {
-			m[ACT_REDEEM + i] = u8::from(self.g.check(Action::RedeemVoucher(num::byte(i))).is_ok());
+		for (i, index) in self.vouchers.clone().enumerate() {
+			m[ACT_REDEEM + i] = u8::from(self.g.check(Action::RedeemVoucher(num::byte(index))).is_ok());
 		}
 		for i in 0..self.g.areas.shop_boosters.len().min(MAX_BOOST) {
 			m[ACT_OPEN + i] = u8::from(self.g.check(Action::OpenBooster(num::byte(i))).is_ok());

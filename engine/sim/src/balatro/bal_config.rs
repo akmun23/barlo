@@ -106,6 +106,8 @@ pub struct BalConfig {
 	pub hide_face_down: bool,
 	/// Keep the script of the episode, see [`BalEnv::script`](super::BalEnv::script).
 	pub record: bool,
+	/// Opt into public voucher pages with original-index execution.
+	pub voucher_paging: bool,
 }
 
 impl Default for BalConfig {
@@ -133,6 +135,7 @@ impl Default for BalConfig {
 			disable_softlocks: false,
 			hide_face_down: false,
 			record: false,
+			voucher_paging: false,
 		}
 	}
 }
