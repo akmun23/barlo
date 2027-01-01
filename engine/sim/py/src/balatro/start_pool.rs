@@ -116,6 +116,24 @@ impl PyStartPool {
 		Ok(self.append_points(points))
 	}
 
+	/// A new bounded pool holding only this immutable recorded point, at id 0.
+	/// The original pool and its IDs remain unchanged; later additions to one
+	/// pool never retain or mutate points belonging to the other.
+	fn isolated(&self, id: i32) -> PyResult<PyStartPool> {
+		let point = point_of(self, id)?;
+		if point.script.is_empty() {
+			return Err(PyValueError::new_err("start has no recorded public history"));
+		}
+		let root = if id == 0 {
+			Arc::clone(point)
+		} else {
+			let mut root = (**point).clone();
+			root.id = Some(0);
+			Arc::new(root)
+		};
+		Ok(PyStartPool { pts: vec![root] })
+	}
+
 	/// Replays suffix commands from an immutable recorded point, with relative
 	/// action counts. The same script parser applies every command. Any refusal
 	/// leaves the pool and original point unchanged.

@@ -93,6 +93,42 @@ def test_recorded_suffix_matches_full_replay_in_any_request_order(deck):
     assert pool.extend_script(root, suffix, []) == []
 
 
+@pytest.mark.parametrize("deck", ["b_red", "b_black", "b_checkered", "b_zodiac"])
+@pytest.mark.parametrize("noisy", [False, True])
+def test_isolated_recorded_point_retains_history_and_independent_ids(deck, noisy):
+    script = f"seed H28D9 deck {deck} stake 8\nselect\ndiscard 0 1\n"
+    pool = sim.StartPool()
+    if noisy:
+        pool.add("seed OTHER deck b_blue stake 1\nselect\n", [0, 1])
+    root = pool.add(script, [2])[0]
+    before = pool.state_json(root)
+    count = len(pool)
+    for token in ("DRAW1", "DRAW2"):
+        scoped = pool.isolated(root)
+        assert len(scoped) == 1 and scoped.script(0) == script
+        assert scoped.state_json(0) == before
+        world = scoped.redraw(0, token)
+        assert len(scoped) == 2 and world == 1
+        expected = pool.add(script + f"dbg_redeal {token}\n", [3])[0]
+        assert scoped.script(world) == pool.script(expected)
+        a, b = scoped.clone_game(world), pool.clone_game(expected)
+        assert a.state_json() == b.state_json()
+        assert a.hypothetical_rng_order_reasons() == b.hypothetical_rng_order_reasons()
+        assert_public(a, b)
+        suffix = "play 0\n"
+        short = scoped.extend_script(world, suffix, [1])[0]
+        replayed = pool.add(pool.script(expected) + suffix, [4])[0]
+        assert scoped.state_json(short) == pool.state_json(replayed)
+        assert scoped.script(short) == pool.script(replayed)
+        assert_public(scoped.clone_game(short), pool.clone_game(replayed))
+        assert pool.state_json(root) == before and scoped.state_json(0) == before
+    assert len(pool) == count + 4
+    raw = pool.add_state(before, allow_history_loss=True)
+    for sid in (raw, -1, len(pool)):
+        with pytest.raises(ValueError):
+            pool.isolated(sid)
+
+
 def test_raw_dump_and_corrupted_history_not_clean():
     live = sim.Game("H28D9", "b_red", 8)
     live.step_observed("select")
