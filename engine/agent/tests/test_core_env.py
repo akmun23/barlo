@@ -348,14 +348,10 @@ def test_public_ordered_play_is_a_nonmutating_exact_macro_score():
 
 
 def test_public_voucher_pages_replay_8zkku5g5():
-    """Private regression tape stays outside the distributed repository."""
+    """A legal recorded game produces six offers; no external fixture needed."""
     from pathlib import Path
 
-    evidence = (Path(__file__).resolve().parents[4] / "barlo-internal" / "artifacts"
-                / "qualified_labeling" / "results" / "held006-capacity-failure.json")
-    if not evidence.exists():
-        pytest.skip("local held006 regression tape unavailable")
-    tape = json.loads(evidence.read_text())["tape"]
+    tape = (Path(__file__).resolve().parent / "data/voucher_capacity.tape").read_text()
     assert tape.startswith("seed 8ZKKU5G5 ") and tape.endswith("cash_out\n")
     pool = az.StartPool()
     steps = len(tape.splitlines()) - 1
