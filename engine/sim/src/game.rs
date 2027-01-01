@@ -301,6 +301,7 @@ impl Game {
 			c.hidden_marks = crate::card::HiddenSlotMarks::default();
 			c.hypothetical_ui_key = None;
 			c.hypothetical_origin_valid = false;
+			c.hypothetical_unwitnessed_ui = false;
 			c.hypothetical_birth_order = None;
 			c.hypothetical_rng_order = None;
 		}
@@ -310,6 +311,7 @@ impl Game {
                 c.hidden_marks=crate::card::HiddenSlotMarks::default();
                 c.hypothetical_ui_key=None;
                 c.hypothetical_origin_valid=false;
+                c.hypothetical_unwitnessed_ui=false;
                 c.hypothetical_birth_order=None;
                 c.hypothetical_rng_order=None;
             }

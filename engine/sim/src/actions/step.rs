@@ -116,6 +116,21 @@ fn execute(g: &mut Game, a: Action, preview_invisible_target: Option<usize>) {
 			g.areas.hand.cards.insert(usize::from(to), c);
 		}
 		A::SortHand(order) => {
+			// Only an explicit comparison of a pre-deal, transformed visible
+			// role against a witnessed held role adds UI-order uncertainty.
+			// Ordinary future draws are samples of the public marginal law.
+			let hand = &g.areas.hand.cards;
+			g.areas.hypothetical_approx_ui_sort_used |= hand.iter().any(|a| {
+				a.hypothetical_unwitnessed_ui && !a.core.face_down && !a.is_stone()
+					&& a.sort_places[order.index()].is_none()
+					&& hand.iter().any(|b| {
+						!b.core.face_down && !b.is_stone()
+							&& b.sort_places.iter().any(Option::is_some)
+							&& (!a.hypothetical_origin_valid || !b.hypothetical_origin_valid)
+							&& a.shown_sort_key(order).to_bits() == b.shown_sort_key(order).to_bits()
+							&& crate::card::CardFace::of(a) != crate::card::CardFace::of(b)
+					})
+			});
 			g.areas.hand.order = order;
 			g.areas.sort_public_hand();
 		}

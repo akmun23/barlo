@@ -89,6 +89,7 @@ fn playing_card(c: &Value) -> Result<PlayingCard, DumpError> {
 			.ok_or_else(|| bad("suit_nominal_original", &c["suit_nominal_original"]))?,
 		hypothetical_ui_key:None,
         hypothetical_origin_valid:false,
+        hypothetical_unwitnessed_ui:false,
         front_shown:false,
         hypothetical_birth_order:None,
         hypothetical_rng_order:None,

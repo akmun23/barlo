@@ -489,22 +489,6 @@ impl Areas {
 		// Every card of a sampled world has a tie key drawn from the orders the
 		// player's evidence allows, so such a sort is a fair sample of what the
 		// player cannot know. It is only not an exact creation chronology.
-		// A newly drawn or changed member of a mixed displayed-pip group
-		// has no witnessed relative comparator yet. The sampled placement is
-		// valid estimated evidence, not the actual visible order. Do not mark
-		// a real game or a pair already witnessed in this same sort.
-		let order = self.hand.order;
-		let cards = &self.hand.cards;
-		self.hypothetical_approx_ui_sort_used |= cards.iter().enumerate().any(|(i,a)| {
-			!a.is_stone() && cards[i+1..].iter().any(|b| {
-				!b.is_stone()
-					&& (a.hypothetical_ui_key.is_some() || b.hypothetical_ui_key.is_some())
-					&& (!a.hypothetical_origin_valid || !b.hypothetical_origin_valid)
-					&& a.shown_sort_key(order).to_bits() == b.shown_sort_key(order).to_bits()
-					&& card::CardFace::of(a) != card::CardFace::of(b)
-					&& (a.sort_places[order.index()].is_none() || b.sort_places[order.index()].is_none())
-			})
-		});
 		self.hand.sort();
 		if let Some(mut record) = self.record.take() {
 			std::sync::Arc::make_mut(&mut record).sorted(self);

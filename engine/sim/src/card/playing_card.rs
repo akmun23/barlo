@@ -162,6 +162,8 @@ pub struct PlayingCard {
 	/// Whether the player can know this card's place among cards that sort
 	/// alike.
 	pub(crate) hypothetical_origin_valid: bool,
+	/// The current visible occurrence changed comparator before this public redeal.
+	pub(crate) hypothetical_unwitnessed_ui: bool,
 	/// Exact sampled initial/future birth ordinal, not the physical route ID.
 	pub(crate) hypothetical_birth_order: Option<u32>,
 	/// Persistent, distinct public-world label for uniform RNG only.
@@ -214,6 +216,7 @@ impl PlayingCard {
 			front_shown: false,
 			hypothetical_ui_key: None,
 			hypothetical_origin_valid: false,
+			hypothetical_unwitnessed_ui: false,
 			hypothetical_birth_order: None,
 			hypothetical_rng_order: None,
 			enhancement: Enhancement::Base,
@@ -277,6 +280,7 @@ impl PlayingCard {
 	/// Drops what was public of the card's face from where it lies: its face
 	/// changed, or this is another card.
 	pub(crate) fn forget_evidence(&mut self) {
+		self.hypothetical_unwitnessed_ui = false;
 		self.sort_places = [None; HandSort::ALL.len()];
 		self.known_face_card = false;
 	}

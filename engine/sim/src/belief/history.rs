@@ -1282,6 +1282,13 @@ fn world(
 		let mut c = take(&mut pool, own.remove(&slot.public_occ), card)?;
 		(c.core.face_down, c.wheel_flipped) = (slot.core.face_down, slot.wheel_flipped);
 		(c.sort_places, c.known_face_card) = (slot.sort_places, slot.known_face_card);
+		// Record-derived, not the sampled identity or hidden pips: a visible
+		// target already changed its nominal role before this world was dealt.
+		c.hypothetical_unwitnessed_ui = !slot.core.face_down && !slot.is_stone()
+			&& slot.sort_places.iter().any(Option::is_none)
+			&& r.log.events.iter().any(|event| matches!(event,
+				Event::Effect { change: Change::Strength | Change::Rank(_) | Change::Suit(_) | Change::Copy(_), targets, .. }
+				if targets.contains(&(slot.public_occ, false))));
 		c.hidden_marks = slot.hidden_marks;
 		c.public_occ = slot.public_occ;
 		c.forced = slot.forced;
