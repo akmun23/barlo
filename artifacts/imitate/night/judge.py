@@ -73,7 +73,7 @@ class Judge:
             if isinstance(path, dict)
             else f"{pathlib.Path(path).name}:{margin}:{hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()[:12]}"
         )
-        self.worth = "s" in J  # worth_fit.py: it sees the cards themselves; judge_fit.py: only the computed scores
+        self.worth = "s" in J  # Card-aware head instead of computed-score-only head.
         for w in J["nets"]:
             n = (moves.Worth(J["s"], J["f"]) if self.worth else body(len(J["mu"]))).to(device).eval()
             n.load_state_dict(w)
@@ -213,7 +213,7 @@ class Judge:
             if x - base[j] > max(self.margin, best.get(j, (0,))[0]):
                 best[j] = float(x - base[j]), m
         self.every = every
-        return best  # every: all hands weighed, for review_hands.py
+        return best
 
     @staticmethod
     def close(obs, values):
