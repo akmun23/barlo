@@ -240,10 +240,32 @@ impl PlayingCard {
 	/// which also resets `times_played`). The blind's debuff is the caller's
 	/// to re-evaluate (`round::CardDebuff::apply`).
 	pub(crate) fn set_base(&mut self, suit: Suit, rank: Rank) {
+		let before = *self;
 		self.suit = suit;
 		self.rank = rank;
 		self.times_played = 0;
 		self.forget_evidence();
+		self.keep_places(&before);
+	}
+
+	/// A card in view keeps the place each sort gave it for as long as what the
+	/// hand sorts it by stays as it was on `before`, the card that lay there:
+	/// that order has been seen, and a world dealt later must lay it so.
+	pub(crate) fn keep_places(&mut self, before: &PlayingCard) {
+		self.keep_places_with_witness(before, false);
+	}
+
+	/// A Stone's front is concealed even in view. Only a public occurrence
+	/// witness (or an operation that cannot change its front) authorizes
+	/// keeping its previously observed comparator places.
+	pub(crate) fn keep_places_with_witness(&mut self, before: &PlayingCard, unchanged_stone: bool) {
+		let stays = |&s: &HandSort| self.nominal(s).to_bits() == before.nominal(s).to_bits();
+		if !self.core.face_down
+			&& (unchanged_stone || !self.is_stone() && !before.is_stone())
+			&& HandSort::ALL.iter().all(stays)
+		{
+			self.sort_places = before.sort_places;
+		}
 	}
 
 	/// The same card in the public record's decks, hiding `fronts`.

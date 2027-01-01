@@ -293,6 +293,18 @@ impl Record {
 		known.get(&occ).copied()
 	}
 
+	/// A fixed public suit/rank change can be known to leave a witnessed
+	/// Stone front unchanged. A random roll is never inferred from its raw
+	/// physical outcome here, even when it happens to be a no-op.
+	pub(crate) fn unchanged_stone_front(&self, occ: Occ) -> bool {
+		let Some((suit,rank)) = self.stone_front_witness(occ) else { return false; };
+		match self.pending.as_ref().and_then(|p| p.change) {
+			Some(Change::Suit(Some(s))) => s == suit,
+			Some(Change::Rank(Some(r))) => r == rank,
+			_ => false,
+		}
+	}
+
 	/// The record from here on. The history of cards already out of the deck
 	/// is unknown, so they count as just drawn.
 	pub(crate) fn start(a: &mut Areas) -> Record {
@@ -904,10 +916,13 @@ fn fresh_deck(a: &Areas, new_from: u32, alike: &[Twins]) -> Vec<PlayingCard> {
 
 /// Which card was made when, and with which suit, the player cannot see of the
 /// cards `alike` names, which may also hold what a destroyed card was, nor of
-/// cards that were there from the start and show the same pips: a matter of
-/// chance in every world. A card made since (id `new_from` on) keeps its age.
+/// cards that were there from the start and showed the same pips when the deck
+/// was last whole (`start`): a matter of chance in every world. A card made
+/// since (id `new_from` on) keeps its age. A card whose pips changed since was
+/// watched changing, so it exchanges only with one that changed the same way.
 fn shuffle_ties(
-	mut cards: Vec<&mut PlayingCard>, new_from: u32, alike: &[Twins], rng: &mut Xorshift,
+	mut cards: Vec<&mut PlayingCard>, start: &[PlayingCard], new_from: u32, alike: &[Twins],
+	rng: &mut Xorshift,
 ) {
 	for class in alike {
 		let mut pool = identities(class);
@@ -919,10 +934,13 @@ fn shuffle_ties(
 			wear(c, identity);
 		}
 	}
-	let mut same: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+	let pips = |c: &PlayingCard| c.shown_sort_key(HandSort::Rank).to_bits();
+	let start: BTreeMap<u32, u64> = start.iter().map(|c| (c.core.id, pips(c))).collect();
+	let mut same: BTreeMap<(u64, u64), Vec<usize>> = BTreeMap::new();
 	for (i, c) in cards.iter().enumerate().filter(|x| x.1.core.id < new_from) {
-		let pips = c.shown_sort_key(HandSort::Rank).to_bits();
-		same.entry(pips).or_default().push(i);
+		if let Some(&then) = start.get(&c.core.id) {
+			same.entry((then, pips(c))).or_default().push(i);
+		}
 	}
 	for group in same.into_values() {
 		for n in (1..group.len()).rev() {
@@ -1205,7 +1223,7 @@ fn world(
 	let mut rng = Xorshift::new(splitmix64(seed ^ 0x776f_726c_6400_0000));
 	let mut world = Solution::of(&r.deck, &r.log)?.sample(&mut rng)?;
 	let cards = world.drawn.values_mut().chain(&mut world.left);
-	shuffle_ties(cards.collect(), r.new_from, &r.alike, &mut rng);
+	shuffle_ties(cards.collect(), &r.deck, r.new_from, &r.alike, &mut rng);
 	let cards = world.drawn.values().chain(&world.left);
 	let mixed = mixed(cards.filter(|c| c.core.id < r.new_from));
 	// The roster, not the sampled hidden slot assignment, supplies the public
@@ -1354,8 +1372,85 @@ impl Record {
 mod tests {
 	use super::*;
 	use crate::Stake;
-	use crate::data::{Back, BlindKind};
+	use crate::balatro::load_starts;
+	use crate::data::{Back, BlindKind, Joker};
+	use crate::flow::State;
 	use crate::inject::Inject;
+
+	/// Recorded in a run: two Spade Kings in view, one then made Glass, a world
+	/// dealt, the hand rearranged and a card played, which sorts it again.
+	#[test]
+	fn a_dealt_world_of_a_recorded_run_sorts_as_the_run_would() {
+		const DEAL: &str = "dbg_redeal DWPXCY9Q\n";
+		let tape = include_str!("nested-visible-draw.tape");
+		let table = |script: &str| {
+			let lines = script.lines().count() - 1;
+			let mut start = load_starts(script, &[lines]).expect("replays").remove(0);
+			settle(&mut start.game.areas);
+			law(&start.game.areas).expect("possible");
+			let hand = &start.game.areas.hand.cards;
+			let king = |c: &&PlayingCard| (c.suit, c.rank) == (Suit::Spades, Rank::King);
+			hand.iter().filter(king).map(|c| c.enhancement).collect::<Vec<_>>()
+		};
+		// A sort in place of the play draws nothing, so the same two Kings are held.
+		let sorted = tape.replace("play 2\n", "sort_rank\n");
+		assert!(tape.contains(DEAL) && sorted != tape);
+		let run = table(&sorted.replace(DEAL, ""));
+		assert_eq!(run, [Enhancement::Base, Enhancement::Glass]);
+		for n in 0..64 {
+			let deal = format!("dbg_redeal SEEN{n}\n");
+			assert_eq!(table(&sorted.replace(DEAL, &deal)), run, "deal {n}");
+			table(&tape.replace(DEAL, &deal));
+		}
+		assert_eq!(table(&sorted), run);
+		table(tape);
+	}
+
+	/// The newly converted card has no sort witness; the two original H9
+	/// roles do. The recorded root admits different placements of the new
+	/// Glass copy, not a reversal of the already witnessed pair.
+	#[test]
+	fn an_unwitnessed_converted_tie_is_estimated_without_reversing_witnesses() {
+		const DEAL: &str = "dbg_redeal 4C1J9E3K\n";
+		let tape = include_str!("nested-visible-copy.tape");
+		assert!(tape.ends_with(DEAL));
+		let table = |script: &str| load_starts(script, &[script.lines().count()-1])
+			.expect("replays").remove(0).game;
+		let real = table(&tape.replace(DEAL,""));
+		let nine = |c: &PlayingCard| c.suit == Suit::Hearts && c.rank == Rank::Nine;
+		let base = real.areas.hand.cards.iter().position(|c| nine(c) && c.enhancement == Enhancement::Base).expect("shown base");
+		let existing = real.areas.hand.cards.iter().position(|c| nine(c) && c.enhancement == Enhancement::Glass
+			&& c.sort_places[HandSort::Rank.index()].is_some()).expect("observed Glass");
+		let new = real.areas.hand.cards.iter().position(|c| nine(c) && c.enhancement == Enhancement::Glass
+			&& c.sort_places[HandSort::Rank.index()].is_none()).expect("new unwitnessed Glass");
+		let before = real.areas.hand.cards.iter().map(CardFace::of).collect::<Vec<_>>();
+		let rank = |g:&Game,order:HandSort,slot:usize| g.areas.hand.sort_permutation(order).iter()
+			.position(|&i| i==slot).expect("slot");
+		let mut varied = false;
+		for seed in ["4C1J9E3K","KPRLLLDI","FDH5SIKN","K5W3IPH8","8YU99XUW","X7S3QJ87"] {
+			let world = table(&tape.replace(DEAL,&format!("dbg_redeal {seed}\n")));
+			assert_eq!(world.areas.hand.cards.iter().map(CardFace::of).collect::<Vec<_>>(), before);
+			for order in HandSort::ALL {
+				// The observed original pair remains ordered even when the new
+				// role is placed differently by the permitted approximate law.
+				assert!(rank(&world,order,base) < rank(&world,order,existing));
+				varied |= (rank(&world,order,new) < rank(&world,order,base))
+					!= (rank(&real,order,new) < rank(&real,order,base));
+				let mut actual=real.clone();
+				actual.step_observed(Action::SortHand(order)).unwrap();
+				assert!(!actual.hypothetical_rng_order_reasons().1);
+				let mut sorted=world.clone();
+				sorted.step_observed(Action::SortHand(order)).unwrap();
+				assert!(sorted.hypothetical_rng_order_reasons().1, "unwitnessed {order:?}");
+				// Once that sort has actually been witnessed, repeating the
+				// same sort in a fresh sampled world adds no approximation.
+				sorted.resample_hidden("WITNESSED").unwrap();
+				sorted.step_observed(Action::SortHand(order)).unwrap();
+				assert!(!sorted.hypothetical_rng_order_reasons().1, "witnessed {order:?}");
+			}
+		}
+		assert!(varied, "the admitted new comparator really varies");
+	}
 
 	fn used(g: &mut Game, card: Consumable, targets: CardMask) {
 		g.inject(Inject::Consumable { card, edition: None });
@@ -1393,18 +1488,41 @@ mod tests {
 		.collect()
 	}
 
+	fn seven(c: &PlayingCard) -> bool {
+		(c.suit, c.rank) == (Suit::Spades, Rank::Seven)
+	}
+
+	/// A Checkered game whose deck is the two 7 of Spades and fourteen Hearts.
+	fn sevens(name: &str) -> Game {
+		let mut g = Game::new_run(name, Back::Checkered, Stake::White);
+		let mut hearts = 0;
+		g.areas.deck.retain(|c| {
+			hearts += u32::from(c.suit == Suit::Hearts && c.rank != Rank::Seven);
+			seven(c) || c.suit == Suit::Hearts && c.rank != Rank::Seven && hearts <= 14
+		});
+		g
+	}
+
+	/// Selects the first blind, or the boss blind made `boss`.
+	fn selected(g: &mut Game, boss: Option<BlindKind>) {
+		if let Some(boss) = boss {
+			g.blind_select.boss = boss;
+			while g.blind_select.on_deck != Some(crate::round::BlindSlot::Boss) {
+				g.step_observed(Action::SkipBlind).expect("skips");
+				while g.pack.open.is_some() {
+					g.step_observed(Action::SkipPack).expect("skips");
+				}
+			}
+		}
+		g.step_observed(Action::SelectBlind).expect("selects");
+	}
+
 	/// Two Checkered games that differ in which of two 7 of Spades was dealt
 	/// which suit, which the player cannot see: exactly one of the two is in
 	/// hand, and its id comes with them.
 	fn twins(boss: Option<BlindKind>) -> ([Game; 2], u32) {
 		for seed in 0..200 {
-			let mut g = Game::new_run(&format!("TWIN{seed}"), Back::Checkered, Stake::White);
-			let seven = |c: &PlayingCard| (c.suit, c.rank) == (Suit::Spades, Rank::Seven);
-			let mut hearts = 0;
-			g.areas.deck.retain(|c| {
-				hearts += u32::from(c.suit == Suit::Hearts && c.rank != Rank::Seven);
-				seven(c) || c.suit == Suit::Hearts && c.rank != Rank::Seven && hearts <= 14
-			});
+			let g = sevens(&format!("TWIN{seed}"));
 			let pair: Vec<usize> = (0..g.areas.deck.len())
 				.filter(|&i| seven(&g.areas.deck[i]))
 				.collect();
@@ -1415,18 +1533,7 @@ mod tests {
 			other.areas.deck[pair[0]].orig_suit = suits[1];
 			other.areas.deck[pair[1]].orig_suit = suits[0];
 			let mut games = [g, other];
-			for g in &mut games {
-				if let Some(boss) = boss {
-					g.blind_select.boss = boss;
-					while g.blind_select.on_deck != Some(crate::round::BlindSlot::Boss) {
-						g.step_observed(Action::SkipBlind).expect("skips");
-						while g.pack.open.is_some() {
-							g.step_observed(Action::SkipPack).expect("skips");
-						}
-					}
-				}
-				g.step_observed(Action::SelectBlind).expect("selects");
-			}
+			games.iter_mut().for_each(|g| selected(g, boss));
 			let held: Vec<u32> = games[0].areas.hand.cards.iter().filter(|c| seven(c)).map(|c| c.core.id).collect();
 			if let [id] = held[..] {
 				return (games, id);
@@ -1756,5 +1863,324 @@ mod tests {
 		assert_eq!(record.broken, None);
 		assert_eq!(record.deck.iter().filter(|c| c.latent == EVERY_FRONT).count(), 16);
 		assert_eq!(record.deck.len(), g.areas.deck.len());
+	}
+
+	/// A Checkered game at its first blind: two cards of many pips are alike.
+	fn checkered(name: &str) -> Game {
+		let mut g = Game::new_run(name, Back::Checkered, Stake::White);
+		g.step_observed(Action::SelectBlind).expect("selects");
+		g
+	}
+
+	/// The pairs of cards in view, higher first, that a sort orders only by what
+	/// no face shows.
+	fn look_alikes(g: &Game) -> Vec<(u32, u32)> {
+		let hand = &g.areas.hand.cards;
+		let open = |c: &PlayingCard| !c.core.face_down && !c.is_stone();
+		let pips = |c: &PlayingCard| c.shown_sort_key(HandSort::Rank).to_bits();
+		let mut out = Vec::new();
+		for (i, a) in hand.iter().enumerate() {
+			for b in &hand[i + 1..] {
+				if open(a) && open(b) && pips(a) == pips(b) {
+					out.push((a.core.id, b.core.id));
+				}
+			}
+		}
+		out
+	}
+
+	/// What the hand sorts each of its cards by.
+	fn sorted_by(g: &Game) -> BTreeMap<u32, [u64; 2]> {
+		let hand = g.areas.hand.cards.iter();
+		hand.map(|c| (c.core.id, HandSort::ALL.map(|s| c.nominal(s).to_bits()))).collect()
+	}
+
+	/// Keeps the pairs that are still in the hand and sorted by what they were.
+	fn unchanged(seen: &mut Vec<(u32, u32)>, before: &BTreeMap<u32, [u64; 2]>, g: &Game) {
+		let now = sorted_by(g);
+		let stays = |id: &u32| now.get(id).is_some_and(|key| before.get(id) == Some(key));
+		seen.retain(|(a, b)| stays(a) && stays(b));
+	}
+
+	/// Either sort of the world `w` of `g` puts every seen pair as it was seen.
+	/// Dealing moves no card, so a hand place is the same card to the player.
+	fn lies_as_seen(g: &Game, w: &Game, seen: &[(u32, u32)], case: &str) {
+		for order in HandSort::ALL {
+			let sorted = w.areas.hand.sort_permutation(order);
+			let rank = |id| {
+				let held = place(g, id);
+				sorted.iter().position(|&at| at == held).expect("a place")
+			};
+			for &(a, b) in seen {
+				assert!(rank(a) < rank(b), "{case}: {order:?} turns a seen pair");
+			}
+		}
+	}
+
+	/// Uses `card` on the hand places `targets`, if the game allows it.
+	fn try_used(g: &mut Game, card: Consumable, targets: &[usize]) -> bool {
+		g.areas.consumables.clear();
+		g.inject(Inject::Consumable { card, edition: None });
+		let mut mask = CardMask::default();
+		for &t in targets {
+			mask.insert(t);
+		}
+		let done = g.step_observed(Action::UseConsumable { index: 0, targets: mask }).is_ok();
+		g.areas.consumables.clear();
+		done
+	}
+
+	const HAND_CHANGERS: [Consumable; 27] = {
+		use Consumable::{Spectral as S, Tarot as T};
+		[
+			T(Tarot::Magician), T(Tarot::Empress), T(Tarot::Heirophant), T(Tarot::Lovers),
+			T(Tarot::Chariot), T(Tarot::Justice), T(Tarot::Devil), T(Tarot::Tower),
+			T(Tarot::Strength), T(Tarot::Star), T(Tarot::Moon), T(Tarot::Sun), T(Tarot::World),
+			T(Tarot::HangedMan), T(Tarot::Death), S(Spectral::Talisman), S(Spectral::DejaVu),
+			S(Spectral::Trance), S(Spectral::Medium), S(Spectral::Aura), S(Spectral::Cryptid),
+			S(Spectral::Sigil), S(Spectral::Ouija), S(Spectral::Immolate),
+			S(Spectral::Familiar), S(Spectral::Grim), S(Spectral::Incantation),
+		]
+	};
+
+	/// Each card that changes the hand, used on one of two look-alikes: the
+	/// other pairs, and the changed one where what it sorts by stayed, lie in
+	/// every dealt world as they were seen, before and after it is sorted again.
+	#[test]
+	fn a_dealt_world_keeps_the_seen_order_after_every_change_of_a_card() {
+		for card in HAND_CHANGERS {
+			let (mut used_on, mut held, mut held_target) = (0, 0, 0);
+			for seed in 0..120 {
+				let mut g = checkered(&format!("SEEN{seed}"));
+				let mut seen = look_alikes(&g);
+				let Some(&(a, b)) = seen.first() else { continue };
+				let target = if seed % 2 == 0 { a } else { b };
+				let held_at = place(&g, target);
+				let targets = match card {
+					// The left card becomes the right one: a look-alike, or any.
+					Consumable::Tarot(Tarot::Death) if seed % 4 < 2 => vec![place(&g, a), place(&g, b)],
+					Consumable::Tarot(Tarot::Death) => {
+						let other = (held_at + 1) % g.areas.hand.cards.len();
+						vec![held_at, other]
+					}
+					Consumable::Spectral(
+						Spectral::Sigil | Spectral::Ouija | Spectral::Immolate | Spectral::Familiar
+						| Spectral::Grim | Spectral::Incantation,
+					) => Vec::new(),
+					_ => vec![held_at],
+				};
+				let before = sorted_by(&g);
+				if !try_used(&mut g, card, &targets) {
+					continue;
+				}
+				used_on += 1;
+				unchanged(&mut seen, &before, &g);
+				lies_as_seen(&g, &g, &seen, "the run itself");
+				for n in 0..8 {
+					let case = format!("{card:?} seed {seed} deal {n}");
+					let mut w = g.clone();
+					w.resample_hidden(&format!("W{seed}-{n}")).expect("the run stays possible");
+					lies_as_seen(&g, &w, &seen, &case);
+					for order in [HandSort::Suit, HandSort::Rank] {
+						w.step_observed(Action::SortHand(order)).expect("sorts");
+					}
+					w.resample_hidden("AGAIN").expect("and so does the dealt one");
+				}
+				held += seen.len();
+				held_target += seen.iter().filter(|p| p.0 == target || p.1 == target).count();
+			}
+			assert!(used_on > 20 && held > 0, "{card:?}: {used_on} used, {held} pairs");
+			let keeps_target = matches!(
+				card,
+				Consumable::Tarot(
+					Tarot::Magician | Tarot::Empress | Tarot::Heirophant | Tarot::Lovers
+					| Tarot::Chariot | Tarot::Justice | Tarot::Devil | Tarot::Sun | Tarot::World
+				) | Consumable::Spectral(
+					Spectral::Talisman | Spectral::DejaVu | Spectral::Trance | Spectral::Medium
+					| Spectral::Aura | Spectral::Cryptid
+				)
+			);
+			assert!(!keeps_target || held_target > 0, "{card:?} never kept its target");
+		}
+	}
+
+	/// Random changes, rearrangements, sorts, draws and deals, on from dealt
+	/// worlds too: every world sorts as seen and stays possible.
+	#[test]
+	fn worlds_dealt_along_random_play_sort_as_seen() {
+		let (mut dealt, mut held) = (0, 0);
+		for seed in 0..600 {
+			let mut g = Game::new_run(&format!("WALK{seed}"), Back::Checkered, Stake::White);
+			// Every other run starts with a hand dealt face down.
+			if seed % 2 == 1 {
+				g.blind_select.boss = BlindKind::House;
+				while g.blind_select.on_deck != Some(crate::round::BlindSlot::Boss) {
+					g.step_observed(Action::SkipBlind).expect("skips");
+					while g.pack.open.is_some() {
+						g.step_observed(Action::SkipPack).expect("skips");
+					}
+				}
+			}
+			g.step_observed(Action::SelectBlind).expect("selects");
+			g.blind.chips = 1e300;
+			(g.round.hands_left, g.round.discards_left) = (20.0, 20.0);
+			if seed % 4 == 0 {
+				for joker in [Joker::MidasMask, Joker::Vampire] {
+					g.inject(Inject::Joker { joker, edition: None, eternal: false });
+				}
+			}
+			let mut rng = Xorshift::new(splitmix64(seed));
+			let mut seen = look_alikes(&g);
+			for step in 0..20 {
+				let n = g.areas.hand.cards.len();
+				if g.flow.state != State::SelectingHand || n < 2 {
+					break;
+				}
+				let some = |rng: &mut Xorshift, most: usize| {
+					let mut picked: Vec<usize> = (0..=rng.below(most)).map(|_| rng.below(n)).collect();
+					picked.sort_unstable();
+					picked.dedup();
+					picked
+				};
+				let mask = |picked: &[usize]| {
+					let mut mask = CardMask::default();
+					picked.iter().for_each(|&i| mask.insert(i));
+					mask
+				};
+				let before = sorted_by(&g);
+				let sorted = match rng.below(6) {
+					0 | 1 => {
+						let card = HAND_CHANGERS[rng.below(HAND_CHANGERS.len())];
+						let most = if matches!(card, Consumable::Tarot(Tarot::Death)) { 5 } else { 2 };
+						let targets = some(&mut rng, most);
+						try_used(&mut g, card, &targets);
+						false
+					}
+					2 => {
+						let order = HandSort::ALL[rng.below(2)];
+						g.step_observed(Action::SortHand(order)).is_ok()
+					}
+					3 => {
+						let (from, to) = (rng.below(n), rng.below(n));
+						let (from, to) = (u8::try_from(from).expect("few"), u8::try_from(to).expect("few"));
+						let _ = g.step_observed(Action::MoveHand { from, to });
+						false
+					}
+					4 => g.step_observed(Action::Discard(mask(&some(&mut rng, 3)))).is_ok(),
+					_ => g.step_observed(Action::Play(mask(&some(&mut rng, 3)))).is_ok(),
+				};
+				unchanged(&mut seen, &before, &g);
+				// A sort shows the order; a hand drawn out of order was not sorted.
+				let cards = g.areas.hand.cards.len();
+				if sorted && g.areas.hand.sort_permutation(g.areas.hand.order) == (0..cards).collect::<Vec<_>>() {
+					for pair in look_alikes(&g) {
+						if !seen.contains(&pair) {
+							seen.push(pair);
+						}
+					}
+				}
+				if rng.below(2) == 0 {
+					let case = format!("walk {seed} step {step}");
+					let mut w = g.clone();
+					let deal = format!("WALK{seed}-{step}");
+					w.resample_hidden(&deal).unwrap_or_else(|e| panic!("{case}: {e:?}"));
+					assert_eq!(w.hidden_posterior(), g.hidden_posterior(), "{case}: odds");
+					lies_as_seen(&g, &w, &seen, &case);
+					(dealt, held) = (dealt + 1, held + seen.len());
+					if rng.below(2) == 0 {
+						let ids = g.areas.hand.cards.iter().zip(&w.areas.hand.cards);
+						let ids: BTreeMap<u32, u32> = ids.map(|(a, b)| (a.core.id, b.core.id)).collect();
+						seen = seen.iter().filter_map(|(a, b)| Some((*ids.get(a)?, *ids.get(b)?))).collect();
+						g = w;
+					}
+				}
+			}
+		}
+		assert!(dealt > 1_000 && held > 500, "{dealt} worlds, {held} seen pairs");
+	}
+
+	#[test]
+	fn a_card_keeps_its_sort_places_only_in_view_and_sorted_as_before() {
+		let placed = [Some(2), Some(1)];
+		for face_down in [false, true] {
+			let mut c = PlayingCard::new(7, Suit::Spades, Rank::King);
+			(c.core.face_down, c.sort_places) = (face_down, placed);
+			c.set_base(Suit::Spades, Rank::King);
+			assert_eq!(c.sort_places, if face_down { [None; 2] } else { placed });
+			c.sort_places = placed;
+			c.set_base(Suit::Hearts, Rank::King);
+			assert_eq!(c.sort_places, [None; 2]);
+		}
+		// Visible Stone appearances are identical even when their hidden
+		// fronts differ. A fixed suit transform has the same public evidence
+		// in both worlds and must not expose the private no-op via sort places.
+		for suit in [Suit::Hearts,Suit::Spades] {
+			let mut c = PlayingCard::new(7, suit, Rank::King);
+			c.enhancement = Enhancement::Stone;
+			c.front_shown = false;
+			c.sort_places = placed;
+			c.set_base(Suit::Hearts, Rank::King);
+			assert_eq!(c.sort_places,[None;2]);
+		}
+		// A visible Tower occurrence has an independent prior ordinary
+		// witness; fixed Sun on its already Hearts front is a public no-op.
+		let mut g = (0..30).find_map(|seed| {
+			let mut g = Game::new_run(&format!("KNOWNSTONE{seed}"), Back::Red, Stake::White);
+			g.step_observed(Action::SelectBlind).unwrap();
+			g.areas.hand.cards.iter().any(|c| c.suit==Suit::Hearts).then_some(g)
+		}).expect("visible Hearts");
+		let at0=g.areas.hand.cards.iter().position(|c| c.suit==Suit::Hearts).unwrap();
+		let id=g.areas.hand.cards[at0].core.id;
+		used(&mut g, Consumable::Tarot(Tarot::Tower), at(at0));
+		g.step_observed(Action::SortHand(HandSort::Rank)).unwrap();
+		let sort_places=g.areas.hand.cards[place(&g,id)].sort_places;
+		assert!(sort_places[HandSort::Rank.index()].is_some());
+		let target=place(&g,id);
+		used(&mut g, Consumable::Tarot(Tarot::Sun), at(target));
+		assert_eq!(g.areas.hand.cards[place(&g,id)].sort_places,sort_places);
+	}
+
+	/// Two face-down games of one roster that differ only in which of its two 7
+	/// of Spades was dealt to the hand: the hidden deal.
+	fn dealt_apart() -> [Game; 2] {
+		for seed in 0..200 {
+			let mut g = sevens(&format!("TWIN{seed}"));
+			selected(&mut g, Some(BlindKind::House));
+			let held: Vec<usize> = (0..g.areas.hand.cards.len()).filter(|&i| seven(&g.areas.hand.cards[i])).collect();
+			let [at] = held[..] else { continue };
+			let mut other = g.clone();
+			let there = other.areas.deck.iter().position(seven).expect("the other");
+			let (hand, deck) = (other.areas.hand.cards[at], other.areas.deck[there]);
+			// Each takes the other's place, keeping what the place shows.
+			let placed = |mut c: PlayingCard, slot: PlayingCard| {
+				(c.core.face_down, c.public_occ, c.sort_places) = (slot.core.face_down, slot.public_occ, slot.sort_places);
+				c
+			};
+			(other.areas.hand.cards[at], other.areas.deck[there]) = (placed(deck, hand), placed(hand, deck));
+			let record = Arc::make_mut(other.areas.record.as_mut().expect("followed"));
+			let followed = record.cards.get_mut(&hand.public_occ).expect("drawn");
+			(followed.id, followed.orig) = (deck.core.id, deck.orig_suit);
+			return [g, other];
+		}
+		panic!("no seed deals one of the two");
+	}
+
+	#[test]
+	fn which_twin_was_really_dealt_is_not_in_the_worlds() {
+		let base = dealt_apart();
+		same_worlds(&base);
+		for card in [Tarot::Justice, Tarot::Empress, Tarot::Strength, Tarot::Death, Tarot::HangedMan] {
+			let mut games = base.clone();
+			for g in &mut games {
+				let target = g.areas.hand.cards.iter().position(seven).expect("held");
+				assert!(g.areas.hand.cards[target].core.face_down);
+				let mut targets = at(target);
+				if card == Tarot::Death {
+					targets.insert((target + 1) % g.areas.hand.cards.len());
+				}
+				used(g, Consumable::Tarot(card), targets);
+			}
+			same_worlds(&games);
+		}
 	}
 }

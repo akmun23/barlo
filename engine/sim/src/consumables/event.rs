@@ -589,6 +589,9 @@ fn hide_roll(areas: &mut Areas, target: u32) {
 fn rebase(areas: &mut Areas, blind: &Blind, target: u32, change: PublicRebase) {
 	if let Some(i) = position_of(&areas.hand.cards, target) {
 		let all_unseen_nonstone = crate::obs::unseen_pool(areas).all(|c| !c.is_stone());
+		let before = areas.hand.cards[i];
+		let unchanged_stone = before.is_stone() && areas.record.as_ref()
+			.is_some_and(|r| r.unchanged_stone_front(before.public_occ));
 		let c = &mut areas.hand.cards[i];
 		let old_face = c.known_face_card;
 		let (suit, rank) = match change {
@@ -620,6 +623,7 @@ fn rebase(areas: &mut Areas, blind: &Blind, target: u32, change: PublicRebase) {
 			}
 		}
 		c.set_base(suit, rank);
+		if unchanged_stone { c.keep_places_with_witness(&before, true); }
 		// A change out of sight leaves no front the player knows.
 		c.front_shown &= !c.core.face_down;
 		if c.core.face_down {
@@ -754,6 +758,11 @@ fn copy_into(areas: &mut Areas, discount_percent: f64, si: usize, ti: usize, pla
 	let target_hidden = t.core.face_down;
 	let source_display = CardFace::of(&c);
 	let target_display = CardFace::of(&t);
+	let unchanged_stone = c.is_stone() && t.is_stone() && areas.record.as_ref().is_some_and(|r| {
+		let source = r.stone_front_witness(c.public_occ);
+		source.is_some() && source == r.stone_front_witness(t.public_occ)
+			&& source == Some((c.suit,c.rank)) && source == Some((t.suit,t.rank))
+	});
 	// The copied displayed Stone does not reveal the source's underlying
 	// pips. A physical front_shown flag says its front once was witnessed,
 	// not that its concealed/current occurrence owns that public front.
@@ -844,7 +853,10 @@ fn copy_into(areas: &mut Areas, discount_percent: f64, si: usize, ti: usize, pla
 	// area flags; set_base resets times_played.
 	c.core.face_down = t.core.face_down;
 	c.forget_evidence();
-	if same_pips {
+	c.keep_places_with_witness(&t, unchanged_stone);
+	// Face down, the deck view shows whether ordinary pips stayed.
+	// Two displayed Stones have no public pips to compare.
+	if c.core.face_down && (same_pips && source_display.pips.is_some() || unchanged_stone) {
 		c.sort_places = t.sort_places;
 	}
 	c.hidden_marks = if c.core.face_down {

@@ -225,11 +225,14 @@ pub(crate) fn make_playing_card(
 pub(crate) fn set_enhancement(
 	c: &mut PlayingCard, hands_played: f64, debuff: CardDebuff, e: Enhancement,
 ) {
+	let before = *c;
 	if e == Enhancement::Stone && !c.is_stone() {
 		c.front_shown = !c.core.face_down;
 	}
 	c.enhancement = e;
 	c.forget_evidence();
+	// An enhancement operation cannot change the underlying front.
+	c.keep_places_with_witness(&before, c.is_stone() && before.is_stone());
 	reset_playing_ability(c, hands_played);
 	debuff.apply(c);
 }
