@@ -395,8 +395,9 @@ pub const PUBLIC_JOKER_MEMORY_COLUMNS: usize = JOKER_COUNT + 1;
 
 /// The player's observed inventory (before Acorn) or its tracked posterior
 /// after evidence. Face-up cards are already represented by their own rows.
-/// A missing history gives an unavailable zero packet, never the actual
-/// face-down inventory in a loaded dump or a fallback state.
+/// A failed evidence update retains the last publicly observed roster as a
+/// conservative unordered estimate; it does not claim to know the order.
+/// An unobserved snapshot stays unavailable, never borrowing its hidden cards.
 #[must_use]
 pub fn public_joker_memory(g: &Game) -> [f32; PUBLIC_JOKER_MEMORY_COLUMNS] {
 	let mut out = [0.0; PUBLIC_JOKER_MEMORY_COLUMNS];
@@ -405,30 +406,61 @@ pub fn public_joker_memory(g: &Game) -> [f32; PUBLIC_JOKER_MEMORY_COLUMNS] {
 		out[0] = 1.0;
 		return out;
 	}
-	let JokerBelief::Tracked { posterior, places } = &g.joker_belief else {
-		return out;
-	};
-	if !posterior.fits(places, jokers) {
-		return out;
-	}
 	let mut counts = [0.0; JOKER_COUNT];
-	if posterior.history.is_empty() {
-		for c in posterior.prior.cards.iter().flatten() {
-			if let Some(j) = c.joker() {
-				counts[j.index()] += 1.0;
+	if let JokerBelief::Tracked { posterior, places } = &g.joker_belief
+		&& posterior.fits(places, jokers)
+	{
+		if posterior.history.is_empty() {
+			for c in posterior.prior.cards.iter().flatten() {
+				if let Some(j) = c.joker() {
+					counts[j.index()] += 1.0;
+				}
+			}
+		} else {
+			let sum = total(&posterior.rows);
+			if !sum.is_finite() || sum <= 0.0 {
+				return out;
+			}
+			for row in &posterior.rows {
+				let weight = row.weight / sum;
+				for (&place, slot) in places.iter().zip(jokers) {
+					if slot.core.face_down
+						&& let Some(j) = row.cards[place].joker()
+					{
+						counts[j.index()] += weight;
+					}
+				}
 			}
 		}
 	} else {
-		let sum = total(&posterior.rows);
-		if !sum.is_finite() || sum <= 0.0 {
+		// The fallback pool must originate from the public pre-Acorn roster,
+		// never from a loaded game's hidden slots. Remove publicly visible
+		// members and use only the observable saleability classes.
+		if matches!(
+			g.joker_belief,
+			JokerBelief::Untracked | JokerBelief::Lost { why: Unmodelled::Unobserved, .. }
+		) {
 			return out;
 		}
-		for row in &posterior.rows {
-			let weight = row.weight / sum;
-			for (&place, slot) in places.iter().zip(jokers) {
-				if slot.core.face_down
-					&& let Some(j) = row.cards[place].joker()
-				{
+		let Some(mut pool) = g.joker_belief.pool(jokers) else {
+			return out;
+		};
+		pool.retain(|c| {
+			!jokers.iter().any(|shown| !shown.core.face_down && shown.core.id == c.core.id)
+		});
+		for eternal in [false, true] {
+			let hidden = jokers.iter().filter(|c| c.core.face_down && c.ability.eternal() == eternal).count();
+			if hidden == 0 {
+				continue;
+			}
+			let candidates = || pool.iter().filter(|c| c.ability.eternal() == eternal);
+			let n = candidates().count();
+			if n < hidden {
+				return out;
+			}
+			let weight = num::float(hidden) / num::float(n);
+			for c in candidates() {
+				if let Some(j) = c.joker() {
 					counts[j.index()] += weight;
 				}
 			}
@@ -1127,7 +1159,11 @@ fn start(before: &Game, after: &Game) -> JokerBelief {
 	for k in 0..START_WORLDS {
 		let mut world = before.clone();
 		world.set_tracing(false);
-		if world.resample_hidden(&format!("ACORN{k}")).is_err() { return lost(None); }
+		if world.resample_hidden(&format!("ACORN{k}")).is_err() {
+			// Every Joker was publicly visible before selecting the blind. A
+			// failed hidden-card redraw cannot erase that unordered roster.
+			return lost(Some(Arc::new(jokers.clone())));
+		}
 		actions::run(&mut world, Action::SelectBlind);
 		let down = face_down(&world.areas.jokers);
 		if *known.get_or_insert_with(|| down.clone()) != down {
@@ -1265,6 +1301,32 @@ mod tests {
 		assert!(unknown[0] && unknown[1]);
 		g.areas.jokers[0].kind = Kind::Joker(Joker::MidasMask);
 		assert_eq!(public_copy_mark_rules(&g), unknown);
+	}
+
+	#[test]
+	fn failed_acorn_evidence_preserves_public_roster_not_private_order() {
+		let mut g = Game::new_run("MEMORY", crate::data::Back::Red, crate::Stake::White);
+		let pool = vec![card(1, Joker::Golden, false), card(2, Joker::Half, false), card(3, Joker::Banner, true), card(4, Joker::Cavendish, true)];
+		g.areas.jokers = pool.clone();
+		for why in [Unmodelled::Unexplained, Unmodelled::Changed, Unmodelled::Start] {
+			g.joker_belief = JokerBelief::Lost { why, pool: Some(Arc::new(pool.clone())) };
+			let full = public_joker_memory(&g);
+			assert_eq!(full[0], 1.0);
+			for c in &pool { assert_eq!(full[c.joker().unwrap().index() + 1], 1.0); }
+			g.areas.jokers.swap(0, 1);
+			g.areas.jokers.swap(2, 3);
+			assert_eq!(public_joker_memory(&g), full);
+			// A sale of a concealed Joker leaves two possible non-eternals.
+			let sold = g.areas.jokers.remove(0);
+			let partial = public_joker_memory(&g);
+			assert_eq!(partial[Joker::Golden.index() + 1], 0.5);
+			assert_eq!(partial[Joker::Half.index() + 1], 0.5);
+			assert_eq!(partial[Joker::Banner.index() + 1], 1.0);
+			assert_eq!(partial[Joker::Cavendish.index() + 1], 1.0);
+			g.areas.jokers.insert(0, sold);
+		}
+		g.joker_belief = JokerBelief::Lost { why: Unmodelled::Unobserved, pool: Some(Arc::new(pool)) };
+		assert_eq!(public_joker_memory(&g), [0.0; PUBLIC_JOKER_MEMORY_COLUMNS]);
 	}
 
 	#[test]
