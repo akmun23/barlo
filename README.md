@@ -50,7 +50,9 @@ cd barlo
 ```
 
 `setup` builds/installs the simulator backend into `.venv-azm`, installs
-`barlo`, and downloads the default model (`barlo-green`). `play` and `watch`
+`barlo`, and downloads the default model (`barlo-green`). For development and
+qualification, run `./setup.sh --dev --no-model` to install the test dependencies
+(including the pinned SciPy statistical library). `play` and `watch`
 default to Green deck / Gold stake / seed 32000000; pass `--model`, `--deck`,
 `--stake`, `--seed` to change it (`--seed-mode canonical` treats the seed as an
 integer seed index). For example:

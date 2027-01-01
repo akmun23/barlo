@@ -278,6 +278,7 @@ def build_simulator_from_source(uv: str, py: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--no-model", action="store_true", help="skip downloading the default model")
+    ap.add_argument("--dev", action="store_true", help="install development and qualification test dependencies")
     ap.add_argument("--source-build", action="store_true", help="build the simulator from source (skip prebuilt wheel)")
     args = ap.parse_args()
 
@@ -302,7 +303,10 @@ def main() -> None:
         run([uv, "pip", "install", "--python", py, "pyyaml"])
         run([uv, "pip", "install", "--python", py, "--no-deps", "-e", UPSTREAM_DIR / "agent"])
 
-    run([uv, "pip", "install", "--python", py, "--no-deps", "-e", ROOT])
+    if args.dev:
+        run([uv, "pip", "install", "--python", py, "-e", f"{ROOT}[dev]"])
+    else:
+        run([uv, "pip", "install", "--python", py, "--no-deps", "-e", ROOT])
     run([py, "-c", "import antezero_sim, antezero_agent, barlo; print('Barlo environment ready:', barlo.__version__)"])
 
     if not args.no_model:
