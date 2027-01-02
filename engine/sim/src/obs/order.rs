@@ -324,7 +324,6 @@ const ORDER_REFINE_WORLDS:usize=4;
 // Exhaustive structural search for normal rows; large Negative-Joker rows
 // remain bounded rather than doing unbounded factorial native work.
 const EXACT_ORDER_SLOTS:usize=6;
-const LARGE_ORDER_TRIALS:usize=48;
 #[derive(Clone,Debug,PartialEq)]
 pub struct OrderProposal {
     pub selector:i32,
@@ -509,12 +508,19 @@ fn permute_slots<F:FnMut(&[usize])>(row:&mut [usize],at:usize,visit:&mut F) {
     }
 }
 
-/// For held order, only retained cards participating in held mult effects
-/// need move; selected order is fixed by the same native ordered-play plan.
-/// Cards held at the lowest rank may tie Raised Fist, including a debuffed
-/// one, so keep every such possible tie. Other held effects (cash/retrigger)
-/// keep their slots rather than being permuted merely for display.
+/// The native held-order search keeps the original selected-card scoring
+/// order fixed, but retains *all* other physical cards when held scoring
+/// effects interact. A card with no direct held multiplier may still
+/// change another effect's RNG position, repetition or Raised Fist tie.
+/// Do not remove its relative position merely because it looks passive.
 fn held_relevant(g:&Game,mask:CardMask)->Vec<usize> {
+    (0..g.areas.hand.cards.len()).filter(|&i|!mask.contains(i)).collect()
+}
+
+/// Effect-local permutations are additional seeds in large held rows. They
+/// do not restrict the full retained search; preserve all active rank ties,
+/// modifiers and repeated/random held effects.
+fn held_effect_slots(g:&Game,mask:CardMask)->Vec<usize> {
     let row=&g.areas.hand.cards;
     let raised=g.areas.has_joker(Joker::RaisedFist);
     let moon=g.areas.has_joker(Joker::ShootTheMoon);
@@ -532,8 +538,8 @@ fn held_relevant(g:&Game,mask:CardMask)->Vec<usize> {
     }).map(|(i,_)|i).collect()
 }
 
-/// Complete relevant permutations in normal rows; larger rows get structural
-/// seeds including *every* terminal copy partner until the explicit bound.
+/// Complete relevant permutations in normal rows; larger rows use a finite
+/// polynomial union of structural seeds including every physical copy target.
 /// Keeping a passive slot fixed is only allowed when no copy/Baseball makes
 /// its placement observable. Native paired plays certify actual outcomes.
 fn relevant_slots(g:&Game,held:bool,mask:CardMask)->(Vec<usize>,Vec<usize>) {
@@ -548,13 +554,26 @@ fn relevant_slots(g:&Game,held:bool,mask:CardMask)->(Vec<usize>,Vec<usize>) {
 }
 
 fn candidate_orders(g:&Game,held:bool,mask:CardMask)->Vec<Vec<usize>> {
+    let (relevant,copies)=relevant_slots(g,held,mask);
+    let mut result=orders_for_slots(g,held,&relevant,&copies);
+    if held && relevant.len()>EXACT_ORDER_SLOTS {
+        let active=held_effect_slots(g,mask);
+        if active!=relevant {
+            for order in orders_for_slots(g,held,&active,&[]) {
+                if !result.contains(&order){result.push(order);}
+            }
+        }
+    }
+    result
+}
+
+fn orders_for_slots(g:&Game,held:bool,relevant:&[usize],copies:&[usize])->Vec<Vec<usize>> {
     let n=if held {g.areas.hand.cards.len()}else{g.areas.jokers.len()};
     let identity:Vec<usize>=(0..n).collect();
-    let (relevant,copies)=relevant_slots(g,held,mask);
     if relevant.len()<2{return Vec::new();}
     let mut result=Vec::new();
     if relevant.len()<=EXACT_ORDER_SLOTS {
-        let mut row=relevant.clone();
+        let mut row=relevant.to_vec();
         permute_slots(&mut row,0,&mut |p| {
             if p==relevant{return;}
             let mut order=identity.clone();
@@ -563,29 +582,84 @@ fn candidate_orders(g:&Game,held:bool,mask:CardMask)->Vec<Vec<usize>> {
         });
         return result;
     }
-    let mut push=|p:Vec<usize>| {if p!=identity&&!result.contains(&p)&&result.len()<LARGE_ORDER_TRIALS{result.push(p);}};
-    let mut sorted=relevant.clone();
+    let mut push=|p:Vec<usize>| {if p!=identity&&!result.contains(&p){result.push(p);}};
+    // Full-row structural proposals are projected onto the retained/relevant
+    // positions before scoring. This preserves the relative physical effect
+    // order without needlessly moving certified idle slots or selected cards.
+    let mut member=vec![false;n];
+    for &i in relevant{member[i]=true;}
+    let project=|full:&[usize]| {
+        let mut p=identity.clone();
+        let ordered=full.iter().copied().filter(|&i|member[i]);
+        for (&slot,item) in relevant.iter().zip(ordered){p[slot]=item;}
+        p
+    };
+    let mut ranked=identity.clone();
     if held {
-        sorted.sort_by_key(|&i| {let c=&g.areas.hand.cards[i];
+        ranked.sort_by_key(|&i| {let c=&g.areas.hand.cards[i];
             (c.enhancement==Enhancement::Steel||(!c.is_stone()&&c.rank==Rank::King),if c.is_stone(){0}else{c.rank.id()})});
     }else{
-        sorted.sort_by_key(|&i| {let c=&g.areas.jokers[i];
+        ranked.sort_by_key(|&i| {let c=&g.areas.jokers[i];
             match (c.joker().and_then(|j|order_role(j).mult).map(|(_,op)|op),c.core.edition) {
                 (Some(MultOp::Mul),_)|(_,Some(Edition::Polychrome))=>2,
                 (Some(MultOp::Add),_)|(_,Some(Edition::Holo))=>0,_=>1}});
     }
-    let fill=|r:&[usize]|{let mut p=identity.clone();for (&slot,&item) in relevant.iter().zip(r){p[slot]=item;}p};
-    push(fill(&sorted));sorted.reverse();push(fill(&sorted));
-    for &copy in &copies {
-        // Copy chains are legal too: retain them, rather than only two hand-
-        // picked strong-looking partners.
-        for partner in identity.iter().copied().filter(|&i|i!=copy) {
-            let mut p:Vec<_>=identity.iter().copied().filter(|&i|i!=copy&&i!=partner).collect();
-            if g.areas.jokers[copy].joker()==Some(Joker::Blueprint) {p.insert(0,partner);p.insert(0,copy);}else{p.insert(0,copy);p.insert(0,partner);}
-            push(p);
+    // Complementary complete structural families: effect ordering, reversal,
+    // rotations and single moves. No arbitrary cap displaces earlier seeds.
+    push(project(&ranked));ranked.reverse();push(project(&ranked));
+    let reversed:Vec<_>=identity.iter().rev().copied().collect();push(project(&reversed));
+    for shift in 1..n {
+        let mut p=identity.clone();p.rotate_left(shift);push(project(&p));
+    }
+    for i in [0,n/2,n-2] {
+        let mut p=identity.clone();p.swap(i.min(n-2),i.min(n-2)+1);push(project(&p));
+    }
+    // Include every active copy partner (including copy chains) as well as
+    // the structural disabled-copy placements that can move scoring Jokers.
+    let copy_placement=|copy:usize,partner:usize| {
+        let mut p:Vec<_>=identity.iter().copied().filter(|&i|i!=copy&&i!=partner).collect();
+        if g.areas.jokers[copy].joker()==Some(Joker::Blueprint) {p.insert(0,partner);p.insert(0,copy);}else{p.insert(0,copy);p.insert(0,partner);}
+        project(&p)
+    };
+    if !held {
+        let all_copies:Vec<_>=identity.iter().copied().filter(|&i|
+            matches!(g.areas.jokers[i].joker(),Some(Joker::Blueprint|Joker::Brainstorm))).collect();
+        // These representative families use the original physical roster,
+        // including a disabled copy slot: moving other scoring Jokers can
+        // still be useful, while the paired outcome gate rejects bad orders.
+        let mut partners:Vec<_>=identity.iter().copied().filter(|i|!all_copies.contains(i)).collect();
+        partners.sort_by_key(|&i| {
+            !matches!(g.areas.jokers[i].joker().and_then(|j|order_role(j).mult).map(|(_,op)|op),Some(MultOp::Mul))
+        });
+        for &copy in all_copies.iter().take(2) {
+            for partner in partners.iter().copied().take(2).chain(partners.last().copied()) {
+                push(copy_placement(copy,partner));
+            }
+        }
+        let targets:Vec<Vec<_>>=copies.iter().map(|&copy| {
+            let mut p:Vec<_>=identity.iter().copied().filter(|&i|i!=copy).collect();
+            p.sort_by_key(|&i| {
+                let c=&g.areas.jokers[i];
+                (c.core.debuff||passive_copy_target(c),
+                    !matches!(c.joker().and_then(|j|order_role(j).mult).map(|(_,op)|op),Some(MultOp::Mul)))
+            });p
+        }).collect();
+        for j in 0..n-1 {
+            for (&copy,p) in copies.iter().zip(&targets) {
+                if let Some(&partner)=p.get(j){push(copy_placement(copy,partner));}
+            }
         }
     }
-    for i in 0..relevant.len()-1 {let mut p=relevant.clone();p.swap(i,i+1);push(fill(&p));}
+    // All single moves among relevant slots, plus the full-row projections
+    // above: O(n²) seeds, with exact native outcome filtering shared.
+    for i in 0..relevant.len() {
+        for target in 0..relevant.len() {
+            if i==target{continue;}
+            let mut p=relevant.to_vec();let slot=p.remove(i);p.insert(target,slot);
+            let mut order=identity.clone();for (&slot,&item) in relevant.iter().zip(&p){order[slot]=item;}
+            push(order);
+        }
+    }
     result
 }
 
@@ -959,6 +1033,57 @@ mod proposal_tests {
         let orders=candidate_orders(&g,false,mask);
         assert_eq!(orders.len(),5);
         assert!(orders.iter().all(|p|p[1]==1));
+    }
+
+    #[test]
+    fn large_order_structural_recall_and_held_suborders() {
+        let mask=CardMask::first(1);
+        for n in 7..=16 {
+            let mut g=Game::new_run("ORDLARGE",Back::Red,Stake::White);
+            g.step(Action::SelectBlind).unwrap();
+            let kinds=[Joker::Blueprint,Joker::Brainstorm,Joker::Cavendish,
+                Joker::Joker,Joker::CreditCard,Joker::Half,Joker::Ramen];
+            for i in 0..n {g.inject(Inject::joker(kinds[i%kinds.len()]));}
+            let identity:Vec<_>=(0..n).collect();
+            let orders=candidate_orders(&g,false,mask);
+            let mut seen=std::collections::HashSet::new();
+            for p in &orders{
+                assert!(seen.insert(p.clone()));
+                let mut sorted=p.clone();sorted.sort_unstable();assert_eq!(sorted,identity);
+            }
+            for shift in 1..n {
+                let mut p=identity.clone();p.rotate_left(shift);assert!(orders.contains(&p));
+            }
+            for i in 0..n {
+                for j in 0..n {
+                    if i==j{continue;}
+                    let mut p=identity.clone();let slot=p.remove(i);p.insert(j,slot);
+                    assert!(orders.contains(&p));
+                    if matches!(g.areas.jokers[i].joker(),Some(Joker::Blueprint|Joker::Brainstorm)) {
+                        let mut p:Vec<_>=identity.iter().copied().filter(|&k|k!=i&&k!=j).collect();
+                        if g.areas.jokers[i].joker()==Some(Joker::Blueprint){p.insert(0,j);p.insert(0,i);}
+                        else{p.insert(0,i);p.insert(0,j);}
+                        if p!=identity{assert!(orders.contains(&p));}
+                    }
+                }
+            }
+        }
+        let mut g=Game::new_run("ORDHELDRECALL",Back::Red,Stake::White);
+        g.step(Action::SelectBlind).unwrap();
+        g.inject(Inject::joker(Joker::RaisedFist));g.inject(Inject::joker(Joker::Baron));
+        for (c,r) in g.areas.hand.cards.iter_mut().zip([Rank::Ace,Rank::Two,Rank::Two,Rank::King,
+            Rank::Five,Rank::Six,Rank::Seven,Rank::Eight]) {c.rank=r;c.enhancement=Enhancement::Base;}
+        g.areas.hand.cards[4].enhancement=Enhancement::Steel;
+        let active=held_effect_slots(&g,mask);
+        assert!(active.len()>=3&&active.len()<=6);
+        let all=candidate_orders(&g,true,mask);
+        let wanted=orders_for_slots(&g,true,&active,&[]);
+        assert!(wanted.iter().all(|p|all.contains(p)));
+        assert!(all.iter().all(|p|p[0]==0));
+        let mask=CardMask::first(2);
+        let all=candidate_orders(&g,true,mask);
+        assert_eq!(all.len(),719);
+        assert!(all.iter().all(|p|p[..2]==[0,1]));
     }
 
     #[test]
