@@ -1,5 +1,6 @@
 //! `G.E_MANAGER`'s base FIFO queue, trigger/blocking flags, and frame timers.
 
+use crate::round::MainOrderTrace;
 use std::ops::{Index, IndexMut};
 use std::sync::OnceLock;
 
@@ -252,6 +253,8 @@ impl Clone for Fifo {
 /// `G.E_MANAGER`'s base queue and the timers it runs on.
 #[derive(Debug)]
 pub(crate) struct EventQueue {
+    /// Scratch-only native scoring trace. Never copied into other game trials.
+    pub(crate) order_trace:Option<Box<MainOrderTrace>>,
 	pub(super) queue: Fifo,
 	/// Number of non-blockable events in `queue`.
 	unblockable: u32,
@@ -269,6 +272,7 @@ pub(crate) struct EventQueue {
 impl EventQueue {
 	pub(crate) fn new() -> EventQueue {
 		EventQueue {
+            order_trace:None,
 			queue: Fifo::with_capacity(QUEUE_ROOM),
 			unblockable: 0,
 			total: 0.0,
@@ -470,12 +474,14 @@ impl Clone for EventQueue {
 	fn clone(&self) -> EventQueue {
 		EventQueue {
 			queue: self.queue.clone(),
+            order_trace:None,
 			..*self
 		}
 	}
 
 	fn clone_from(&mut self, source: &EventQueue) {
 		let EventQueue {
+            order_trace,
 			queue,
 			unblockable,
 			total,
@@ -485,6 +491,7 @@ impl Clone for EventQueue {
 			acc_state,
 		} = self;
 		queue.clone_from(&source.queue);
+        *order_trace=None;
 		*unblockable = source.unblockable;
 		*total = source.total;
 		*frames = source.frames;

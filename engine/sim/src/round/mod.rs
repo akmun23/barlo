@@ -15,6 +15,6 @@ pub use blind_select::{BlindSelect, BlindSlot, BlindStatus, BossesUsed, PerBlind
 pub(crate) use end::{
 	blue_seal_planet, do_cash_out, end_round, end_round_final, evaluate_round, tick_perishable,
 };
-pub(crate) use scoring::evaluate_play;
+pub(crate) use scoring::{MainOrderTrace, evaluate_play, stationary_main};
 pub(crate) use state::JokerTargets;
 pub use state::{IdolCard, MailRank, Round};

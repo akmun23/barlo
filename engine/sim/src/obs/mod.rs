@@ -46,6 +46,6 @@ pub use layout::{
 	TOK_PREVIEW, TOK_VOCAB, TokInts,
 };
 pub use op::{CardArg, MAX_REARRANGES, Op, OpKind, OpOptions, decode, fallback, ops};
-pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, ORDER_PROPOSALS, ORDER_PROPOSAL_FEATURES, OrderProposal, order_gain, order_label, order_proposals};
+pub use order::{ORDER_GAIN_SCALE, ORDER_JOKERS, ORDER_PROPOSALS, ORDER_PROPOSAL_FEATURES, OrderComparison, OrderProposal, OrderSearchReport, OrderSearchScope, order_gain, order_label, order_proposals, order_search, selected_order_search};
 pub use tokens::{hand_id, unseen_pool};
 pub use zone::{ItemZone, Zone};

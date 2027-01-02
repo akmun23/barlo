@@ -17,7 +17,7 @@ use sim::card::{CardMask, Kind, PlayingCard, SuitTest};
 use sim::data::{BlindKind, Enhancement, Suit};
 use sim::game::{Game, Phase};
 use sim::num;
-use sim::obs::{BuildPreview, ItemZone, build_preview, top_plays_limited, unseen_pool};
+use sim::obs::{BuildPreview, ItemZone, ORDER_PROPOSAL_FEATURES, OrderProposal, OrderSearchReport, build_preview, order_search, selected_order_search, top_plays_limited, unseen_pool};
 use sim::balatro::{BalEnv, BalStepInfo, MAX_HAND, MAX_PICKS, HS_CTX, N_ACTIONS, N_SEL_VERBS, OBS_SIZE, SEL_F, SPEC_WIDTH};
 
 use super::env::{config, config_error};
@@ -29,6 +29,17 @@ use crate::rows::{borrow, slice};
 
 // Separate public-evidence sidecar; never appended to the frozen actor tensors.
 type HiddenHandPosterior = (bool, bool, Vec<i64>, Vec<Vec<f64>>);
+
+type OrderSearchRow=(i32,Vec<i32>,u32,[f32;ORDER_PROPOSAL_FEATURES]);
+type OrderScope=(i32,u32,usize,usize,usize,usize,bool,bool,usize);
+type OrderSearchRows=(Vec<OrderSearchRow>,Vec<(OrderSearchRow,bool,usize,[[f64;4];4])>,Vec<OrderScope>);
+fn order_search_rows(report:OrderSearchReport)->OrderSearchRows{
+    let row=|p:OrderProposal|(p.selector,p.picks.to_vec(),p.mask,p.features);
+    (report.recommendations.into_iter().map(row).collect(),
+        report.comparisons.into_iter().map(|c|(row(c.proposal),c.same_hand_effects,c.inactive_copies,c.world_deltas)).collect(),
+        report.scope.into_iter().map(|s|(s.selector,s.mask,s.physical_slots,s.relevant_slots,
+            s.enumerated,s.native_attempted,s.all_relevant,s.arithmetic_ranked,s.worlds)).collect())
+}
 
 /// The values of the input array `a`, named `name` in errors.
 ///
@@ -434,6 +445,33 @@ impl PyBalatroVecEnv {
 			out
 		}).collect())
 	}
+
+    /// Optional expanded diagnostic, separate from the fixed actor packet.
+    /// Returns (recommendations, comparisons, scope). A comparison adds
+    /// whether the material hand effects are identical and its inactive copy
+    /// count, followed by exact per-world useful/clear/cash/loss f64 deltas.
+    /// Each scope row is (selector, mask, physical_slots,
+    /// relevant_slots, enumerated, native_attempted, all_relevant,
+    /// arithmetic_ranked, worlds); no claim of global strategic optimality.
+    #[pyo3(signature=(lane, masks, comparisons=false))]
+    fn public_order_search(&self,lane:usize,masks:Vec<u32>,comparisons:bool)->PyResult<OrderSearchRows>{
+        let env=self.envs.get(lane).ok_or_else(||PyValueError::new_err("invalid order lane"))?;
+        if masks.len()>2||masks.iter().any(|&m|m==0||m>=1<<MAX_HAND){
+            return Err(PyValueError::new_err("invalid public order mask"));
+        }
+        let roots:Vec<_>=masks.into_iter().map(CardMask::from_bits).collect();
+        let (joker,held)=env.order_available();
+        Ok(order_search_rows(order_search(env.game(),&roots,joker,held,comparisons)))
+    }
+
+    /// Exhaust every legal physical scoring order of this one selected set;
+    /// the returned picks are exact PLAY macro order, not a held reorder.
+    #[pyo3(signature=(lane, mask, comparisons=false))]
+    fn public_selected_order_search(&self,lane:usize,mask:u32,comparisons:bool)->PyResult<OrderSearchRows>{
+        let env=self.envs.get(lane).ok_or_else(||PyValueError::new_err("invalid order lane"))?;
+        if mask==0||mask>=1<<MAX_HAND{return Err(PyValueError::new_err("invalid public order mask"));}
+        Ok(order_search_rows(selected_order_search(env.game(),CardMask::from_bits(mask),comparisons)))
+    }
 
     /// Score exactly one proposed ordered native play, not a top-play lookup.
     /// Returns (status, optional (mean, min, max, clear_fraction, samples)).

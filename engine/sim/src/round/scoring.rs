@@ -13,6 +13,7 @@ use crate::run::{History, Run};
 use crate::{flow, hand_eval, joker};
 
 /// The played hand's chips and mult while `evaluate_play` scores it.
+#[derive(Clone, Copy, Debug)]
 struct HandScore {
 	chips: f64,
 	mult: f64,
@@ -31,6 +32,59 @@ impl HandScore {
 			self.mult += self.mult * (x - 1.0);
 		}
 	}
+}
+
+/// Exact arithmetic operations witnessed by the native scorer in a stationary
+/// Joker main pass. Only the order search enables this scratch-only trace.
+/// It never changes an effect, creates an event, or samples a random value.
+#[derive(Clone, Copy, Debug)]
+enum MainOp { Chips(f64), Mult(f64), XMult(f64) }
+
+#[derive(Debug, Default)]
+pub(crate) struct MainOrderTrace {
+    start:Option<HandScore>,
+    slots:Vec<Vec<MainOp>>,
+    joker_count:usize,
+    plasma:bool,
+}
+impl MainOrderTrace {
+    pub(crate) fn score(&self,order:&[usize])->Option<f64> {
+        if order.len()!=self.joker_count||self.slots.len()<self.joker_count{return None;}
+        let mut hand=self.start?;
+        for i in order.iter().copied().chain(self.joker_count..self.slots.len()) {
+            for op in self.slots.get(i)? {
+                match *op {MainOp::Chips(c)=>hand.chips+=c,MainOp::Mult(m)=>hand.mult+=m,MainOp::XMult(x)=>hand.x_mult(x)}
+            }
+        }
+        let score=if self.plasma {let tot=hand.chips+hand.mult;let v=(tot/2.0).floor();v*v}else{hand.chips*hand.mult};
+        score.is_finite().then_some(score.floor())
+    }
+}
+
+/// A deliberately conservative stationary main pass. The native trace is
+/// valid for rearranging slots only when all earlier/later scoring effects
+/// and the main operations are independent of their Joker positions. Effects
+/// with dynamic copy, RNG, card mutation, payout, growth or lifecycle order
+/// are evaluated by actual native plays instead.
+pub(crate) fn stationary_main(g:&Game)->bool {
+    use Joker as J;
+    g.areas.jokers.iter().enumerate().all(|(i,c)| {
+        !c.ability.rental&&!c.ability.perishable()&&
+        !g.areas.jokers[i+1..].iter().any(|d|d.core.id==c.core.id)&&
+        matches!(c.joker(),Some(
+            J::Joker|J::Jolly|J::Zany|J::Mad|J::Crazy|J::Droll|J::Half|J::Abstract|
+            J::MysticSummit|J::Supernova|J::Erosion|J::FortuneTeller|J::Swashbuckler|
+            J::Flash|J::GreenJoker|J::RedCard|J::Bootstraps|J::Duo|J::Trio|J::Family|
+            J::Order|J::Tribe|J::Acrobat|J::FlowerPot|J::SeeingDouble|J::Blackboard|
+            J::Stencil|J::CardSharp|J::SteelJoker|J::DriversLicense|J::Constellation|
+            J::Hologram|J::Glass|J::Ramen|J::Campfire|J::Throwback|
+            J::Sly|J::Wily|J::Clever|J::Devious|J::Crafty|J::Banner|J::Stuntman|
+            J::BlueJoker|J::Castle|J::Stone|J::Bull|J::CreditCard|J::Juggler|
+            J::Drunkard|J::Troubadour|J::MerryAndy|J::FourFingers|J::Smeared|
+            J::Pareidolia|J::Splash|J::Shortcut|J::RingMaster|J::Astronomer|J::Chaos|
+            J::Luchador
+        ))
+    })
 }
 
 /// A playing card's own `eval_card` result in the play area.
@@ -493,10 +547,16 @@ enum JokerAreaSlot {
 /// and the jokers reacting to it (Baseball Card).
 fn score_joker_area(g: &mut Game, sc: &Scoring, hand: &mut HandScore) {
 	let text = sc.name;
+    let mut trace=g.events.order_trace.take();
+    if let Some(t)=trace.as_mut() {
+        t.start=Some(*hand);t.joker_count=g.areas.jokers.len();t.plasma=g.setup.back==Back::Plasma;
+        t.slots.clear();
+    }
 	let jokers = (0..g.areas.jokers.len()).map(JokerAreaSlot::Joker);
 	let consumables = (0..g.areas.consumables.len()).map(JokerAreaSlot::Consumable);
 	let slots = jokers.chain(consumables);
 	for slot in slots {
+        let mut ops=Vec::new();
 		let c = match slot {
 			JokerAreaSlot::Joker(i) => &g.areas.jokers[i],
 			JokerAreaSlot::Consumable(i) => &g.areas.consumables[i],
@@ -504,11 +564,13 @@ fn score_joker_area(g: &mut Game, sc: &Scoring, hand: &mut HandScore) {
 		let edition = if c.core.debuff { None } else { c.core.edition };
 		if let Some(c) = edition.and_then(Edition::chips) {
 			hand.chips += c;
+            if trace.is_some(){ops.push(MainOp::Chips(c));}
 			g.events.hand_text(0.0);
 			g.events.status_text(0.75);
 		}
 		if let Some(m) = edition.and_then(Edition::mult) {
 			hand.mult += m;
+            if trace.is_some(){ops.push(MainOp::Mult(m));}
 			g.events.hand_text(0.0);
 			g.events.status_text(0.75);
 		}
@@ -527,12 +589,15 @@ fn score_joker_area(g: &mut Game, sc: &Scoring, hand: &mut HandScore) {
 		if let Some(e) = eff {
 			if let Some(m) = e.mult_mod {
 				hand.mult += m;
+            if trace.is_some(){ops.push(MainOp::Mult(m));}
 			}
 			if let Some(c) = e.chip_mod {
 				hand.chips += c;
+            if trace.is_some(){ops.push(MainOp::Chips(c));}
 			}
 			if let Some(x) = e.xmult_mod {
 				hand.x_mult(x);
+            if trace.is_some(){ops.push(MainOp::XMult(x));}
 			}
 			g.events.hand_text(0.0);
 			joker::effect_status(&mut g.events, &e);
@@ -547,14 +612,17 @@ fn score_joker_area(g: &mut Game, sc: &Scoring, hand: &mut HandScore) {
 				let mut any = false;
 				if let Some(m) = e.mult_mod {
 					hand.mult += m;
+            if trace.is_some(){ops.push(MainOp::Mult(m));}
 					any = true;
 				}
 				if let Some(c) = e.chip_mod {
 					hand.chips += c;
+            if trace.is_some(){ops.push(MainOp::Chips(c));}
 					any = true;
 				}
 				if let Some(x) = e.xmult_mod {
 					hand.x_mult(x);
+            if trace.is_some(){ops.push(MainOp::XMult(x));}
 					any = true;
 				}
 				if any {
@@ -565,10 +633,13 @@ fn score_joker_area(g: &mut Game, sc: &Scoring, hand: &mut HandScore) {
 		}
 		if let Some(x) = edition.and_then(Edition::x_mult) {
 			hand.x_mult(x);
+            if trace.is_some(){ops.push(MainOp::XMult(x));}
 			g.events.hand_text(0.0);
 			g.events.status_text(0.75);
 		}
-	}
+        if let Some(t)=trace.as_mut(){t.slots.push(ops);}
+    }
+    g.events.order_trace=trace;
 }
 
 /// Scored cards destroyed by jokers (Sixth Sense) or breaking glass.
