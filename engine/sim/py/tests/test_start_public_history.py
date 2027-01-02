@@ -417,3 +417,39 @@ def test_concealed_discard_worlds_have_identical_actor_previews():
     core.computed(np.ones(n, np.uint8), *computed)
     assert (computed[0][:, 0] == 1).all(), "fixture has no play previews"
     assert all((arr == arr[:1]).all() for arr in computed), "concealed discards changed public previews"
+
+
+def test_literal_capacity_views_match_cold_actor_and_reject_mixed_prefixes():
+    tape = (
+        "seed MBNTX4SD deck b_checkered stake 8\n"
+        "skip\nselect\ndiscard 2 4 5 6 7\nmove_hand 1 2\nmove_hand 4 5\n"
+        "play 0 1 2 4 5\nmove_hand 1 2\nmove_hand 4 7\nplay 1 2 5 6 7\n"
+        "cash_out\nbuy 0\nbuy 0\nopen 0\nskip_pack\nopen 0\npick 4\nredeem 0\nend_shop\n"
+    )
+    pool = sim.StartPool()
+    ids = pool.add(tape, [0, *range(10,19)])
+    n = len(ids)
+    before = [pool.state_json(i) for i in ids]
+    warm = pool.public_capacity_views(ids)
+    cold = pool.public_capacity_views(ids, cached=False)
+    for a,b in zip(warm,cold,strict=True):
+        np.testing.assert_array_equal(a,b)
+    core = sim.BalatroCoreVecEnv(n,1,obs_hide_face_down=True)
+    for i,sid in enumerate(ids):
+        core.set_start(i,pool,sid,False)
+    active = np.ones(n,np.uint8)
+    buffers = [np.zeros((n,8282),np.float32),np.zeros((n,44),np.float32),
+               np.zeros((n,153),np.uint8),np.zeros((n,33,3),np.int32),np.zeros((n,32),np.int32)]
+    core.reset_active(np.ones(n,np.uint64),active,*buffers)
+    comp = [np.zeros((n,34),np.float32),np.zeros((n,78,4),np.float32),
+            np.zeros((n,64),np.int32),np.zeros((n,64,2),np.float32)]
+    core.computed(active,*comp)
+    np.testing.assert_array_equal(warm[0],comp[0][:,7:14])
+    np.testing.assert_array_equal(warm[1],comp[1][:,24:])
+    assert (warm[0][:,0]==1).all()
+    assert [pool.state_json(i) for i in ids]==before
+    other = pool.add("seed OTHER deck b_red stake 1\n",[0])[0]
+    round_root = pool.add(tape,[2])[0]
+    for bad in ([],[-1],ids[::-1],[ids[0],other],[round_root]):
+        with pytest.raises(ValueError):
+            pool.public_capacity_views(bad)

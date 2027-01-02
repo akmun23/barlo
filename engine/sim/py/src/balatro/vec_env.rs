@@ -208,26 +208,44 @@ fn compute(
 		}
 		return;
 	}
-	let Some(preview) = build_preview(&g, cache) else {
+    compute_capacity_view(&g, cache, env.voucher_indices(), &mut glob[7..14],
+        &mut items[CAPACITY_FIRST_ITEM * COMP_COLS..]);
+}
+
+/// The exact outside-round computed actor preview, also used by the
+/// chronological literal-start migration. No alternative scoring path.
+pub(super) const CAPACITY_GLOB: usize = 7;
+const CAPACITY_FIRST_ITEM: usize = 24;
+pub(super) const CAPACITY_ROWS: usize = COMP_ROWS - CAPACITY_FIRST_ITEM;
+pub(super) const CAPACITY_COLS: usize = COMP_COLS;
+pub(super) fn compute_capacity_view(
+    g: &Game, cache: &mut Vec<BuildPreview>, vouchers: std::ops::Range<usize>,
+    glob: &mut [f32], items: &mut [f32],
+) {
+    debug_assert_eq!(glob.len(),CAPACITY_GLOB);
+    debug_assert_eq!(items.len(),CAPACITY_ROWS * CAPACITY_COLS);
+    debug_assert_ne!(g.flow.phase,Phase::Round);
+    let feat=|x:f64|x as f32;
+	let Some(preview) = build_preview(g, cache) else {
 		return;
 	};
-	glob[7] = 1.0;
+	glob[0] = 1.0;
 	for (k, c) in [&preview.cap_boss, &preview.cap_next].into_iter().enumerate() {
-		glob[8 + 3 * k..11 + 3 * k].copy_from_slice(&[c.log_ratio(), c.ratio_feat(), feat(c.p_clear)]);
+		glob[1 + 3 * k..4 + 3 * k].copy_from_slice(&[c.log_ratio(), c.ratio_feat(), feat(c.p_clear)]);
 	}
 	let zones = [
 		(24, 20, ItemZone::Joker, g.areas.jokers.len()),
 		(44, 10, ItemZone::Consumable, g.areas.consumables.len()),
 		(54, 8, ItemZone::ShopCard, g.areas.shop_jokers.len()),
-		(62, 4, ItemZone::ShopVoucher, env.voucher_indices().len()),
+		(62, 4, ItemZone::ShopVoucher, vouchers.len()),
 		(70, 8, ItemZone::Pack, g.areas.pack_cards.len()),
 	];
 	for (at, room, zone, n) in zones {
-		let offset = if matches!(zone, ItemZone::ShopVoucher) { env.voucher_indices().start } else { 0 };
+		let offset = if matches!(zone, ItemZone::ShopVoucher) { vouchers.start } else { 0 };
 		for i in 0..n.min(room) {
 			let index = offset + i;
-			if let Some(p) = preview.item_feats(&g, zone, index) {
-				items[COMP_COLS * (at + i)..COMP_COLS * (at + i + 1)].copy_from_slice(&p.to_columns());
+			if let Some(p) = preview.item_feats(g, zone, index) {
+				items[COMP_COLS * (at + i - CAPACITY_FIRST_ITEM)..COMP_COLS * (at + i + 1 - CAPACITY_FIRST_ITEM)].copy_from_slice(&p.to_columns());
 			}
 		}
 	}

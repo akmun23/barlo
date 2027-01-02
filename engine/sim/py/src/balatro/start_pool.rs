@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use numpy::{PyArray1, PyArrayMethods};
+use numpy::{PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
@@ -115,6 +115,48 @@ impl PyStartPool {
 			.map_err(|e| PyValueError::new_err(e.to_string()))?;
 		Ok(self.append_points(points))
 	}
+
+    /// Exact actor capacity rows for noncombat literal starts of one game, in
+    /// chronological prefix order. The existing native preview cache may
+    /// reuse its public build/item key across these starts; no new model
+    /// inputs, private observations, or gameplay are produced.
+    #[pyo3(signature=(ids, cached=true))]
+    #[expect(clippy::needless_pass_by_value, reason="PyO3 extracts list by value")]
+    fn public_capacity_views<'py>(&self, py:Python<'py>, ids:Vec<i32>, cached:bool)
+        -> PyResult<(Bound<'py,PyArray2<f32>>,Bound<'py,PyArray3<f32>>)> {
+        use super::vec_env::{compute_capacity_view,CAPACITY_GLOB,CAPACITY_ROWS,CAPACITY_COLS};
+        if ids.is_empty() || ids.len()>4096 {
+            return Err(PyValueError::new_err("capacity batch must contain 1..4096 literal starts"));
+        }
+        let points=ids.iter().map(|&id|point_of(self,id)).collect::<PyResult<Vec<_>>>()?;
+        let mut previous="";
+        for p in &points {
+            if p.script.is_empty() || !p.script.starts_with(previous)
+                || !matches!(p.game.flow.phase,sim::game::Phase::Shop|sim::game::Phase::Pack|sim::game::Phase::BlindSelect)
+                || sim::balatro::actor_capacity_overflow(&p.game) {
+                return Err(PyValueError::new_err("capacity migration needs ordinary chronological noncombat starts of one literal game"));
+            }
+            previous=p.script.as_str();
+        }
+        let n=points.len();
+        let (glob,items)=py.detach(|| {
+            let mut glob=vec![0.0;n*CAPACITY_GLOB];
+            let mut items=vec![0.0;n*CAPACITY_ROWS*CAPACITY_COLS];
+            let mut cache=Vec::new();
+            for ((p,g),i) in points.iter().zip(glob.chunks_exact_mut(CAPACITY_GLOB))
+                .zip(items.chunks_exact_mut(CAPACITY_ROWS*CAPACITY_COLS)) {
+                if !cached {cache.clear();}
+                let mut game=p.game.clone();
+                game.update_derived();
+                let vouchers=if game.shop.open {game.areas.shop_vouchers.len()}else{0};
+                compute_capacity_view(&game,&mut cache,0..vouchers,g,i);
+            }
+            (glob,items)
+        });
+        Ok((PyArray1::from_vec(py,glob).reshape([n,CAPACITY_GLOB])?,
+            PyArray1::from_vec(py,items).reshape([n,CAPACITY_ROWS,CAPACITY_COLS])?))
+    }
+
 
 	/// A new bounded pool holding only this immutable recorded point, at id 0.
 	/// The original pool and its IDs remain unchanged; later additions to one

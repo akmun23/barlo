@@ -205,7 +205,7 @@ pub(super) fn settle(v: &mut Game) {
 /// Gathers every playing card into the deck, face down, in the canonical
 /// order shuffled with `seed`. If the player cannot know which card is which,
 /// a world is dealt from the record first.
-fn pool_into_deck(areas: &mut Areas, seed: u64) {
+fn pool_into_deck(areas: &mut Areas, seed: u64, preserve_marks: bool) {
 	let followed = history::followed(areas);
 	let mut uncertain = if history::certain(areas) {
 		history::capacity_ambiguous_births(areas)
@@ -222,6 +222,15 @@ fn pool_into_deck(areas: &mut Areas, seed: u64) {
 	areas.deck.append(&mut areas.play);
 	areas.deck.append(&mut areas.discard);
 	for c in &mut areas.deck {
+        // Only The Pillar consults play marks. After the history world is
+        // sampled, a loose same-face mark may be paired with another card's
+        // birth comparator by the source pool. Do not let that irrelevant
+        // correlation select synthetic capacity routes for other blinds.
+        // This is a virtual scoring clone, never the real game/history.
+        if !preserve_marks {
+            c.played_this_ante = false;
+            c.mark_guessed = false;
+        }
 		c.core.face_down = true;
 		c.wheel_flipped = false;
 		c.forced = Forced::No;
@@ -382,7 +391,15 @@ fn prepare_virtual_round(mut v: Game, blind: BlindKind, seed: u64) -> Game {
 	flow::reset_round_counters(&mut v.round, &mut v.hands);
 	let pillar = v.blind.active(BlindKind::Pillar).then_some(v.run.round);
 	areas::resample_copy_history(&mut v.areas, pillar, seed);
-	pool_into_deck(&mut v.areas, seed);
+    // A visible, surviving Chicot deterministically disables this boss
+    // before hand scoring. Current temporary boss debuffs are refreshed on
+    // setting the target; a perished Chicot remains debuffed. Do not infer
+    // this from a concealed Joker or a copier.
+    let disables_pillar = v.areas.jokers.iter().any(|c| {
+        c.kind == Kind::Joker(Joker::Chicot) && !c.core.face_down
+            && (!c.ability.perishable() || c.ability.perish_tally() > 0.0)
+    });
+    pool_into_deck(&mut v.areas, seed, blind == BlindKind::Pillar && !disables_pillar);
 	// A latent Stone front can only affect the scalar capacity when a score
 	// callback reveals it, or an unresolved multiple-Stone comparator is
 	// encountered in a dealt hand. The latter remains checked after dealing.
@@ -1360,6 +1377,234 @@ sell_joker 0;buy 1;use 0 0;reroll";
             }
         }
     }
+
+
+    #[test]
+    fn natural_non_pillar_capacity_ignores_private_mark_birth_pairing() {
+        use crate::balatro::load_starts;
+        use crate::obs::ItemZone;
+        use super::super::digest::{SipHasher13,blinds_done};
+        use std::hash::{Hash,Hasher};
+        let tape = r#"seed MBNTX4SD deck b_checkered stake 8
+skip
+select
+discard 2 4 5 6 7
+move_hand 1 2
+move_hand 4 5
+play 0 1 2 4 5
+move_hand 1 2
+move_hand 4 7
+play 1 2 5 6 7
+cash_out
+buy 0
+buy 0
+open 0
+skip_pack
+open 0
+pick 4
+redeem 0
+end_shop
+select
+discard 0 4 5 6 7
+discard 5 6 7
+move_hand 1 3
+move_hand 1 3
+move_hand 5 6
+play 1 2 3 5 6
+move_hand 6 7
+play 1 2 3 6 7
+cash_out
+buy 1
+end_shop
+select
+discard 4 5 6 7
+move_hand 2 5
+play 0 4 5 6 7
+move_hand 0 5
+move_hand 1 5
+move_hand 1 5
+play 0 2 3 4 5
+discard 3 7
+move_hand 3 7
+play 0 1 2 6 7
+cash_out
+use 0
+buy 0
+open 1
+pick 0
+open 0
+pick 0
+use 0
+use 0
+move_joker 2 0
+move_joker 3 2
+move_joker 4 3
+end_shop
+select
+move_hand 1 2
+move_hand 3 6
+move_hand 4 6
+play 1 2 4 5 6
+use 0
+move_hand 3 4
+move_hand 0 4
+move_hand 1 4
+play 1 2 3 4
+cash_out
+buy 1
+open 1
+pick 0
+open 0
+pick 1 0 3
+reroll
+reroll
+sell_joker 4
+buy 1
+sell_joker 3
+end_shop
+select
+move_joker 3 1
+move_hand 6 7
+move_hand 5 7
+play 5 6 7
+discard 4 6 7
+move_hand 4 7
+move_hand 3 7
+play 5 6 7
+cash_out
+open 1
+sell_cons 0
+skip_pack
+open 0
+pick 2
+end_shop
+select
+use 0
+discard 5 7
+discard 5 7
+move_hand 3 4
+move_hand 2 4
+move_hand 0 5
+play 1 2 3 4 5
+cash_out
+open 1
+skip_pack
+open 0
+pick 0
+buy 1
+redeem 0
+end_shop
+select
+sell_cons 1
+use 0 6 7
+discard 0 4 5
+move_hand 2 5
+move_hand 0 6
+play 1 3 4 5 6
+cash_out
+open 1
+pick 1
+open 0
+pick 1
+buy 0
+sell_joker 4
+"#;
+        let g=load_starts(tape,&[122]).unwrap().remove(0).game;
+        assert_eq!(g.flow.phase,crate::game::Phase::Shop);
+        let boss=g.blind_select.boss;
+        let next=g.blind_select.kind(g.blind_select.next_slot());
+        assert_ne!(boss,BlindKind::Pillar);
+        assert_ne!(next,BlindKind::Pillar);
+        let mut h=SipHasher13::new();
+        (g.run.ante,g.run.round,blinds_done(g.blind_select.states),boss).hash(&mut h);
+        for l in &g.hands {l.played.to_bits().hash(&mut h);}
+        let seeds:[u64;PREVIEW_HANDS]=array::from_fn(|k|rng::splitmix64(h.finish()^(num::index64(k)+1)));
+        let mut cache=Vec::new();
+        let base=super::super::items::build_preview(&g,&mut cache).expect("available source");
+        let (cap_boss,cap_next)=(base.cap_boss,base.cap_next);
+        let items:Vec<_>=(0..g.areas.jokers.len()).map(|i|(ItemZone::Joker,i))
+            .chain((0..g.areas.shop_jokers.len()).map(|i|(ItemZone::ShopCard,i)))
+            .collect();
+        let expected:Vec<_>=items.iter().map(|&(z,i)|base.item_feats(&g,z,i)).collect();
+        // Compare mark-preserving versus normalized canonical route order on
+        // the actual registered public seeds. Ignore the mark bit itself;
+        // the changed quantity is which birth accompanies a sampled face.
+        let pool=|source:&Game,seed:u64,preserve:bool| {
+            let mut a=source.areas.clone();
+            areas::resample_copy_history(&mut a,None,seed);
+            pool_into_deck(&mut a,seed,preserve);
+            a.deck.iter().map(|c|(crate::card::CardFace::of(c),c.orig_suit,
+                c.hypothetical_ui_key.map(f64::to_bits),c.hypothetical_origin_valid))
+                .collect::<Vec<_>>()
+        };
+        let mut old_differences=0;
+        for token in ["TCLIIXN4", "7ZS5FEW1", "DUT8IGLK", "FRZQFIK9", "I5QRAB8L", "4RSM9WKV", "E399DFFT", "2TIWSLKQ"] {
+            let mut world=g.clone();world.resample_hidden(token).unwrap();
+            let before=world.to_dump();
+            let mut cold=Vec::new();
+            let observed=super::super::items::build_preview(&world,&mut cold).expect("available redraw");
+            assert_eq!((observed.cap_boss,observed.cap_next),(cap_boss,cap_next),"{token}");
+            for (j,&(z,i)) in items.iter().enumerate(){
+                assert_eq!(observed.item_feats(&world,z,i),expected[j],"{token} item {i}");
+            }
+            let warm=super::super::items::build_preview(&world,&mut cache).unwrap();
+            assert_eq!((warm.cap_boss,warm.cap_next),(cap_boss,cap_next));
+            for &seed in &seeds {
+                old_differences+=usize::from(pool(&world,seed,true)!=pool(&g,seed,true));
+                assert_eq!(pool(&world,seed,false),pool(&g,seed,false),"{token} seed normalization");
+            }
+            assert_eq!(world.to_dump(),before);
+            eprintln!("{token} certain {} vs {}",history::certain(&g.areas),history::certain(&world.areas));
+        }
+        let mut disabled=g.clone();
+        disabled.inject(Inject::joker(Joker::Chicot));
+        let cap=capacity(&disabled,BlindKind::Pillar,&seeds);
+        assert!(cap.available);
+        for token in ["TCLIIXN4","7ZS5FEW1","DUT8IGLK","FRZQFIK9","I5QRAB8L","4RSM9WKV","E399DFFT","2TIWSLKQ"] {
+            let mut world=disabled.clone();world.resample_hidden(token).unwrap();
+            assert_eq!(capacity(&world,BlindKind::Pillar,&seeds),cap,"disabled pillar {token}");
+        }
+        assert!(old_differences>0,"mark-correlated route order must vary before repair");
+        eprintln!("old mark-preserving route differences {old_differences}; fixed capacity {cap_boss:?} {cap_next:?}");
+    }
+
+    #[test]
+    fn pillar_capacity_preserves_actual_marks_and_disabling_removes_debuff() {
+        let mut g=Game::new_run("CAPMARKS",Back::Red,Stake::White);
+        g.blind_select.boss=BlindKind::Pillar;
+        g.step(Action::SelectBlind).unwrap();
+        g.blind.chips=1.0;
+        g.step(Action::Play(CardMask::first(1))).unwrap();
+        g.step(Action::CashOut).unwrap();
+        assert!(g.areas.playing_cards().any(|c|c.played_this_ante));
+        let before=g.to_dump();
+        for seed in 1..=16 {
+            let active=virtual_round(g.clone(),BlindKind::Pillar,seed);
+            assert!(active.blind.active(BlindKind::Pillar));
+            assert!(active.areas.playing_cards().any(|c|c.played_this_ante));
+            assert!(active.areas.playing_cards().all(|c|c.core.debuff==c.played_this_ante));
+            let non=virtual_round(g.clone(),BlindKind::Small,seed);
+            assert!(non.areas.playing_cards().all(|c|!c.played_this_ante&&!c.mark_guessed));
+        }
+        assert_eq!(g.to_dump(),before);
+        g.inject(Inject::joker(Joker::Chicot));
+        for seed in 1..=16 {
+            let disabled=virtual_round(g.clone(),BlindKind::Pillar,seed);
+            assert!(disabled.blind.disabled);
+            assert!(disabled.areas.playing_cards().all(|c|!c.core.debuff));
+            assert!(disabled.areas.playing_cards().all(|c|!c.played_this_ante&&!c.mark_guessed));
+        }
+        // Perished Chicot cannot disable Pillar: marked cards stay debuffed.
+        g.areas.jokers.last_mut().unwrap().ability.sticker=Some(crate::card::Sticker::Perishable{tally:0.0});
+        for seed in 1..=16 {
+            let active=virtual_round(g.clone(),BlindKind::Pillar,seed);
+            assert!(active.blind.active(BlindKind::Pillar));
+            assert!(active.areas.playing_cards().any(|c|c.played_this_ante));
+            assert!(active.areas.playing_cards().all(|c|c.core.debuff==c.played_this_ante));
+        }
+        assert!(g.areas.playing_cards().any(|c|c.played_this_ante));
+    }
+
 
 	#[test]
 	fn natural_checkered_mixed_pair_preview_uses_public_two_order_posterior() {
