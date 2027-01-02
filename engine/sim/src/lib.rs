@@ -29,6 +29,7 @@ pub mod joker_belief;
 pub mod json;
 pub mod num;
 pub mod obs;
+pub mod public_survival;
 mod pools;
 pub mod rng;
 mod round;

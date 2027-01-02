@@ -10,6 +10,7 @@ mod args;
 mod balatro;
 mod game;
 mod rows;
+mod public_survival;
 
 use pyo3::prelude::*;
 use sim::obs::{self, OpKind, Zone};
@@ -21,6 +22,8 @@ fn antezero_sim(m: &Bound<'_, PyModule>) -> PyResult<()> {
 	m.add_class::<balatro::PyBalatroEnv>()?;
 	m.add_class::<balatro::PyBalatroVecEnv>()?;
 	m.add_function(wrap_pyfunction!(game::backs, m)?)?;
+	m.add_function(wrap_pyfunction!(public_survival::public_survival_counts, m)?)?;
+	m.add_function(wrap_pyfunction!(public_survival::public_survival_scores, m)?)?;
 	m.add_function(wrap_pyfunction!(game::centers, m)?)?;
 	m.add_function(wrap_pyfunction!(balatro::balatro_straight_lut, m)?)?;
 	m.add_function(wrap_pyfunction!(balatro::balatro_obs_layout, m)?)?;
